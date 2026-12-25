@@ -4,7 +4,7 @@
 # Imagen base fijada por digest (índice multi-arquitectura de node:22-alpine). Para actualizarla:
 #   docker buildx imagetools inspect node:22-alpine   → «Digest:», y sustituirlo en los dos FROM
 # (en el repositorio público, Dependabot lo propone solo).
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 ENV CI=true
 WORKDIR /repo
 RUN corepack enable
@@ -25,7 +25,7 @@ RUN FD_BRAND_NAME="$FD_BRAND_NAME" FD_BRAND_COLOR="$FD_BRAND_COLOR" pnpm build
 RUN pnpm --filter @fers-drive/api deploy --prod --legacy /out \
   && cp -r apps/web/dist /out/web
 
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 # Metadatos OCI; el flujo de publicación (release-image.yml) añade versión, revisión y origen.
 LABEL org.opencontainers.image.title="Fer's Drive" \
   org.opencontainers.image.description="Self-hosted, end-to-end encrypted file service" \
