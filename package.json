@@ -1,0 +1,52 @@
+{
+  "name": "fers-drive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Servicio de archivos autoalojado, estilo Google Drive, cifrado de extremo a extremo.",
+  "license": "AGPL-3.0-or-later",
+  "author": "Fernando Alcaraz (https://github.com/MarcosAlcaraz)",
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm db:up && pnpm -r --parallel --filter \"./apps/*\" dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint . --max-warnings=0 && prettier --check .",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "test:pool1": "FD_TEST_DB_POOL_MAX=1 vitest run --project api",
+    "e2e": "playwright test",
+    "start": "pnpm --filter @fers-drive/api start",
+    "db:up": "docker compose up -d --wait db",
+    "db:down": "docker compose down",
+    "db:generate": "pnpm --filter @fers-drive/api db:generate",
+    "test:browser": "vitest run --config vitest.browser.config.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
+    "@types/node": "^22.20.8",
+    "@vitejs/plugin-react": "6.4.0",
+    "@vitest/browser": "5.1.2",
+    "@vitest/browser-playwright": "5.1.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "fast-check": "5.0.1",
+    "globals": "17.15.1",
+    "jsdom": "31.3.0",
+    "otpauth": "9.6.0",
+    "playwright": "1.65.2",
+    "postgres": "4.3.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@fers-drive/load",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "Pruebas de carga y abuso de Fer's Drive (change 16): conduce la API real con el cifrado del cliente.",
+  "type": "module",
+  "bin": {
+    "fd-load": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@fers-drive/crypto": "workspace:*",
+    "@fers-drive/shared": "workspace:*",
+    "otpauth": "9.6.0"
+  }
+}

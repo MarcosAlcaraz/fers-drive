@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.local
+.DS_Store
+data/
+playwright-report/
+test-results/
+*.tsbuildinfo
+e2e-logs/
+# Generador de carga (tools/load): estado con contraseñas de prueba e informes.
+fd-load-state.json
+fd-load-*.json
+fd-load-*.md

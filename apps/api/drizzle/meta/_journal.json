@@ -1,0 +1,111 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798065929341,
+      "tag": "0000_instance_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798070271808,
+      "tag": "0001_cuentas_sesiones",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798075028847,
+      "tag": "0002_almacenamiento_destinos",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798079075294,
+      "tag": "0003_subidas",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798083753193,
+      "tag": "0004_respaldos",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798092995628,
+      "tag": "0005_cuotas_versiones",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798096409090,
+      "tag": "0006_compartir",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798103693687,
+      "tag": "0007_enlaces_solicitudes",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798112349949,
+      "tag": "0008_vistas_previas",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798118789442,
+      "tag": "0009_protecciones_abuso",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798124650985,
+      "tag": "0010_apertura_testers",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798131967790,
+      "tag": "0011_seguridad_red",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798165238003,
+      "tag": "0012_importar_usb",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798169792287,
+      "tag": "0013_pool_migracion",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798180024488,
+      "tag": "0014_pool_huerfanas",
+      "breakpoints": true
+    }
+  ]
+}

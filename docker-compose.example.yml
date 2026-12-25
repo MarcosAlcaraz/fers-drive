@@ -1,0 +1,157 @@
+# Ejemplo de producción genérico: app (API + web) + PostgreSQL.
+#   cp .env.example .env   # y edita al menos FD_POSTGRES_PASSWORD, FD_SERVER_SECRET, FD_TOTP_ENC_KEY y FD_PUBLIC_URL
+#   docker compose -f docker-compose.example.yml up -d --build
+#   docker compose -f docker-compose.example.yml exec app node dist/cli.js create-admin admin
+# Publica la app solo en 127.0.0.1 por defecto: ponla detrás de tu proxy inverso o túnel HTTPS.
+name: ${FD_COMPOSE_PROJECT:-fers-drive}
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        FD_BRAND_NAME: ${FD_BRAND_NAME:-}
+        FD_BRAND_COLOR: ${FD_BRAND_COLOR:-}
+    image: ${FD_IMAGE:-fers-drive:local}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FD_DATABASE_URL: postgres://${FD_POSTGRES_USER:-fersdrive}:${FD_POSTGRES_PASSWORD:?set FD_POSTGRES_PASSWORD in .env}@db:5432/${FD_POSTGRES_DB:-fersdrive}
+      FD_LOG_LEVEL: ${FD_LOG_LEVEL:-info}
+      FD_BRAND_NAME: ${FD_BRAND_NAME:-}
+      FD_BRAND_COLOR: ${FD_BRAND_COLOR:-}
+      FD_BRAND_LOGO_URL: ${FD_BRAND_LOGO_URL:-}
+      FD_SERVER_SECRET: ${FD_SERVER_SECRET:?set FD_SERVER_SECRET in .env}
+      FD_TOTP_ENC_KEY: ${FD_TOTP_ENC_KEY:?set FD_TOTP_ENC_KEY in .env}
+      FD_PUBLIC_URL: ${FD_PUBLIC_URL:-}
+      FD_COOKIE_SECURE: ${FD_COOKIE_SECURE:-true}
+      FD_HSTS_MAX_AGE: ${FD_HSTS_MAX_AGE:-0}
+      # D-033: IP/CIDR del proxy, no un número de saltos (ver .env.example).
+      FD_TRUST_PROXY: ${FD_TRUST_PROXY:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7}
+      FD_CLIENT_IP_HEADER: ${FD_CLIENT_IP_HEADER:-}
+      FD_SESSION_IDLE_HOURS: ${FD_SESSION_IDLE_HOURS:-12}
+      FD_SESSION_REMEMBER_DAYS: ${FD_SESSION_REMEMBER_DAYS:-30}
+      FD_SESSION_MAX_DAYS: ${FD_SESSION_MAX_DAYS:-90}
+      FD_TURNSTILE_SITE_KEY: ${FD_TURNSTILE_SITE_KEY:-}
+      FD_TURNSTILE_SECRET: ${FD_TURNSTILE_SECRET:-}
+      FD_TURNSTILE_ORIGIN: ${FD_TURNSTILE_ORIGIN:-}
+      FD_SOURCE_URL: ${FD_SOURCE_URL:-}
+      FD_STORAGE_ROOT: /data/storage
+      FD_STORAGE_MAX_GB: ${FD_STORAGE_MAX_GB:-150}
+      FD_STORAGE_MIN_FREE_GB: ${FD_STORAGE_MIN_FREE_GB:-50}
+      FD_STORAGE_DENY_PATHS: ${FD_STORAGE_DENY_PATHS:-}
+      FD_TREE_MAX_DEPTH: ${FD_TREE_MAX_DEPTH:-256}
+      FD_MAX_NODES_PER_USER: ${FD_MAX_NODES_PER_USER:-200000}
+      FD_UPLOAD_TTL_HOURS: ${FD_UPLOAD_TTL_HOURS:-72}
+      FD_UPLOAD_MAX_ACTIVE: ${FD_UPLOAD_MAX_ACTIVE:-100}
+      FD_UPLOAD_MAX_PENDING_BYTES: ${FD_UPLOAD_MAX_PENDING_BYTES:-25000000000}
+      # Bytes en subida de remitentes anónimos, entre todas las solicitudes (change 16: faltaba aquí).
+      FD_ANON_MAX_PENDING_BYTES: ${FD_ANON_MAX_PENDING_BYTES:-10000000000}
+      FD_MAX_FILE_BYTES: ${FD_MAX_FILE_BYTES:-0}
+      FD_UPLOAD_ORPHAN_MINUTES: ${FD_UPLOAD_ORPHAN_MINUTES:-30}
+      FD_DEFAULT_QUOTA_BYTES: ${FD_DEFAULT_QUOTA_BYTES:-20000000000}
+      FD_VERSION_KEEP_COUNT: ${FD_VERSION_KEEP_COUNT:-10}
+      FD_VERSION_KEEP_DAYS: ${FD_VERSION_KEEP_DAYS:-30}
+      FD_TRASH_RETENTION_DAYS: ${FD_TRASH_RETENTION_DAYS:-30}
+      # Protección del servidor (change 14); los topes globales son valores iniciales del panel.
+      FD_MAX_CONNECTIONS: ${FD_MAX_CONNECTIONS:-512}
+      FD_REQUEST_TIMEOUT_SEC: ${FD_REQUEST_TIMEOUT_SEC:-300}
+      FD_HEADERS_TIMEOUT_SEC: ${FD_HEADERS_TIMEOUT_SEC:-30}
+      FD_CONNECTION_TIMEOUT_SEC: ${FD_CONNECTION_TIMEOUT_SEC:-90}
+      FD_BODY_TIMEOUT_SEC: ${FD_BODY_TIMEOUT_SEC:-30}
+      FD_UPLOAD_MIN_KBPS: ${FD_UPLOAD_MIN_KBPS:-8}
+      FD_ARGON2_CONCURRENCY: ${FD_ARGON2_CONCURRENCY:-2}
+      FD_LINK_MAX_NODES: ${FD_LINK_MAX_NODES:-20000}
+      # Hilos de libuv (disco, Argon2, zlib): 8 en vez de 4 (D-033).
+      UV_THREADPOOL_SIZE: ${FD_UV_THREADPOOL_SIZE:-8}
+      FD_GLOBAL_UPLOAD_MBPS: ${FD_GLOBAL_UPLOAD_MBPS:-400}
+      FD_GLOBAL_DOWNLOAD_MBPS: ${FD_GLOBAL_DOWNLOAD_MBPS:-80}
+      FD_MAX_CONCURRENT_TRANSFERS: ${FD_MAX_CONCURRENT_TRANSFERS:-64}
+      FD_METRICS_TOKEN: ${FD_METRICS_TOKEN:-}
+      # Importación desde un disco montado (change 17); monta cada fuente como volumen `:ro`.
+      FD_IMPORT_ROOTS: ${FD_IMPORT_ROOTS:-}
+      FD_IMPORT_MBPS: ${FD_IMPORT_MBPS:-200}
+      FD_IMPORT_MAX_NODES: ${FD_IMPORT_MAX_NODES:-100000}
+      # Pool de destinos (change 18): discos montados que el asistente del panel ofrece como destino
+      # (nombre=/ruta/en/el/contenedor). Monta cada uno abajo en `volumes` (lectura y escritura).
+      FD_STORAGE_MOUNTS: ${FD_STORAGE_MOUNTS:-}
+      FD_STORAGE_IO_TIMEOUT_SEC: ${FD_STORAGE_IO_TIMEOUT_SEC:-60}
+      FD_STORAGE_IO_INTERACTIVE_WAIT_SEC: ${FD_STORAGE_IO_INTERACTIVE_WAIT_SEC:-8}
+      FD_STORAGE_MIGRATION_MBPS: ${FD_STORAGE_MIGRATION_MBPS:-200}
+    ports:
+      - '${FD_HTTP_BIND:-127.0.0.1}:${FD_HTTP_PORT:-3000}:3000'
+    volumes:
+      # Archivos cifrados (destino inicial en /data/storage). Un directorio del host (FD_DATA_DIR)
+      # debe pertenecer al uid 1000 (usuario `node` de la imagen). Para añadir más discos como
+      # destinos, móntalos aquí también (p. ej. - /mnt/disco2/fers-drive:/disks/disco2) y
+      # declara FD_STORAGE_MOUNTS=disco2=/disks/disco2; luego, Admin → Almacenamiento → Asistente.
+      - ${FD_DATA_DIR:-app-data}:/data
+      # Respaldos (opcional): monta aquí el disco de respaldo y añádelo como destino en el panel
+      # (Respaldos → /backup). Debe ser un directorio del host del uid 1000, fuera de /data.
+      # - /mnt/respaldo/fers-drive:/backup
+    # Límites de recursos del contenedor (D-014). La app nunca accede a Docker.
+    cpus: ${FD_CPU_LIMIT:-2}
+    mem_limit: ${FD_MEM_LIMIT:-2g}
+    # D-034: peso de CPU por debajo del de los demás contenedores (`cpu_shares` 1024 por defecto).
+    # En cgroup v2 con runc ≥ 1.3, 512 se traduce en `cpu.weight` ≈ 59 frente a 100 (no la mitad:
+    # la conversión no es lineal). Solo actúa cuando la CPU del host está llena: entonces la app
+    # cede ante sus vecinos (≈ 37 % frente a 63 % contra uno de ellos); con el host libre no le
+    # quita nada. El peso de E/S (`blkio_weight`) no sirve en discos NVMe
+    # con el planificador `none`; si hiciera falta acotar el disco, usa `blkio_config` con
+    # `device_write_bps` en un override del host (depende del dispositivo).
+    cpu_shares: ${FD_CPU_SHARES:-512}
+    # D-033: sin capacidades (la app escucha en un puerto alto como `node`), procesos acotados y
+    # registros rotados (un ataque ruidoso no llena el disco con logs).
+    cap_drop:
+      - ALL
+    pids_limit: ${FD_PIDS_LIMIT:-512}
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: '5'
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 3s
+      start_period: 20s
+      retries: 5
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${FD_POSTGRES_USER:-fersdrive}
+      POSTGRES_PASSWORD: ${FD_POSTGRES_PASSWORD:?set FD_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${FD_POSTGRES_DB:-fersdrive}
+    volumes:
+      - ${FD_DB_DIR:-db-data}:/var/lib/postgresql/data
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: '5'
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  app-data:
+  db-data:

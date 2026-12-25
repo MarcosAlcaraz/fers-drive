@@ -1,0 +1,9 @@
+# Licensing metadata in REUSE format (https://reuse.software/spec-3.3/). Every file in this
+# repository is covered by this declaration instead of a per-file SPDX header.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Fernando Alcaraz"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

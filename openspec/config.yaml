@@ -1,0 +1,36 @@
+schema: spec-driven
+
+context: |
+  Language: es
+  All artifacts must be written in es.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Product overview: README.md. Threat model and cryptography: docs/criptografia.md. Current behaviour: openspec/specs/.
+  Fer's Drive is a self-hosted, Google-Drive-like file service.
+  Users: an operator (admin) plus invited users; assume some users are hostile.
+  End-to-end encrypted: the browser encrypts file contents AND names; the server and the admin never hold user keys.
+  Encrypted files are stored as individual files under admin-configured storage targets (single disks or an app-managed pool); the database owns the tree, wrapped keys, permissions and metadata.
+  Open source (AGPLv3 + 7(b) visible attribution): no instance-specific values in code; branding, name, texts and limits are configurable; UI in Spanish and English.
+  Use only audited crypto primitives/libraries (WebCrypto, libsodium); never invent cryptography.
+  Uploads are chunked and resumable (<= 50 MB per request) because common tunnels and proxies reject requests over 100 MB.
+  Do not copy code from other file-sync projects (implement features independently); do not use Google branding or assets (layout and interaction may closely follow Google Drive).
+  Never modify other services on the host as a side effect.
+
+rules:
+  proposal:
+    - Name dependencies on other changes.
+    - State scope and exclusions clearly.
+  specs:
+    - Include observable acceptance scenarios for authorization, cross-user isolation, admin-cannot-read guarantees, quota limits and failure paths where relevant.
+  design:
+    - Explain trust boundaries, path confinement, resource limits and rollback.
+  tasks:
+    - Keep tasks small and independently reviewable; include focused verification and rollback steps.
+
+operations:
+  apply:
+    guidance:
+      - Check dependencies before implementation; update tasks as work lands.
+      - Verify authorization, path traversal and quota boundaries before marking work complete.
+  archive:
+    guidance:
+      - Summarize evidence; add a CHANGELOG.md entry for user-visible changes.

@@ -1,0 +1,13 @@
+node_modules
+dist
+coverage
+playwright-report
+test-results
+pnpm-lock.yaml
+apps/api/drizzle
+*.md
+docs
+openspec
+LICENSE
+packages/crypto/test-vectors
+e2e-logs

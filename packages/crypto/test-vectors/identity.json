@@ -1,0 +1,29 @@
+{
+  "ids": {
+    "user": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "user2": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c",
+    "root": "0190a1b2-c3d4-7e5f-8a9b-000000000001",
+    "folder": "0190a1b2-c3d4-7e5f-8a9b-000000000002",
+    "file": "0190a1b2-c3d4-7e5f-8a9b-000000000003",
+    "version": "0190a1b2-c3d4-7e5f-8a9b-000000000004",
+    "version2": "0190a1b2-c3d4-7e5f-8a9b-000000000005",
+    "request": "0190a1b2-c3d4-7e5f-8a9b-000000000006",
+    "link": "0190a1b2-c3d4-7e5f-8a9b-000000000007",
+    "grant": "0190a1b2-c3d4-7e5f-8a9b-000000000008",
+    "import": "0190a1b2-c3d4-7e5f-8a9b-000000000009",
+    "blob": "0190a1b2-c3d4-4e5f-8a9b-0000000000b1",
+    "blob2": "0190a1b2-c3d4-4e5f-8a9b-0000000000b2"
+  },
+  "encSecretKeyHex": "c884146cedfff0e0129c6b7eabd2ff3ffd96452ef55f60d51a67bb23bedd97dd",
+  "encPublicKeyHex": "70568d60d0c01364b2633337bc9d876b5be6902e371fff166a90ae74014e6e1d",
+  "signSeedHex": "c78abf54a664a896794230db64e20ca19f2fe75980286dadabbb3eebe0be6fc0",
+  "signPublicKeyHex": "51cba1287a00e02443b5b52b8b075b8ad698d5dbd0bc5b0b3565165ef6108483",
+  "pkSigHex": "e398678b0a5980410954619ad4cf326324e191e7e188707824ee91df00841874544c9e1bf322a6ade4fff8a482af31e580057cce0ea75e1f2f36b5c95ead490f",
+  "grant": {
+    "role": "editor",
+    "epoch": 7,
+    "granteeKeyVersion": 2,
+    "sealedHex": "0102a99e5923ec8fab699963bc834bf14d4c11c253dead0ecc175585a7e2015f4c1a700da5a1562148c91b2d27189515a2ba0d295614dd07ac5c64c143c093cc542101e33b700f6153bea8b04502e222fe70035104aceb4979e7ce69fde43a02a7c3662dc487",
+    "sigHex": "eb19ee929afb3df2d0cddadc142d9617fe9bf3c5d2b480f97c7cf84c81831907a0c4d07ed711673622668c105d8dbb2404f6e83a9ecb4682c70403a13183420f"
+  }
+}

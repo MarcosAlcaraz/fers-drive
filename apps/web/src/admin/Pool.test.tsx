@@ -1,0 +1,222 @@
+import type { AdminStorage, PoolPlanResponse } from '@fers-drive/shared';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createI18n } from '../i18n';
+import { PoolHealth } from './Pool';
+
+vi.mock('../auth/flows', () => ({ reauthKey: vi.fn(async () => 'AUTHKEY') }));
+
+// jsdom no implementa `showModal`: el diálogo se abre con el atributo.
+HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+  this.setAttribute('open', '');
+};
+HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+  this.removeAttribute('open');
+};
+
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+
+const target = (id: string, name: string, over: Partial<AdminStorage['targets'][number]> = {}) => ({
+  id,
+  name,
+  rootPath: `/data/${name}`,
+  status: 'active' as const,
+  priority: 0,
+  minFreeBytes: null,
+  capacityBytes: null,
+  available: true,
+  problem: null,
+  freeBytes: 500e9,
+  totalBytes: 1000e9,
+  usedBytes: 2e9,
+  pendingBytes: 0,
+  poolMember: true,
+  replicaBytes: 0,
+  sharesFilesystemWith: [],
+  lastVerifiedAt: null,
+  lastVerify: null,
+  draining: false,
+  ...over,
+});
+
+const state: AdminStorage = {
+  limits: { maxBytes: 150e9, minFreeBytes: 50e9 },
+  usedBytes: 2e9,
+  targets: [
+    target(A, 'principal', {
+      lastVerifiedAt: '2026-12-24T10:00:00.000Z',
+      lastVerify: { checked: 4, missing: 0, corrupt: 1, repaired: 1, unreadable: 0 },
+    }),
+    target(B, 'usb', { available: false, problem: 'io_timeout', poolMember: false, usedBytes: 0 }),
+  ],
+  pool: { mode: 'mirror', copies: 2, degraded: true, missingCopies: 3, usableBytes: 400e9 },
+  job: {
+    id: '33333333-3333-4333-8333-333333333333',
+    kind: 'apply',
+    status: 'waiting',
+    auto: false,
+    stats: {
+      scanned: 1,
+      total: 4,
+      moved: 0,
+      copied: 1,
+      removed: 0,
+      repaired: 0,
+      unrepaired: 0,
+      failed: 0,
+      bytes: 1e9,
+      skipped: 2,
+    },
+    errorCode: 'target_unavailable',
+    createdAt: '2026-12-24T10:00:00.000Z',
+    updatedAt: '2026-12-24T10:00:00.000Z',
+    finishedAt: null,
+  },
+  policy: {
+    defaultQuotaBytes: 20e9,
+    versionKeepCount: 10,
+    versionKeepDays: 30,
+    trashRetentionDays: 30,
+  },
+  policyGraceUntil: null,
+  users: [],
+};
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('PoolHealth', () => {
+  it('muestra modo, espejo degradado, estado por destino, verificación y trabajo en espera', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({})),
+    );
+    render(
+      <I18nextProvider i18n={createI18n('es')}>
+        <PoolHealth data={state} onChanged={() => {}} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('pool-mode')).toHaveTextContent('Espejo · 2 copias');
+    expect(screen.getByTestId('pool-degraded')).toHaveTextContent('3 archivos');
+    const rows = screen.getAllByTestId('storage-target');
+    expect(within(rows[1]!).getByTestId('target-state')).toHaveTextContent('No responde');
+    expect(within(rows[1]!).getByTestId('target-role')).toHaveTextContent('Aislado');
+    expect(within(rows[0]!).getByTestId('target-verify')).toHaveTextContent(
+      '1 dañados, 1 reparados',
+    );
+    expect(screen.getByTestId('storage-job')).toHaveAttribute('data-status', 'waiting');
+    expect(screen.getByTestId('storage-job-progress')).toHaveTextContent(
+      '1 de 4 archivos revisados',
+    );
+    expect(screen.getByTestId('storage-job-skipped')).toHaveTextContent('2 archivos se saltaron');
+    // En espejo no se ofrece reequilibrar.
+    expect(screen.queryByRole('button', { name: 'Reequilibrar' })).toBeNull();
+  });
+
+  it('asistente: diagnóstico, modo con explicación, plan con errores y aplicar con reautenticación', async () => {
+    const spread: AdminStorage = {
+      ...state,
+      pool: { ...state.pool, mode: 'spread', degraded: false },
+      job: null,
+    };
+    let plan: PoolPlanResponse = {
+      ok: false,
+      errors: ['mirror_needs_filesystems'],
+      warnings: [],
+      moves: { blobs: 0, bytes: 0 },
+      copies: { blobs: 4, bytes: 2e9 },
+      removals: { blobs: 0, bytes: 0 },
+      usableBytes: 200e9,
+      requiredBytes: 4e9,
+    };
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(init.body as string) : undefined;
+        calls.push({ url, body });
+        if (url === '/api/admin/storage/wizard') {
+          return json({
+            candidates: [
+              {
+                name: 'disco2',
+                path: '/storage/disco2',
+                state: 'ready',
+                freeBytes: 900e9,
+                totalBytes: 1000e9,
+                sharesFilesystemWith: [],
+              },
+              {
+                name: 'usb',
+                path: '/storage/usb',
+                state: 'missing',
+                freeBytes: null,
+                totalBytes: null,
+                sharesFilesystemWith: [],
+              },
+            ],
+          });
+        }
+        if (url === '/api/admin/storage/pool/plan') return json(plan);
+        if (url === '/api/admin/storage/pool') return json({ job: state.job });
+        return json(spread);
+      }),
+    );
+    const onChanged = vi.fn();
+    render(
+      <I18nextProvider i18n={createI18n('es')}>
+        <PoolHealth data={spread} onChanged={onChanged} />
+      </I18nextProvider>,
+    );
+    await userEvent.click(screen.getByTestId('pool-wizard-open'));
+    const wizard = screen.getByTestId('pool-wizard');
+    const candidates = await within(wizard).findAllByTestId('wizard-candidate');
+    expect(candidates[0]).toHaveTextContent('Listo para añadir');
+    expect(candidates[1]).toHaveTextContent('No existe (¿sin montar?)');
+    await userEvent.click(within(wizard).getByRole('button', { name: 'Siguiente' }));
+    // Repartir viene marcado (el modo actual) y recomendado.
+    expect(within(wizard).getByRole('radio', { name: /Repartir por espacio libre/ })).toBeChecked();
+    await userEvent.click(within(wizard).getByRole('radio', { name: /Espejo/ }));
+    await userEvent.click(within(wizard).getByRole('button', { name: 'Siguiente' }));
+    expect(await within(wizard).findByTestId('pool-plan-errors')).toHaveTextContent(
+      'tantos discos distintos',
+    );
+    expect(within(wizard).getByRole('button', { name: 'Siguiente' })).toBeDisabled();
+    // Volver y elegir repartir: el plan pasa.
+    plan = { ...plan, ok: true, errors: [], copies: { blobs: 0, bytes: 0 } };
+    await userEvent.click(within(wizard).getByRole('button', { name: 'Atrás' }));
+    await userEvent.click(
+      within(wizard).getByRole('radio', { name: /Repartir por espacio libre/ }),
+    );
+    await userEvent.click(within(wizard).getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() =>
+      expect(within(wizard).getByTestId('pool-step-review')).toHaveAttribute('data-ok', 'true'),
+    );
+    await userEvent.click(within(wizard).getByRole('button', { name: 'Siguiente' }));
+    await userEvent.type(
+      within(wizard).getByLabelText('Tu contraseña de administrador'),
+      'secreta',
+    );
+    await userEvent.type(within(wizard).getByLabelText('Código de verificación'), '123456');
+    await userEvent.click(within(wizard).getByRole('button', { name: 'Aplicar' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    const put = calls.find((c) => c.url === '/api/admin/storage/pool');
+    expect(put?.body).toEqual({
+      mode: 'spread',
+      copies: 2,
+      members: [A],
+      drain: [],
+      authKey: 'AUTHKEY',
+      totpCode: '123456',
+    });
+  });
+});

@@ -1,0 +1,147 @@
+/**
+ * Marcas locales de epoch (D-032, revisión del PR #20, M2): la mayor epoch con la que este
+ * dispositivo abrió de verdad cada nodo propio y cada grant recibido. La epoch va en el AAD del sobre
+ * (o en la firma del grant), así que el servidor no puede inflarla; una menor después es una
+ * reversión. Complementan los suelos del llavero: cubren las pestañas y dispositivos que vieron la
+ * epoch nueva aunque el servidor les sirva un llavero de antes.
+ *
+ * Se guardan en `localStorage` (`fd.epochs.<cuenta>`), compartido por las pestañas del navegador:
+ * solo ids de nodos y grants, que el servidor ya conoce, y números. Ajustes permite olvidarlas tras
+ * restaurar un respaldo de la BD (`forgetRollbackReferences`, D-032).
+ */
+
+const PREFIX = 'fd.epochs.';
+/** Tope de entradas (las de epoch 0 no se guardan: no protegen nada). */
+const MAX_ENTRIES = 200_000;
+
+interface Stored {
+  n: Record<string, number>;
+  g: Record<string, number>;
+}
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function read(ns: string): Stored {
+  try {
+    const raw = storage()?.getItem(PREFIX + ns);
+    const v = raw ? (JSON.parse(raw) as Partial<Stored>) : {};
+    return { n: clean(v.n), g: clean(v.g) };
+  } catch {
+    return { n: {}, g: {} };
+  }
+}
+
+function clean(value: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!value || typeof value !== 'object') return out;
+  for (const [k, e] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof e === 'number' && Number.isSafeInteger(e) && e > 0) out[k] = e;
+  }
+  return out;
+}
+
+export class EpochMarks {
+  private ns: string | null = null;
+  private nodes = new Map<string, number>();
+  private grants = new Map<string, number>();
+  private dirty = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Cuenta a la que pertenecen (id de su raíz); vuelve a leer lo que guardaron otras pestañas. */
+  bind(ns: string): void {
+    if (this.ns !== ns) {
+      this.flush();
+      this.ns = ns;
+      this.nodes = new Map();
+      this.grants = new Map();
+    }
+    const stored = read(ns);
+    for (const [k, e] of Object.entries(stored.n)) this.raise(this.nodes, k, e, false);
+    for (const [k, e] of Object.entries(stored.g)) this.raise(this.grants, k, e, false);
+  }
+
+  node(id: string): number {
+    return this.nodes.get(id) ?? 0;
+  }
+
+  grant(id: string): number {
+    return this.grants.get(id) ?? 0;
+  }
+
+  raiseNode(id: string, epoch: number): void {
+    this.raise(this.nodes, id, epoch, true);
+  }
+
+  raiseGrant(id: string, epoch: number): void {
+    this.raise(this.grants, id, epoch, true);
+  }
+
+  /** Olvida las de nodos purgados y grants abandonados por decisión del usuario. */
+  forget(nodeIds: readonly string[], grantIds: readonly string[]): void {
+    for (const id of nodeIds) this.nodes.delete(id);
+    for (const id of grantIds) this.grants.delete(id);
+    const s = storage();
+    if (!this.ns || !s) return;
+    const stored = read(this.ns);
+    for (const id of nodeIds) delete stored.n[id];
+    for (const id of grantIds) delete stored.g[id];
+    try {
+      s.setItem(PREFIX + this.ns, JSON.stringify(stored));
+    } catch {
+      // Sin almacenamiento: quedan en memoria.
+    }
+  }
+
+  private raise(map: Map<string, number>, id: string, epoch: number, persist: boolean): void {
+    if (!(epoch > (map.get(id) ?? 0))) return;
+    if (!map.has(id) && this.nodes.size + this.grants.size >= MAX_ENTRIES) return;
+    map.set(id, epoch);
+    if (!persist) return;
+    this.dirty = true;
+    if (!this.timer) {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.flush();
+      }, 500);
+    }
+  }
+
+  /** Escribe en `localStorage`, combinando con lo de otras pestañas (siempre el máximo). */
+  flush(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const s = storage();
+    if (!this.dirty || !this.ns || !s) return;
+    this.dirty = false;
+    const stored = read(this.ns);
+    for (const [k, e] of this.nodes) if (e > (stored.n[k] ?? 0)) stored.n[k] = e;
+    for (const [k, e] of this.grants) if (e > (stored.g[k] ?? 0)) stored.g[k] = e;
+    try {
+      s.setItem(PREFIX + this.ns, JSON.stringify(stored));
+    } catch {
+      // Lleno o sin permiso: siguen en memoria durante la sesión.
+    }
+  }
+}
+
+/**
+ * Olvida las referencias anti-reversión de este navegador: las marcas de epoch y el contador del
+ * llavero visto (`fd.prefsCounter.*`, A2). Solo para después de restaurar un respaldo de la BD
+ * (D-032): ahí las epochs y el llavero vuelven atrás de verdad y, sin esto, lo afectado queda
+ * bloqueado con `key_rollback`/`keyring_rollback`. Ajustes lo pide con confirmación explícita.
+ */
+export function forgetRollbackReferences(): void {
+  const s = storage();
+  if (!s) return;
+  for (const key of Object.keys(s)) {
+    if (key.startsWith(PREFIX) || key.startsWith('fd.prefsCounter.')) s.removeItem(key);
+  }
+}

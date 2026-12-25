@@ -1,0 +1,353 @@
+/**
+ * Construcción determinista de los vectores propios (`test-vectors/*.json`). Las mismas funciones
+ * generan los JSON (`pnpm --filter @fers-drive/crypto vectors:generate`) y los reproducen byte a
+ * byte en Node y en el navegador. Todo se ejecuta en secuencia para que el orden de consumo del RNG
+ * determinista no dependa de la planificación asíncrona.
+ */
+import { fromHex, toHex } from '../src/bytes.js';
+import { createEncryptStream, deriveContentKeys } from '../src/file.js';
+import {
+  AAD,
+  generateKey,
+  wrapContentKey,
+  wrapLinkSecret,
+  wrapMasterKey,
+  wrapNodeKey,
+  wrapRequestSecretKey,
+  wrapRootNodeKey,
+  wrapSecretKey,
+} from '../src/keys.js';
+import { type KdfParams, KDF_V1, argon2id, derivePasswordKeys } from '../src/kdf.js';
+import { deriveRecoveryKeys, formatRecoveryKey, generateRecoveryKey } from '../src/recovery.js';
+import {
+  generateBoxKeyPair,
+  generateIdentity,
+  signEncryptionKey,
+  signGrant,
+} from '../src/identity.js';
+import { encryptNodeMeta, encryptVersionMeta } from '../src/metadata.js';
+import { deriveLinkKeys, wrapLinkNodeKey } from '../src/link.js';
+import { randomBytes } from '../src/rng.js';
+import { withDeterministicRandom } from '../src/testing.js';
+import { IDS, collect, pattern, sha256Hex, streamOf } from './helpers.js';
+
+export interface KdfVector {
+  name: string;
+  password: string;
+  saltHex: string;
+  memKiB: number;
+  iterations: number;
+  prkHex: string;
+  authKeyHex: string;
+  kekPwHex: string;
+}
+
+export async function buildKdfVectors(): Promise<{ cases: KdfVector[] }> {
+  const inputs = [
+    {
+      name: 'ascii',
+      password: 'correct horse battery staple',
+      salt: '000102030405060708090a0b0c0d0e0f',
+    },
+    // «contraseña» en NFD: debe dar lo mismo que en NFC.
+    {
+      name: 'nfd',
+      password: 'contrasen\u0303a segura 2026',
+      salt: 'f0e0d0c0b0a090807060504030201000',
+    },
+    { name: 'nfc', password: 'contraseña segura 2026', salt: 'f0e0d0c0b0a090807060504030201000' },
+  ];
+  const cases: KdfVector[] = [];
+  for (const i of inputs) {
+    const params: KdfParams = { ...KDF_V1, salt: fromHex(i.salt) };
+    const prk = await argon2id(i.password, params);
+    const keys = await derivePasswordKeys(i.password, params);
+    cases.push({
+      name: i.name,
+      password: i.password,
+      saltHex: i.salt,
+      memKiB: params.memKiB,
+      iterations: params.iterations,
+      prkHex: toHex(prk),
+      authKeyHex: toHex(keys.authKey),
+      kekPwHex: toHex(keys.kekPw),
+    });
+  }
+  return { cases };
+}
+
+export async function buildRecoveryVectors() {
+  return withDeterministicRandom('fd-vectors/recovery', async () => {
+    const cases = [];
+    for (let n = 0; n < 3; n++) {
+      const rk = generateRecoveryKey();
+      const keys = await deriveRecoveryKeys(rk);
+      cases.push({
+        rkHex: toHex(rk),
+        formatted: await formatRecoveryKey(rk),
+        recAuthHex: toHex(keys.recAuth),
+        kekRecHex: toHex(keys.kekRec),
+      });
+    }
+    return { cases };
+  });
+}
+
+export interface EnvelopeVector {
+  name: string;
+  keyHex: string;
+  plaintextHex: string;
+  aadHex: string;
+  envelopeHex: string;
+}
+
+/** Sobres de cada tipo de envoltura con sus AAD exactos. `keyHex` es la clave del sobre (ya derivada). */
+/** Contraseña y salt de la cadena completa (contraseña → MK → NK → CVK → archivo). */
+export const CHAIN_PASSWORD = 'correct horse battery staple';
+export const CHAIN_SALT_HEX = '000102030405060708090a0b0c0d0e0f';
+
+export async function buildEnvelopeVectors() {
+  // KEK_pw sale de la contraseña (no consume el RNG determinista).
+  const { kekPw } = await derivePasswordKeys(CHAIN_PASSWORD, {
+    ...KDF_V1,
+    salt: fromHex(CHAIN_SALT_HEX),
+  });
+  return withDeterministicRandom('fd-vectors/envelopes', async () => {
+    const kekRec = generateKey();
+    const mk = generateKey();
+    const id = await generateIdentity();
+    const nkRoot = generateKey();
+    const nkFolder = generateKey();
+    const nkFile = generateKey();
+    const cvk = generateKey();
+    const req = await generateBoxKeyPair();
+    const linkSecret = generateKey();
+
+    const wrapped = {
+      mkPw: await wrapMasterKey(kekPw, mk, { userId: IDS.user, kind: 'pw' }),
+      mkRec: await wrapMasterKey(kekRec, mk, { userId: IDS.user, kind: 'rec' }),
+      skEnc: await wrapSecretKey(mk, id.encSecretKey, {
+        userId: IDS.user,
+        keyVersion: 1,
+        type: 'enc',
+      }),
+      skSign: await wrapSecretKey(mk, id.signSeed, {
+        userId: IDS.user,
+        keyVersion: 1,
+        type: 'sign',
+      }),
+      nkRoot: await wrapRootNodeKey(mk, nkRoot, { userId: IDS.user, nodeId: IDS.root }),
+      nkFolder: await wrapNodeKey(nkRoot, nkFolder, {
+        childId: IDS.folder,
+        parentId: IDS.root,
+        epoch: 0,
+      }),
+      nkFile: await wrapNodeKey(nkFolder, nkFile, {
+        childId: IDS.file,
+        parentId: IDS.folder,
+        epoch: 3,
+      }),
+      cvk: await wrapContentKey(nkFile, cvk, {
+        versionId: IDS.version,
+        nodeId: IDS.file,
+        epoch: 3,
+      }),
+      skReq: await wrapRequestSecretKey(nkFolder, req.secretKey, {
+        requestId: IDS.request,
+        folderId: IDS.folder,
+      }),
+      linkSecret: await wrapLinkSecret(nkFile, linkSecret, { linkId: IDS.link, nodeId: IDS.file }),
+      metaFolder: await encryptNodeMeta(nkFolder, IDS.folder, {
+        name: 'Documentos',
+        type: 'folder',
+      }),
+      metaFile: await encryptNodeMeta(nkFile, IDS.file, {
+        name: 'informe final ñ.pdf',
+        type: 'file',
+        mime: 'application/pdf',
+      }),
+      vmeta: await encryptVersionMeta(cvk, IDS.blob, {
+        size: 2621440,
+        mtime: 1766534400000,
+        mime: 'application/pdf',
+      }),
+    };
+    return {
+      ids: IDS,
+      chain: {
+        password: CHAIN_PASSWORD,
+        saltHex: CHAIN_SALT_HEX,
+        memKiB: KDF_V1.memKiB,
+        iterations: KDF_V1.iterations,
+      },
+      keys: {
+        kekPwHex: toHex(kekPw),
+        kekRecHex: toHex(kekRec),
+        mkHex: toHex(mk),
+        encSecretKeyHex: toHex(id.encSecretKey),
+        encPublicKeyHex: toHex(id.encPublicKey),
+        signSeedHex: toHex(id.signSeed),
+        signPublicKeyHex: toHex(id.signPublicKey),
+        nkRootHex: toHex(nkRoot),
+        nkFolderHex: toHex(nkFolder),
+        nkFileHex: toHex(nkFile),
+        cvkHex: toHex(cvk),
+        skReqHex: toHex(req.secretKey),
+        pkReqHex: toHex(req.publicKey),
+        linkSecretHex: toHex(linkSecret),
+      },
+      aad: {
+        mkPw: toHex(AAD.mk(IDS.user, 'pw')),
+        mkRec: toHex(AAD.mk(IDS.user, 'rec')),
+        skEnc: toHex(AAD.sk(IDS.user, 1, 'enc')),
+        skSign: toHex(AAD.sk(IDS.user, 1, 'sign')),
+        nkRoot: toHex(AAD.nkRoot(IDS.user, IDS.root)),
+        nkFolder: toHex(AAD.nk(IDS.folder, IDS.root, 0)),
+        nkFile: toHex(AAD.nk(IDS.file, IDS.folder, 3)),
+        cvk: toHex(AAD.cvk(IDS.version, IDS.file, 3)),
+        skReq: toHex(AAD.req(IDS.request, IDS.folder)),
+        linkSecret: toHex(AAD.link(IDS.link, IDS.file)),
+        metaFolder: toHex(AAD.meta(IDS.folder)),
+        metaFile: toHex(AAD.meta(IDS.file)),
+        vmeta: toHex(AAD.vmeta(IDS.blob)),
+      },
+      envelopes: Object.fromEntries(Object.entries(wrapped).map(([k, v]) => [k, toHex(v)])),
+    };
+  });
+}
+
+export async function buildIdentityVectors() {
+  return withDeterministicRandom('fd-vectors/identity', async () => {
+    const id = await generateIdentity();
+    const pkSig = await signEncryptionKey(id.signSeed, IDS.user, id.encPublicKey);
+    // El sobre sellado no es determinista (libsodium genera la clave efímera); se firma uno fijo.
+    const sealed = fromHex('0102' + toHex(randomBytes(32 + 52 + 16)));
+    const grantSig = await signGrant(id.signSeed, {
+      grantId: IDS.grant,
+      nodeId: IDS.folder,
+      granteeId: IDS.user2,
+      role: 'editor',
+      epoch: 7,
+      granteeKeyVersion: 2,
+      granteePkEnc: id.encPublicKey,
+      sealed,
+    });
+    return {
+      ids: IDS,
+      encSecretKeyHex: toHex(id.encSecretKey),
+      encPublicKeyHex: toHex(id.encPublicKey),
+      signSeedHex: toHex(id.signSeed),
+      signPublicKeyHex: toHex(id.signPublicKey),
+      pkSigHex: toHex(pkSig),
+      grant: {
+        role: 'editor',
+        epoch: 7,
+        granteeKeyVersion: 2,
+        sealedHex: toHex(sealed),
+        sigHex: toHex(grantSig),
+      },
+    };
+  });
+}
+
+export interface FileVector {
+  name: string;
+  chunkLog2: number;
+  plainSize: number;
+  patternSalt: number;
+  padding: boolean;
+  cipherSize: number;
+  headerHex: string;
+  /** Blob completo si es pequeño; si no, solo su SHA-256. */
+  blobHex?: string;
+  blobSha256: string;
+}
+
+export async function buildFileVectors() {
+  // Misma CVK que la cadena de envolturas: permite descifrar desde la contraseña.
+  const cvk = fromHex((await buildEnvelopeVectors()).keys.cvkHex);
+  return withDeterministicRandom('fd-vectors/file', async () => {
+    const specs: {
+      name: string;
+      chunkLog2: number;
+      size: number;
+      padding?: boolean;
+      full: boolean;
+    }[] = [
+      { name: 'empty-4k', chunkLog2: 12, size: 0, full: true },
+      { name: 'one-byte-4k', chunkLog2: 12, size: 1, full: true },
+      { name: 'c-minus-1-4k', chunkLog2: 12, size: 4095, full: true },
+      { name: 'exact-c-4k', chunkLog2: 12, size: 4096, full: true },
+      { name: 'c-plus-1-4k', chunkLog2: 12, size: 4097, full: true },
+      { name: 'three-chunks-4k', chunkLog2: 12, size: 10000, full: true },
+      { name: 'padded-4k', chunkLog2: 12, size: 5000, padding: true, full: true },
+      { name: 'empty-1m', chunkLog2: 20, size: 0, full: true },
+      { name: 'small-1m', chunkLog2: 20, size: 37, full: true },
+      { name: 'large-1m', chunkLog2: 20, size: 2 * 1048576 + 524288, full: false },
+    ];
+    const cases: FileVector[] = [];
+    for (const [i, s] of specs.entries()) {
+      const keys = await deriveContentKeys(cvk, IDS.blob, { chunkLog2: s.chunkLog2 });
+      const plain = pattern(s.size, i);
+      const blob = await collect(
+        streamOf(plain, 3000).pipeThrough(
+          createEncryptStream(keys, { padding: s.padding ?? false }),
+        ),
+      );
+      cases.push({
+        name: s.name,
+        chunkLog2: s.chunkLog2,
+        plainSize: s.size,
+        patternSalt: i,
+        padding: s.padding ?? false,
+        cipherSize: blob.byteLength,
+        headerHex: toHex(blob.subarray(0, 64)),
+        ...(s.full ? { blobHex: toHex(blob) } : {}),
+        blobSha256: await sha256Hex(blob),
+      });
+    }
+    return { cvkHex: toHex(cvk), blobId: IDS.blob, cases };
+  });
+}
+
+export async function buildLinkVectors() {
+  return withDeterministicRandom('fd-vectors/link', async () => {
+    const linkSecret = generateKey();
+    const nk = generateKey();
+    const salt = randomBytes(16);
+    const plain = await deriveLinkKeys(linkSecret);
+    const withPw = await deriveLinkKeys(linkSecret, {
+      password: 'enlace-secreto',
+      params: { ...KDF_V1, salt },
+    });
+    return {
+      ids: IDS,
+      linkSecretHex: toHex(linkSecret),
+      nkHex: toHex(nk),
+      noPassword: {
+        kLinkHex: toHex(plain.kLink),
+        wrappedNkHex: toHex(
+          await wrapLinkNodeKey(plain.kLink, nk, { linkId: IDS.link, nodeId: IDS.file }),
+        ),
+      },
+      withPassword: {
+        password: 'enlace-secreto',
+        saltHex: toHex(salt),
+        kLinkHex: toHex(withPw.kLink),
+        linkAuthHex: toHex(withPw.linkAuth!),
+        wrappedNkHex: toHex(
+          await wrapLinkNodeKey(withPw.kLink, nk, { linkId: IDS.link, nodeId: IDS.file }),
+        ),
+      },
+    };
+  });
+}
+
+export const VECTOR_BUILDERS = {
+  kdf: buildKdfVectors,
+  recovery: buildRecoveryVectors,
+  envelopes: buildEnvelopeVectors,
+  identity: buildIdentityVectors,
+  file: buildFileVectors,
+  link: buildLinkVectors,
+} as const;

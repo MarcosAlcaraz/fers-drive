@@ -1,0 +1,62 @@
+/*
+ * Tokens de diseño de Fer's Drive. El color de marca llega de la instancia vía --fd-brand
+ * (validado como #rrggbb); el resto de tonos de marca se derivan de él.
+ */
+:root {
+  --fd-brand: #0b7a6e;
+
+  --fd-font-sans:
+    system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', Arial,
+    sans-serif;
+  --fd-font-size-sm: 0.8125rem;
+  --fd-font-size-md: 0.9375rem;
+  --fd-font-size-lg: 1.375rem;
+
+  --fd-radius-sm: 8px;
+  --fd-radius-md: 16px;
+  --fd-radius-pill: 999px;
+  --fd-space-1: 4px;
+  --fd-space-2: 8px;
+  --fd-space-3: 12px;
+  --fd-space-4: 16px;
+  --fd-space-6: 24px;
+  --fd-space-8: 32px;
+
+  --fd-shadow-1: 0 1px 2px rgb(0 0 0 / 0.08), 0 1px 3px 1px rgb(0 0 0 / 0.04);
+  --fd-transition: 120ms ease;
+}
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --fd-bg: #f6f8f8;
+  --fd-surface: #ffffff;
+  --fd-surface-2: color-mix(in oklab, var(--fd-brand) 7%, #ffffff);
+  --fd-text: #1b1f1f;
+  --fd-text-muted: #545e5d;
+  --fd-border: #dce3e2;
+  --fd-brand-strong: var(--fd-brand);
+  --fd-brand-soft: color-mix(in oklab, var(--fd-brand) 14%, #ffffff);
+  --fd-on-brand: #ffffff;
+  --fd-focus: color-mix(in oklab, var(--fd-brand) 60%, #000000);
+  --fd-danger: #b3261e;
+  --fd-danger-soft: #fbe9e7;
+  --fd-on-danger: #ffffff;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --fd-bg: #121616;
+  --fd-surface: #1b2020;
+  --fd-surface-2: color-mix(in oklab, var(--fd-brand) 14%, #1b2020);
+  --fd-text: #e4eaea;
+  --fd-text-muted: #a3afae;
+  --fd-border: #2f3837;
+  --fd-brand-strong: color-mix(in oklab, var(--fd-brand) 55%, #ffffff);
+  --fd-brand-soft: color-mix(in oklab, var(--fd-brand) 30%, #1b2020);
+  --fd-on-brand: #0b1413;
+  --fd-focus: color-mix(in oklab, var(--fd-brand) 50%, #ffffff);
+  --fd-danger: #f2b8b5;
+  --fd-danger-soft: #3b1e1c;
+  --fd-on-danger: #601410;
+}

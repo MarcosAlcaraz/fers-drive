@@ -1,0 +1,12 @@
+# Mantiene al día las acciones fijadas por SHA y la imagen base fijada por digest (solo en el
+# repositorio público; el privado no lleva este archivo).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

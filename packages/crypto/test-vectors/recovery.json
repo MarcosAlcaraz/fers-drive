@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {
+      "rkHex": "acb0bcf36c1aecb77a62b0625a7ed0bb",
+      "formatted": "FDRK-NJRB-SWVC-3BPB-EYK2-P1H5-MZPG-QCVC-0TSV",
+      "recAuthHex": "6b6a563fdca81370ee2f035b2c5e7c4c42ad53b8ee79ebeb96df2dfa2d67a803",
+      "kekRecHex": "90a6ca7e3b833006b34870208c4b9aa13e2850c2bf4a89371ef3563f22027d24"
+    },
+    {
+      "rkHex": "ff22dcbe16c2adc6af45f8e9637af0d2",
+      "formatted": "FDRK-ZWHD-SFGP-RAPW-DBT5-Z3MP-6YQG-T9HP-J5M9",
+      "recAuthHex": "afaff1da7c11842190a2571e1a988634638e32540b1eee34a0595d4ffdcb3018",
+      "kekRecHex": "bf9389bdc91fbc1840934e7a7e3e1761d45e25a221b78931617542eff8c73c6d"
+    },
+    {
+      "rkHex": "6714005f1a251c9b6760c09c3238edcb",
+      "formatted": "FDRK-CWA0-0QRT-4ME9-PSV0-R2E3-4E7D-SFB2-RH4M",
+      "recAuthHex": "e914b2d92aec9ea52aeadb79baed51300943ab7130210b77c5c35295e6db89f1",
+      "kekRecHex": "b27c5e7716fcef6bf190520faa39b3fa8ce8a19a2ecf2dc92ceefba7cbfba895"
+    }
+  ]
+}

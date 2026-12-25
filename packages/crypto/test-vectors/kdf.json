@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "name": "ascii",
+      "password": "correct horse battery staple",
+      "saltHex": "000102030405060708090a0b0c0d0e0f",
+      "memKiB": 65536,
+      "iterations": 3,
+      "prkHex": "0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e",
+      "authKeyHex": "f10f7f62a8f16fd4f00faedb9025da252a2552e4b350dab8db3aed45fd267103",
+      "kekPwHex": "c8b58aca9f01c9a2dbc1e7e6396300279ec77d017d390eba6fedfced71bc15a7"
+    },
+    {
+      "name": "nfd",
+      "password": "contraseña segura 2026",
+      "saltHex": "f0e0d0c0b0a090807060504030201000",
+      "memKiB": 65536,
+      "iterations": 3,
+      "prkHex": "7036f321e50f85af94471d801973d58dabbf8fb455dee1eb7cb43e3ca1ea2013",
+      "authKeyHex": "6b9356e7c6785aa6bef05607474814e90792d7e1ddc24b90e7cbc5396eb0ce92",
+      "kekPwHex": "93a9e66067e2c6d51cbc984f848627e18804a8d3d8e9965b0b73fa4215bb1b00"
+    },
+    {
+      "name": "nfc",
+      "password": "contraseña segura 2026",
+      "saltHex": "f0e0d0c0b0a090807060504030201000",
+      "memKiB": 65536,
+      "iterations": 3,
+      "prkHex": "7036f321e50f85af94471d801973d58dabbf8fb455dee1eb7cb43e3ca1ea2013",
+      "authKeyHex": "6b9356e7c6785aa6bef05607474814e90792d7e1ddc24b90e7cbc5396eb0ce92",
+      "kekPwHex": "93a9e66067e2c6d51cbc984f848627e18804a8d3d8e9965b0b73fa4215bb1b00"
+    }
+  ]
+}

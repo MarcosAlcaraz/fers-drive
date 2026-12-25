@@ -1,0 +1,234 @@
+/**
+ * Vectores propios: reproduce byte a byte `test-vectors/*.json` (Node y navegador) y comprueba
+ * que se descifran. Con FD_WRITE_VECTORS=1 (solo Node) los regenera.
+ */
+import { describe, expect, it } from 'vitest';
+import { fromHex, toHex } from '../src/bytes.js';
+import { createDecryptStream, deriveContentKeys, verifyHeader } from '../src/file.js';
+import {
+  openSealedNodeKeyForImport,
+  openSealedNodeKeyForRequest,
+  openSealedNodeKeyForUserUnverified,
+  sealNodeKeyForImport,
+  sealNodeKeyForRequest,
+  sealNodeKeyForUser,
+  verifyEncryptionKey,
+  verifyGrant,
+} from '../src/identity.js';
+import { KDF_V1 } from '../src/kdf.js';
+import {
+  unwrapContentKey,
+  unwrapMasterKey,
+  unwrapNodeKey,
+  unwrapRootNodeKey,
+  unwrapSecretKey,
+} from '../src/keys.js';
+import { deriveLinkKeys, unwrapLinkNodeKey } from '../src/link.js';
+import { decryptNodeMeta, decryptVersionMeta } from '../src/metadata.js';
+import { parseRecoveryKey } from '../src/recovery.js';
+import { VECTOR_BUILDERS } from './vector-builders.js';
+import { IDS, collect, pattern, sha256Hex, streamOf } from './helpers.js';
+import kdfJson from '../test-vectors/kdf.json' with { type: 'json' };
+import recoveryJson from '../test-vectors/recovery.json' with { type: 'json' };
+import envelopesJson from '../test-vectors/envelopes.json' with { type: 'json' };
+import identityJson from '../test-vectors/identity.json' with { type: 'json' };
+import fileJson from '../test-vectors/file.json' with { type: 'json' };
+import linkJson from '../test-vectors/link.json' with { type: 'json' };
+import sealedJson from '../test-vectors/sealed.json' with { type: 'json' };
+
+const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
+const WRITE = env?.FD_WRITE_VECTORS === '1';
+
+const stored: Record<keyof typeof VECTOR_BUILDERS, unknown> = {
+  kdf: kdfJson,
+  recovery: recoveryJson,
+  envelopes: envelopesJson,
+  identity: identityJson,
+  file: fileJson,
+  link: linkJson,
+};
+
+async function writeJson(name: string, value: unknown) {
+  const fsName = 'node:fs/promises';
+  const fs = (await import(/* @vite-ignore */ fsName)) as {
+    writeFile(path: URL, data: string): Promise<void>;
+  };
+  await fs.writeFile(
+    new URL(`../test-vectors/${name}.json`, import.meta.url),
+    JSON.stringify(value, null, 2) + '\n',
+  );
+}
+
+describe.runIf(WRITE)('generación de vectores', () => {
+  it('escribe test-vectors/*.json', async () => {
+    for (const [name, build] of Object.entries(VECTOR_BUILDERS))
+      await writeJson(name, await build());
+    const id = await VECTOR_BUILDERS.identity();
+    const pk = fromHex(id.encPublicKeyHex);
+    const nk = fromHex(envelopesJson.keys.nkFolderHex);
+    await writeJson('sealed', {
+      note: 'Sobres sellados (no deterministas): se generan una vez y se comprueba que se abren.',
+      recipientPublicKeyHex: id.encPublicKeyHex,
+      recipientSecretKeyHex: id.encSecretKeyHex,
+      nkHex: toHex(nk),
+      user: {
+        nodeId: IDS.folder,
+        epoch: 7,
+        sealedHex: toHex(await sealNodeKeyForUser(pk, { nodeId: IDS.folder, epoch: 7, nk })),
+      },
+      request: {
+        nodeId: IDS.file,
+        requestId: IDS.request,
+        sealedHex: toHex(
+          await sealNodeKeyForRequest(pk, { nodeId: IDS.file, requestId: IDS.request, nk }),
+        ),
+      },
+      import: {
+        nodeId: IDS.root,
+        importId: IDS.import,
+        sealedHex: toHex(
+          await sealNodeKeyForImport(pk, { nodeId: IDS.root, importId: IDS.import, nk }),
+        ),
+      },
+    });
+  }, 120_000);
+});
+
+describe.skipIf(WRITE)('vectores propios (reproducción byte a byte)', () => {
+  for (const name of Object.keys(VECTOR_BUILDERS) as (keyof typeof VECTOR_BUILDERS)[]) {
+    it(`reproduce ${name}.json`, async () => {
+      expect(await VECTOR_BUILDERS[name]()).toEqual(stored[name]);
+    }, 60_000);
+  }
+});
+
+describe.skipIf(WRITE)('vectores propios (apertura)', () => {
+  const k = envelopesJson.keys;
+  const e = envelopesJson.envelopes;
+  const h = fromHex;
+
+  it('KDF: NFC y NFD dan las mismas claves', () => {
+    const [, nfd, nfc] = kdfJson.cases;
+    expect(nfd!.authKeyHex).toBe(nfc!.authKeyHex);
+    expect(kdfJson.cases[0]!.memKiB).toBe(KDF_V1.memKiB);
+    // La cadena de envolturas parte de la KEK_pw de la contraseña del caso «ascii».
+    expect(envelopesJson.keys.kekPwHex).toBe(kdfJson.cases[0]!.kekPwHex);
+  });
+
+  it('RK: el texto formateado se vuelve a leer', async () => {
+    for (const c of recoveryJson.cases)
+      expect(toHex(await parseRecoveryKey(c.formatted))).toBe(c.rkHex);
+  });
+
+  it('abre todas las envolturas con su contexto', async () => {
+    const mk = await unwrapMasterKey(h(k.kekPwHex), h(e.mkPw!), { userId: IDS.user, kind: 'pw' });
+    expect(toHex(mk)).toBe(k.mkHex);
+    expect(
+      toHex(await unwrapMasterKey(h(k.kekRecHex), h(e.mkRec!), { userId: IDS.user, kind: 'rec' })),
+    ).toBe(k.mkHex);
+    expect(
+      toHex(
+        await unwrapSecretKey(mk, h(e.skEnc!), { userId: IDS.user, keyVersion: 1, type: 'enc' }),
+      ),
+    ).toBe(k.encSecretKeyHex);
+    expect(
+      toHex(
+        await unwrapSecretKey(mk, h(e.skSign!), { userId: IDS.user, keyVersion: 1, type: 'sign' }),
+      ),
+    ).toBe(k.signSeedHex);
+    const root = await unwrapRootNodeKey(mk, h(e.nkRoot!), { userId: IDS.user, nodeId: IDS.root });
+    const folder = await unwrapNodeKey(root, h(e.nkFolder!), {
+      childId: IDS.folder,
+      parentId: IDS.root,
+      epoch: 0,
+    });
+    const file = await unwrapNodeKey(folder, h(e.nkFile!), {
+      childId: IDS.file,
+      parentId: IDS.folder,
+      epoch: 3,
+    });
+    expect(toHex(file)).toBe(k.nkFileHex);
+    const cvk = await unwrapContentKey(file, h(e.cvk!), {
+      versionId: IDS.version,
+      nodeId: IDS.file,
+      epoch: 3,
+    });
+    expect(toHex(cvk)).toBe(k.cvkHex);
+    expect((await decryptNodeMeta(file, IDS.file, h(e.metaFile!))).name).toBe(
+      'informe final ñ.pdf',
+    );
+    expect((await decryptVersionMeta(cvk, IDS.blob, h(e.vmeta!))).size).toBe(2621440);
+  });
+
+  it('firmas de identidad y grant', async () => {
+    const id = identityJson;
+    expect(
+      await verifyEncryptionKey(
+        h(id.signPublicKeyHex),
+        IDS.user,
+        h(id.encPublicKeyHex),
+        h(id.pkSigHex),
+      ),
+    ).toBe(true);
+    const grant = {
+      grantId: IDS.grant,
+      nodeId: IDS.folder,
+      granteeId: IDS.user2,
+      role: 'editor' as const,
+      epoch: 7,
+      granteeKeyVersion: 2,
+      granteePkEnc: h(id.encPublicKeyHex),
+      sealed: h(id.grant.sealedHex),
+    };
+    expect(await verifyGrant(h(id.signPublicKeyHex), grant, h(id.grant.sigHex))).toBe(true);
+  });
+
+  it('abre los sobres sellados generados en Node', async () => {
+    const s = sealedJson;
+    const keys = { publicKey: h(s.recipientPublicKeyHex), secretKey: h(s.recipientSecretKeyHex) };
+    expect(toHex(await openSealedNodeKeyForUserUnverified(keys, h(s.user.sealedHex), s.user))).toBe(
+      s.nkHex,
+    );
+    expect(toHex(await openSealedNodeKeyForRequest(keys, h(s.request.sealedHex), s.request))).toBe(
+      s.nkHex,
+    );
+    expect(toHex(await openSealedNodeKeyForImport(keys, h(s.import.sealedHex), s.import))).toBe(
+      s.nkHex,
+    );
+  });
+
+  it('enlace: desenvuelve la NK con y sin contraseña', async () => {
+    const l = linkJson;
+    const ls = h(l.linkSecretHex);
+    const a = await deriveLinkKeys(ls);
+    expect(
+      toHex(
+        await unwrapLinkNodeKey(a.kLink, h(l.noPassword.wrappedNkHex), {
+          linkId: IDS.link,
+          nodeId: IDS.file,
+        }),
+      ),
+    ).toBe(l.nkHex);
+    const b = await deriveLinkKeys(ls, {
+      password: l.withPassword.password,
+      params: { ...KDF_V1, salt: h(l.withPassword.saltHex) },
+    });
+    expect(toHex(b.linkAuth!)).toBe(l.withPassword.linkAuthHex);
+  });
+
+  it('descifra los blobs de archivo y recupera el claro', async () => {
+    for (const c of fileJson.cases) {
+      const keys = await deriveContentKeys(h(fileJson.cvkHex), fileJson.blobId, {
+        chunkLog2: c.chunkLog2,
+      });
+      expect((await verifyHeader(keys, h(c.headerHex))).padded).toBe(c.padding);
+      if (!c.blobHex) continue;
+      const blob = h(c.blobHex);
+      expect(await sha256Hex(blob)).toBe(c.blobSha256);
+      const plain = await collect(
+        streamOf(blob, 777).pipeThrough(createDecryptStream(keys, { realSize: c.plainSize })),
+      );
+      expect(toHex(plain)).toBe(toHex(pattern(c.plainSize, c.patternSalt)));
+    }
+  });
+});

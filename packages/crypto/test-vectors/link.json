@@ -1,0 +1,30 @@
+{
+  "ids": {
+    "user": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "user2": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c",
+    "root": "0190a1b2-c3d4-7e5f-8a9b-000000000001",
+    "folder": "0190a1b2-c3d4-7e5f-8a9b-000000000002",
+    "file": "0190a1b2-c3d4-7e5f-8a9b-000000000003",
+    "version": "0190a1b2-c3d4-7e5f-8a9b-000000000004",
+    "version2": "0190a1b2-c3d4-7e5f-8a9b-000000000005",
+    "request": "0190a1b2-c3d4-7e5f-8a9b-000000000006",
+    "link": "0190a1b2-c3d4-7e5f-8a9b-000000000007",
+    "grant": "0190a1b2-c3d4-7e5f-8a9b-000000000008",
+    "import": "0190a1b2-c3d4-7e5f-8a9b-000000000009",
+    "blob": "0190a1b2-c3d4-4e5f-8a9b-0000000000b1",
+    "blob2": "0190a1b2-c3d4-4e5f-8a9b-0000000000b2"
+  },
+  "linkSecretHex": "25ccf9ec7ba663349afc880e156ed5471ab6341c58a30cacc28c0d2ef7d6613b",
+  "nkHex": "594b94813a3370abf10b1300d81e705945f40c5ff108cc4cb4684d337b17ece5",
+  "noPassword": {
+    "kLinkHex": "0b35f4123c74efe28097722b245dc70dfdbef5e973e2f7c9e2641460273aa860",
+    "wrappedNkHex": "010132b0d77a51ef41185319b044cb4dbfa1fb48d5713a3c38d2bcb74f25963a01555887fa5678e57d8fa77c253ea275c738a68ffe7face454c919a496c15c71bf426882dafab9648b2f"
+  },
+  "withPassword": {
+    "password": "enlace-secreto",
+    "saltHex": "69cd1ea5cbecc31cea38100b0e657237",
+    "kLinkHex": "3cef4bad069ca5a55d5042d4e958ce69e18e3218ca2bae4388dfaed88b6d7ac5",
+    "linkAuthHex": "bd6cda095368cd01440ac70e715634fd168492d97569df5b9e8dea93633bb1fd",
+    "wrappedNkHex": "0101bdb02789cc95f96efb805317c186bb07d2916ab27677de9362b463d559ccebb18f810a2b21b0c3994d653e2163cd0f3378aded78da624c6027f0d68e043dc89ebe46bc4eba2b7bc7"
+  }
+}

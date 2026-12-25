@@ -1,0 +1,30 @@
+{
+  "name": "@fers-drive/crypto",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "source": "./src/testing.ts",
+      "types": "./src/testing.ts"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "vectors:generate": "FD_WRITE_VECTORS=1 vitest run --root ../.. --project crypto test/vectors.test.ts"
+  },
+  "dependencies": {
+    "@scure/base": "2.5.1",
+    "libsodium-wrappers-sumo": "0.9.0"
+  }
+}

@@ -1,0 +1,23 @@
+# Desarrollo local: solo PostgreSQL. La API y la web se ejecutan con `pnpm dev`.
+# Puerto del host configurable con FD_DEV_DB_PORT (por defecto 55440, solo en 127.0.0.1).
+name: fers-drive-dev
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fersdrive
+      POSTGRES_PASSWORD: fersdrive_dev # solo desarrollo local
+      POSTGRES_DB: fersdrive
+    ports:
+      - '127.0.0.1:${FD_DEV_DB_PORT:-55440}:5432'
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U fersdrive -d fersdrive']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  db-data:
