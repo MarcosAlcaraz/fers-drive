@@ -35,10 +35,11 @@ La web espera respuesta a estas peticiones, como mucho **8 a la vez**. Cada una 
 | `save.chunk` | `handle`, `seq` (0, 1, 2…), `dataB64` | cualquiera (basta `ok: true`) |
 | `save.end` | `handle` | `{ ok: true }` |
 | `accounts.open` | — | cualquiera |
+| `update.open` | — | cualquiera (`no_update` si ya no hay versión nueva) |
 | `incoming.read` | `token`, `offset`, `length` (≤ 524 288) | `{ dataB64: string, eof: boolean }` |
 | `external.open` | `url` (https, ≤ 2048) | cualquiera |
 
-`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Futuras funciones opcionales se anunciarán ahí.
+`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Las funciones opcionales se anuncian ahí: `update` (evento `update.available` y petición `update.open`, que la web solo envía tras recibir el evento).
 
 ### Avisos sin respuesta
 
@@ -56,6 +57,7 @@ La web envía estos mensajes con el mismo sobre (llevan `id`) pero **no espera**
 | `event` | Campos |
 | --- | --- |
 | `incoming.files` | `batch` (≤ 128), `files`: de 1 a 200 × `{ token (≤ 256), name (≤ 1024), mime (≤ 255), size (entero ≥ 0, exacto) }` |
+| `update.available` | `version`: `"X.Y.Z"`, o `null` si ya no hay ninguna |
 
 Un mensaje recibido de más de 1 000 000 de caracteres se descarta.
 
@@ -89,6 +91,10 @@ Varios archivos o una carpeta se guardan como un único zip (`mime: "application
 ### Actividad de subidas
 
 `upload.activity` permite a la app mostrar u ocultar la notificación de progreso en primer plano. La web lo envía como mucho **una vez por segundo**, sin repetir el mismo estado y entregando siempre el último (al terminar, `active: false`). `done` y `total` cuentan archivos de la bandeja de subidas (sin los cancelados).
+
+### Versión nueva de la app
+
+La app busca versiones nuevas al abrirse y al volver a primer plano. Si hay una, envía `update.available` tras `hello` (y cuando cambie). La web muestra un botón en la cabecera, «Actualización disponible: vX.Y.Z», que envía `update.open`; la app abre la página de la versión en el navegador. La web nunca recibe ni envía la dirección. El botón sigue visible hasta instalar la versión.
 
 ### Enlaces externos
 

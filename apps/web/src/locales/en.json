@@ -1498,6 +1498,7 @@
     "notice": "Privacy and usage notice"
   },
   "native": {
+    "update": "Update available: v{{version}}",
     "openWith": "Open with…",
     "sendCopy": "Send to another app…",
     "incoming": {

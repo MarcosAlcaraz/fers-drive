@@ -83,7 +83,7 @@ class BridgeHandler(
         const val SAVE_IDLE_MS = 5 * 60_000L
         const val MAX_IN_FLIGHT = 8
         const val SAVE_BEGIN_TIMEOUT_MS = 25_000L
-        val FEATURES = listOf("save", "accounts", "session", "upload-activity", "incoming", "external-open")
+        val FEATURES = listOf("save", "accounts", "session", "upload-activity", "incoming", "external-open", "update")
     }
 
     /** El documento cambió (navegación o recarga): el proxy anterior y las descargas ya no sirven. */
@@ -143,6 +143,11 @@ class BridgeHandler(
             is Request.AccountsOpen -> withContext(Dispatchers.Main) {
                 if (!limiter.tryAcquire("accounts.open")) throw Rejected("rate_limited")
                 controller.showSwitcher()
+                BridgeProtocol.ok(req.id)
+            }
+            is Request.UpdateOpen -> withContext(Dispatchers.Main) {
+                if (!limiter.tryAcquire("update.open")) throw Rejected("rate_limited")
+                if (!controller.openUpdate()) throw Rejected("no_update")
                 BridgeProtocol.ok(req.id)
             }
             is Request.SessionChanged -> withContext(Dispatchers.Main) {

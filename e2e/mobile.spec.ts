@@ -739,6 +739,7 @@ function installFakeNative(incoming: Record<string, string>) {
           });
         }
         case 'accounts.open':
+        case 'update.open':
         case 'external.open':
           return reply({ ok: true });
         default:
@@ -781,6 +782,24 @@ test('app nativa simulada: hello, sesión, cuentas, guardar por trozos y enlaces
     'username',
     'v',
   ]);
+
+  // Versión nueva de la app: botón en la cabecera, sin desbordar, que pide abrir su página.
+  await expect(p.getByTestId('native-update')).toHaveCount(0);
+  await p.evaluate(() =>
+    (window as unknown as { __fakeEmit: (d: unknown) => void }).__fakeEmit({
+      v: 1,
+      type: 'event',
+      event: 'update.available',
+      version: '9.9.9',
+    }),
+  );
+  const update = p.getByRole('button', { name: 'Actualización disponible: v9.9.9' });
+  await expect(update).toBeVisible();
+  await shot(p, 'update-button');
+  await expectTouchFriendly(p, 'botón de actualizar');
+  await update.tap();
+  await expect.poll(async () => (await sentOf(p)).map((m) => m.type)).toContain('update.open');
+  await expect(update).toBeVisible();
 
   // «Cuentas» en el menú de la cuenta → accounts.open.
   await p.getByRole('button', { name: /^Cuenta de / }).tap();
@@ -966,6 +985,33 @@ async function sweepExplorer(
   await p.keyboard.press('Escape');
   await p.getByRole('combobox').blur();
 }
+
+test('app nativa simulada: el botón de actualizar cabe sin sesión en teléfonos estrechos', async ({
+  browser,
+}) => {
+  const ctx = await phone(browser, { userAgent: NATIVE_UA });
+  await ctx.addInitScript(installFakeNative, {});
+  const p = await ctx.newPage();
+  for (const width of [320, 360, 393, 412]) {
+    await p.setViewportSize({ width, height: 800 });
+    await p.goto('/login');
+    await expect.poll(async () => (await sentOf(p)).map((m) => m.type)).toContain('hello');
+    await p.evaluate(() =>
+      (window as unknown as { __fakeEmit: (d: unknown) => void }).__fakeEmit({
+        v: 1,
+        type: 'event',
+        event: 'update.available',
+        version: '9.9.9',
+      }),
+    );
+    await expect(p.getByTestId('native-update')).toBeInViewport({ ratio: 1 });
+    await shot(p, `update-login-${width}`);
+    // El logo no se aplasta para hacer sitio.
+    expect((await p.locator('.fd-brand > *').first().boundingBox())!.width).toBe(36);
+    await expectNoHorizontalScroll(p, `actualizar sin sesión a ${width} px`);
+  }
+  await ctx.close();
+});
 
 test('sin scroll horizontal con nombres largos en anchos reales (es/en, lista y cuadrícula)', async ({
   browser,

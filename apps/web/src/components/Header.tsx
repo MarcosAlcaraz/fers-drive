@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthContext';
 import { BrandLogo } from '../drive/icons';
 import { SearchBox } from '../drive/SearchBox';
 import { openAccounts } from '../native/bridge';
+import { UpdateButton } from '../native/UpdateButton';
 import { useNative } from '../native/useNative';
 import { LanguageSelect } from './LanguageSelect';
 import { ThemeSelect } from './ThemeSelect';
@@ -31,6 +32,7 @@ export function Header({ brand, search = false }: { brand: Brand; search?: boole
         </span>
       </Link>
       {me && search && <SearchBox userId={me.id} />}
+      <UpdateButton />
       {me ? (
         <AccountMenu />
       ) : (

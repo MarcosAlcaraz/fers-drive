@@ -141,6 +141,43 @@
   margin-left: auto;
 }
 
+/* Versión nueva de la app Android: junto a la cuenta (o al idioma, sin sesión). */
+.fd-update {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0;
+  color: var(--fd-text);
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.fd-update:hover {
+  background: var(--fd-hover);
+}
+
+.fd-update__dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 10px;
+  height: 10px;
+  background: var(--fd-brand-strong);
+  border: 2px solid var(--fd-bg);
+  border-radius: 50%;
+}
+
+.fd-update + .fd-account,
+.fd-update + .fd-header__actions {
+  margin-left: 0;
+}
+
 .fd-avatar {
   display: inline-grid;
   place-items: center;
@@ -1811,6 +1848,36 @@
 
   .fd-header:has(.fd-search) .fd-brand__name {
     display: none;
+  }
+
+  /* La marca cede sitio (nombre con «…») antes que los botones; después, los selectores. */
+  .fd-header {
+    flex-wrap: nowrap;
+  }
+
+  .fd-brand {
+    flex: 0 1000 auto;
+    min-width: 52px;
+  }
+
+  .fd-brand > svg {
+    flex: none;
+  }
+
+  /* Sin sesión y con el botón de actualizar no cabe un nombre legible: basta el logo. */
+  .fd-header:has(.fd-update + .fd-header__actions) .fd-brand__name {
+    display: none;
+  }
+
+  .fd-header__actions,
+  .fd-header__actions .fd-field {
+    min-width: 0;
+  }
+
+  .fd-header__actions .fd-select {
+    width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
   }
 
   .fd-search {

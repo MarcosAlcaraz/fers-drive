@@ -77,13 +77,29 @@ class CoreTest {
         val json = """[
           {"tag_name":"v0.9.0","html_url":"https://github.com/$repo/releases/tag/v0.9.0"},
           {"tag_name":"android-v0.3.0","prerelease":true,"html_url":"https://github.com/$repo/releases/tag/android-v0.3.0"},
-          {"tag_name":"android-v0.2.0","html_url":"https://github.com/$repo/releases/tag/android-v0.2.0"},
-          {"tag_name":"android-v0.2.5","html_url":"https://evil.example.com/"}
+          {"tag_name":"android-v0.2.0","html_url":"https://github.com/$repo/releases/tag/android-v0.2.0","assets":[{"name":"SHA256.txt"},{"name":"fers-drive.APK"}]},
+          {"tag_name":"android-v0.2.3","html_url":"https://github.com/$repo/releases/tag/android-v0.2.3","assets":[{"name":"fers-drive.apk.sha256"}]},
+          {"tag_name":"android-v0.2.4","html_url":"https://github.com/$repo/releases/tag/android-v0.2.4"},
+          {"tag_name":"android-v0.2.5","html_url":"https://evil.example.com/","assets":[{"name":"a.apk"}]}
         ]"""
         val u = UpdateChecker.pickNewest(json, repo, SemVer(0, 1, 0))!!
         assertEquals("android-v0.2.0", u.tag)
         assertNull(UpdateChecker.pickNewest(json, repo, SemVer(0, 2, 0)))
         assertNull(UpdateChecker.pickNewest("{}", repo, SemVer(0, 1, 0)))
+    }
+
+    @Test fun updateCheckEvery15Minutes() {
+        val t = 1_800_000_000_000L
+        assertTrue(UpdateChecker.shouldCheck(0, t))
+        assertFalse(UpdateChecker.shouldCheck(t, t + UpdateChecker.CHECK_EVERY_MS - 1))
+        assertTrue(UpdateChecker.shouldCheck(t, t + UpdateChecker.CHECK_EVERY_MS))
+        assertTrue(UpdateChecker.shouldCheck(t, t - 1))
+    }
+
+    @Test fun updateEvent() {
+        assertEquals("0.3.0", UpdateChecker.eventPayload("android-v0.3.0").get("version"))
+        assertTrue(UpdateChecker.eventPayload(null).isNull("version"))
+        assertTrue(UpdateChecker.eventPayload(null).has("version"))
     }
 
     @Test fun accountsJsonRoundTrip() {

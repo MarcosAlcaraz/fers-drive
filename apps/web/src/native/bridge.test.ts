@@ -19,6 +19,8 @@ import {
   isNativeApp,
   nativeBridge,
   nativeCapabilities,
+  nativeUpdate,
+  openUpdate,
   reportSession,
   reportUploadActivity,
   resetNativeBridgeForTests,
@@ -487,6 +489,31 @@ describe('avisos', () => {
       { v: 1, type: 'session.changed', state: 'signed_in', username: 'ana', serverName: 'Mi nube' },
       { v: 1, type: 'session.changed', state: 'signed_out' },
     ]);
+  });
+
+  it('versión nueva: se guarda aunque llegue antes que hello y la app pone la dirección', async () => {
+    const port = installPort();
+    port.auto.hello = undefined;
+    port.auto['update.open'] = () => ({ ok: true });
+    const event = (version: unknown) =>
+      port.emit({ v: 1, type: 'event', event: 'update.available', version });
+    const ready = initNativeBridge();
+    event('0.3.0');
+    expect(nativeUpdate()).toBeNull();
+    port.reply(port.sent.find((m) => m.type === 'hello')!.id, {
+      ok: true,
+      result: { appVersion: '0.2.1', platform: 'android', features: ['update'] },
+    });
+    await ready;
+    expect(nativeUpdate()).toBe('0.3.0');
+    event('<b>9</b>');
+    expect(nativeUpdate()).toBe('0.3.0');
+    await openUpdate();
+    const { id, ...sent } = port.sent.at(-1)!;
+    expect(id).toBeTruthy();
+    expect(sent).toEqual({ v: 1, type: 'update.open' });
+    event(null);
+    expect(nativeUpdate()).toBeNull();
   });
 
   it('enlaces a otro origen se abren con external.open', async () => {

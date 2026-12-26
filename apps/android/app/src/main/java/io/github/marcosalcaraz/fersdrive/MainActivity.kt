@@ -91,6 +91,11 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         app.handleShareIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        app.checkForUpdate()
+    }
+
     override fun onResume() {
         super.onResume()
         app.attachHost(this)

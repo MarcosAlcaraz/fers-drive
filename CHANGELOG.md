@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Android app: update button in the header when a new version is published. The app checks when it is opened or brought back, at most every 15 minutes, and the check can be turned off in Settings. It needs both this app version and a server with this change.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

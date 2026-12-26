@@ -22,6 +22,8 @@ data class Settings(
     /** Minutos en segundo plano antes de bloquear; `NEVER` = solo al abrir la app. */
     val lockTimeoutMinutes: Int = 5,
     val flagSecure: Boolean = false,
+    /** Buscar versiones nuevas de la app en GitHub. */
+    val updateCheck: Boolean = true,
 ) {
     companion object {
         const val NEVER = -1
@@ -36,6 +38,7 @@ class AppSettings(private val context: Context) {
         val lockEnabled = booleanPreferencesKey("lock_enabled")
         val lockTimeout = intPreferencesKey("lock_timeout_min")
         val flagSecure = booleanPreferencesKey("flag_secure")
+        val updateCheck = booleanPreferencesKey("update_check")
         val lastUpdateCheck = longPreferencesKey("last_update_check")
         val updateTag = stringPreferencesKey("update_tag")
         val updateUrl = stringPreferencesKey("update_url")
@@ -48,6 +51,7 @@ class AppSettings(private val context: Context) {
         lockEnabled = p[K.lockEnabled],
         lockTimeoutMinutes = p[K.lockTimeout]?.takeIf { it in Settings.TIMEOUTS } ?: 5,
         flagSecure = p[K.flagSecure] ?: false,
+        updateCheck = p[K.updateCheck] ?: true,
     )
 
     suspend fun snapshot(): Settings = settings.first()
@@ -67,7 +71,10 @@ class AppSettings(private val context: Context) {
     suspend fun setLockTimeout(v: Int) = context.store.edit { it[K.lockTimeout] = v }
     suspend fun setFlagSecure(v: Boolean) = context.store.edit { it[K.flagSecure] = v }
 
+    suspend fun setUpdateCheck(v: Boolean) = context.store.edit { it[K.updateCheck] = v }
+
     suspend fun lastUpdateCheck(): Long = context.store.data.first()[K.lastUpdateCheck] ?: 0L
+    suspend fun setLastUpdateCheck(at: Long) = context.store.edit { it[K.lastUpdateCheck] = at }
     suspend fun setUpdateResult(at: Long, tag: String?, url: String?) = context.store.edit {
         it[K.lastUpdateCheck] = at
         if (tag != null && url != null) {
