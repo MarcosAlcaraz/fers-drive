@@ -40,6 +40,8 @@ android {
         buildConfigField("String", "MIN_SERVER_VERSION", "\"0.2.0\"")
         // Repositorio donde se buscan versiones nuevas (vacío lo desactiva).
         buildConfigField("String", "UPDATE_REPO", "\"MarcosAlcaraz/fers-drive\"")
+        // libsodium y JNA: teléfonos (arm) y emuladores o Chromebooks (x86_64).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -79,6 +81,12 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Los vectores se leen del paquete TypeScript, sin copias: si cambian, estas pruebas se repiten.
+        unitTests.all {
+            val vectors = rootDir.resolve("../../packages/crypto/test-vectors")
+            it.inputs.dir(vectors).withPropertyName("cryptoVectors").withPathSensitivity(PathSensitivity.RELATIVE)
+            it.systemProperty("fd.cryptoVectors", vectors.canonicalPath)
+        }
     }
 
     lint {
@@ -113,9 +121,15 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
+    // JNA para Android va en su AAR; el JAR que arrastra lazysodium es el de escritorio.
+    implementation(libs.lazysodium.android) { exclude(group = "net.java.dev.jna") }
+    implementation(variantOf(libs.jna) { artifactType("aar") })
 
     testImplementation(libs.junit)
     // org.json real en las pruebas JVM (el android.jar de pruebas solo trae stubs).
     testImplementation(libs.org.json)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Misma libsodium para la JVM de escritorio (vectores de packages/crypto).
+    testImplementation(libs.lazysodium.java)
+    testImplementation(libs.jna)
 }

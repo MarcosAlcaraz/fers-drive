@@ -12,6 +12,8 @@ datastore = "1.3.0"
 coroutines = "1.11.0"
 junit = "4.13.2"
 orgJson = "20261213"
+lazysodium = "5.2.0"
+jna = "5.19.1"
 
 [libraries]
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
@@ -31,6 +33,10 @@ kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutine
 junit = { module = "junit:junit", version.ref = "junit" }
 org-json = { module = "org.json:json", version.ref = "orgJson" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+# libsodium 1.0.20 (Android y, solo en pruebas, escritorio); JNA la enlaza.
+lazysodium-android = { module = "com.goterl:lazysodium-android", version.ref = "lazysodium" }
+lazysodium-java = { module = "com.goterl:lazysodium-java", version.ref = "lazysodium" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

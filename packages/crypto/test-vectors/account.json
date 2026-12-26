@@ -1,0 +1,99 @@
+{
+  "ids": {
+    "user": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "user2": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c",
+    "root": "0190a1b2-c3d4-7e5f-8a9b-000000000001",
+    "folder": "0190a1b2-c3d4-7e5f-8a9b-000000000002",
+    "file": "0190a1b2-c3d4-7e5f-8a9b-000000000003",
+    "version": "0190a1b2-c3d4-7e5f-8a9b-000000000004",
+    "version2": "0190a1b2-c3d4-7e5f-8a9b-000000000005",
+    "request": "0190a1b2-c3d4-7e5f-8a9b-000000000006",
+    "link": "0190a1b2-c3d4-7e5f-8a9b-000000000007",
+    "grant": "0190a1b2-c3d4-7e5f-8a9b-000000000008",
+    "import": "0190a1b2-c3d4-7e5f-8a9b-000000000009",
+    "blob": "0190a1b2-c3d4-4e5f-8a9b-0000000000b1",
+    "blob2": "0190a1b2-c3d4-4e5f-8a9b-0000000000b2"
+  },
+  "mkHex": "d845a8c6666edfa29e75bf63414484d7aae625076d1c7a03e3f29ecc079bec11",
+  "fingerprint": "0416 9ED0 6719 C478 F355 197C 93C8 EFC6 EDC2 A182 5522 0555",
+  "signPublicKeyHex": "0d555d6978ffb13728bcefd415c6a9eefff235e265bd2238bf4e2a99be03da86",
+  "encPublicKeyHex": "3ddd09be0d73e1195efd94500e03385b859d811c5500de7c031092a7921c5753",
+  "prefs": {
+    "counter": 5,
+    "json": "{\"z\":\"a/b </c> \\\"ñ\\\" 😀 \\\\ \\u0001 \",\"a\":[1,-2.5,1e+21,1.5e-7,true,null,{}],\"contacts\":{\"10\":\"x\"}}",
+    "encHex": "00000000000000050101b220f9d061cbe577987a1435ecd85f77eb49908e9b841e915c2823201425cdee9993f95379a05327b1450dd7651f342f29252326b0a0852079b3679dceec9b3cc31affb6ebc7c3de0eb467183df752ae7517c79eef0eae25ea336a5f357fb62ccdea60dec7d56de110707a1ed556bcdf7b6f40b9a80aaadbd6f4d992e31800f93dd4e5b33cdc98edb42dc4bf13f61e5abc64188600e4d190bf2d6ecc997d66396890b23773d28e8e"
+  },
+  "local": {
+    "recent": {
+      "json": "[{\"id\":\"0190a1b2-c3d4-7e5f-8a9b-000000000003\",\"at\":1766534400000}]",
+      "encHex": "010163a1ea84bccb2f08ceeab81af5cbd1a14da6dd5df2e55caa636307373d24bc3a276c14a5697516e0e65cc3c2b1341a224531ef01f98c89f399e89b27a6fe4940aa86df518e4f7eb20bc9936f9acd9e35a965a0f26e5c3bf1a598f10b0cbc811e0902aea17cdbd40ee9dbe9db342a0e1e7c58e054eb3a509dc433dc4375266bb8332eec9be0d978e359a9b10ae7dda948a4158127aba72e7cb264f7ad6e0be34e16035e82b1963877"
+    },
+    "searchIndex": {
+      "json": "\"índice\"",
+      "encHex": "0101e2d7f73f64d067f81eb1be47c89ee501a0a34ff942b07c73e23629ba5052a322cd6723ca5a935550b217583833cdfdeea151bdce7dbe32ee5ee46dfbcbf0e399bfd2db3598a728e78068e4c3b3590c8092fb8571afc051b21b2ec0ac39bc26929e8e229f1265a052"
+    }
+  },
+  "link": {
+    "epoch": 3,
+    "linkSecretHex": "55562d4bc6856b00e516c7dab92f8d0a5152e1ddc593e3b2a14edae96b426188",
+    "kLinkHex": "3274da60d28b1aecc93e8c722e9c47069f9bdd89d6df5f9857728222985f2958",
+    "ownerCopyHex": "0101d2cb5d2b68bb4009863863ab220b9caea562301873f5d527adb0265eb498617de5ac9f290e4b454ac50b15881e92ee670f943dcbe81b3450b3084a3f423579faa658fc5547c64b4c3b6c6b13192cf448b1554ff99944611e07bb7028db6307ce3d2d336e112cbced"
+  },
+  "request": {
+    "epoch": 2,
+    "skReqHex": "7ddc113c51f85136e543bd9856a7f73d681e61f6b953aeb8291a56d73f23ca4d",
+    "pkReqHex": "318c46158868061d5e42ef8b6f42d16fa3c385e87187f287a4fc95c7667fb961",
+    "ownerKeyHex": "01012f7977a06643e38ce7b74eeb8fd23473b32737fda8f1ac596222117149ce6ee1ed0f41ab7b95d563bad1033f8c0698ba77694fd265d035f93a122d477dfba8330d731b55a2fe13e6",
+    "fragment": "MYxGFYhoBh1eQu-Lb0LRb6PDhehxh_KHpPyVx2Z_uWGogQHb_GAD0WqqUAGni677mXRj4TuwtKuyWVpv8VYhMw",
+    "authHex": "c4698b957fcfe7249f1a4e1e27d40596845ae2e07ca1867e0529d9bdb0daf674",
+    "title": "Facturas de «diciembre»",
+    "encTitleHex": "01014782c6bdb2f9a1570294baeb6fba086c4501ee57e99fcc544dc37a5742094b3a5a8f64a7c9c24f19c4c58ded647ab40ebe7027c89d1c5ca4dc822135a2d0f60f6ed77782cba3bd27bf2b7d4b0c928143380fa73aad3b2eaf215970e9563ad5f24bcf1f4e63bcf948"
+  },
+  "derivatives": {
+    "cvkHex": "67c4fd91ee5af4ddb5dfb2f39c0c0136f5a5fbda81ede46b35ea9e1e45633563",
+    "thumbHex": "aca97eca067669b1071bdf1ae8fcbf26280b7b69e628df53b702a0c5085e0f0e",
+    "previewHex": "fffa298af508acafc7bb24bcb54cfdeac87b4b451b8e7304e9ddbd833e0aaac1"
+  },
+  "padme": [
+    [
+      0,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      2
+    ],
+    [
+      9,
+      10
+    ],
+    [
+      1000,
+      1024
+    ],
+    [
+      5000,
+      5120
+    ],
+    [
+      2621440,
+      2621440
+    ],
+    [
+      2147483649,
+      2214592512
+    ],
+    [
+      1099511627777,
+      1116691496960
+    ],
+    [
+      9007199254740991,
+      9007199254740992
+    ]
+  ]
+}

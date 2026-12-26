@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Added
 
 - Android app: update button in the header when a new version is published. The app checks when it is opened or brought back, at most every 15 minutes, and the check can be turned off in Settings. It needs both this app version and a server with this change.
+- Android app: native implementation of the encryption format, checked against the same test vectors as the web app. It is the first step towards a fully native app and is not used by any screen yet; the download is larger because it includes libsodium.
 
 ## [0.2.0] - 2026-12-26
 

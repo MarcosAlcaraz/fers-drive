@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - 'apps/android/**'
+      - 'packages/crypto/test-vectors/**'
       - '.github/workflows/android.yml'
   pull_request:
     paths:
       - 'apps/android/**'
+      - 'packages/crypto/test-vectors/**'
       - '.github/workflows/android.yml'
 
 permissions:

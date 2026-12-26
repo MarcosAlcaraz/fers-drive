@@ -34,6 +34,18 @@ The web build copies these files from `pdfjs-dist` to `/pdfjs/` (see `apps/web/v
 
 `pnpm-lock.yaml` lists optional native packages for every platform; only the one matching the target is installed. In the Docker image (`node:22-alpine`, musl) that is `@node-rs/argon2-linux-x64-musl` on `linux/amd64` and `@node-rs/argon2-linux-arm64-musl` on `linux/arm64`, both MIT like `@node-rs/argon2`. The tables above were generated on `linux/x64` (glibc); the build-only native packages (`lightningcss-*`, `@rolldown/binding-*`, `@esbuild/*`) follow the same licenses as their parent packages on every platform.
 
+## Android app: encryption libraries
+
+Shipped in the APK (`apps/android`) for `arm64-v8a`, `armeabi-v7a` and `x86_64`:
+
+| Library | Version | License |
+| --- | --- | --- |
+| [lazysodium-android](https://github.com/terl/lazysodium-android) | 5.2.0 | MPL-2.0 (file-level copyleft, compatible with AGPLv3; used unmodified) |
+| [libsodium](https://github.com/jedisct1/libsodium) (inside lazysodium) | 1.0.20 | ISC |
+| [JNA](https://github.com/java-native-access/jna) | 5.19.1 | Apache-2.0 or LGPL-2.1-or-later; used under Apache-2.0 |
+
+Only for the unit tests: `lazysodium-java` 5.2.0 (MPL-2.0), `resource-loader` 2.1.0 (MIT) and SLF4J 2.0.17 (MIT).
+
 ## Production dependencies
 
 Shipped in the Docker image (API) or bundled into the web app.
