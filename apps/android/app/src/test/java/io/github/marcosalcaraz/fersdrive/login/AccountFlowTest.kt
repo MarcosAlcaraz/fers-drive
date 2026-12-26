@@ -320,6 +320,29 @@ class AccountFlowTest : CryptoTestBase() {
     }
 
     @Test
+    fun `el resultado de un alta no interrumpe otro enlace`() {
+        val other = "B".repeat(43)
+        for (invalid in listOf(false, true)) case {
+            toKey(LoginMode.INVITE)
+            login.confirmKey(login.ui!!.key!!.let { it.display.split('-')[it.index + 1] }, null, "Mi unidad")
+            host.document++
+            login.onNewDocument()
+            if (invalid) run()
+            val link = if (invalid) FakeServer.error(404, "invalid_link") else FakeServer.ok(
+                """{"kind":"invite","notice":{"version":7,"es":"Aviso","en":"Notice"},"totpRequired":false}""",
+            )
+            server.fail = { if (it.endsWith("link")) link else null }
+            assertTrue(login.openAccount(LoginMode.INVITE, other))
+            run()
+            assertTrue(host.pages.isEmpty())
+            assertEquals(if (invalid) LoginUi.Step.INVALID_LINK else LoginUi.Step.FORM, step())
+            // El aviso espera al inicio de sesión.
+            login.open(false)
+            assertEquals("account_ready", login.ui?.notice)
+        }
+    }
+
+    @Test
     fun `la clave solo se descarta si el intento se anula, no al confirmarla`() {
         case {
             toKey(LoginMode.INVITE)

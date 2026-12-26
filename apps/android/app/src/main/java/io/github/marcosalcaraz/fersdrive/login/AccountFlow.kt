@@ -37,6 +37,9 @@ class AccountStart(val config: LoginConfig, val brand: String, val link: LinkInf
  * el mismo orden que la web: nada se envía hasta que el usuario confirma su clave de recuperación.
  */
 class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?) : Attempt(api) {
+    /** Mismo trámite con el mismo enlace: lo que uno gastó, el otro no lo puede repetir. */
+    fun repeats(other: AccountFlow): Boolean = mode == other.mode && token == other.token
+
     private var link: LinkInfo? = null
     var username = ""
         private set

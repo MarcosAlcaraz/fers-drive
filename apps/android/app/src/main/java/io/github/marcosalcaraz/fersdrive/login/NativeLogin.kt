@@ -100,6 +100,7 @@ class NativeLogin(
     private val io: CoroutineDispatcher,
     private val clock: () -> Long,
 ) {
+    private class Next(val notice: String, val username: String, val from: AccountFlow)
     private class Pending(val ticket: HandoffTicket, val sealedKeys: ByteArray?)
 
     var ui: LoginUi? = null
@@ -116,7 +117,7 @@ class NativeLogin(
     private var linkToken: String? = null
     private var rootName = ""
     /** Aviso y usuario para el próximo inicio de sesión de esta cuenta. */
-    private var next: Pair<String, String>? = null
+    private var next: Next? = null
     private var pending: Pending? = null
     private var remember = false
     /** Documento que pidió la pantalla: el único al que se entregan las claves. */
@@ -137,7 +138,7 @@ class NativeLogin(
         document = host.document
         val after = next
         next = null
-        ui = LoginUi(expired = expired && after == null, notice = after?.first, username = after?.second.orEmpty())
+        ui = LoginUi(expired = expired && after == null, notice = after?.notice, username = after?.username.orEmpty())
         loadConfig()
     }
 
@@ -213,7 +214,7 @@ class NativeLogin(
     fun close() {
         if (pending != null || ui?.step == LoginUi.Step.OPENING) undo()
         // Un envío sin respuesta pudo aplicarse: se explica en el próximo inicio de sesión.
-        (flow as? AccountFlow)?.takeIf { it.uncertain && inFlight !== it }?.let { next = "account_maybe" to it.username }
+        (flow as? AccountFlow)?.takeIf { it.uncertain && inFlight !== it }?.let { next = Next("account_maybe", it.username, it) }
         abandon()
         linkToken = null
         ui = null
@@ -244,7 +245,7 @@ class NativeLogin(
                 (result.getOrNull() as? AutoCloseable)?.close()
                 // Y la cuenta pudo crearse: el usuario ya confirmó su clave, solo tiene que entrar.
                 if (f is AccountFlow && (f.authenticated || f.uncertain)) {
-                    tellNext(if (f.authenticated) "account_ready" else "account_maybe", f.username)
+                    tellNext(Next(if (f.authenticated) "account_ready" else "account_maybe", f.username, f))
                 }
                 withContext(io) { f.abandon() }
                 return@launch
@@ -286,7 +287,7 @@ class NativeLogin(
         { f.load() to (host.scorePassword("x", emptyList()) != null) },
         { now, e ->
             // Lo gastó un intento anterior de esta misma pantalla.
-            if (e.code == "invalid_link" && next != null) return@advance goSignIn()
+            if (e.code == "invalid_link" && next?.from?.repeats(f) == true) return@advance goSignIn()
             ui = if (e.code == "invalid_link") now.copy(step = LoginUi.Step.INVALID_LINK) else now.copy(error = e)
         },
     ) { now, (start, scored) ->
@@ -407,15 +408,15 @@ class NativeLogin(
     }
 
     /** Aviso para el inicio de sesión: el que ya se ve sin usar, o el próximo. */
-    private fun tellNext(notice: String, username: String) {
+    private fun tellNext(result: Next) {
         val now = ui
         if (now?.step == LoginUi.Step.CREDENTIALS && flow == null) {
-            ui = now.copy(notice = notice, username = username)
+            ui = now.copy(notice = result.notice, username = result.username)
             return
         }
-        next = notice to username
-        // Otra vez en el alta o la recuperación, que ya no se pueden repetir: a iniciar sesión.
-        if (now?.step in ACCOUNT_START) goSignIn()
+        next = result
+        // El mismo trámite otra vez en pantalla, que ya no se puede repetir: a iniciar sesión.
+        if (now?.step in ACCOUNT_START && (flow as? AccountFlow)?.repeats(result.from) == true) goSignIn()
     }
 
     /** Cierra la pantalla y abre la página de inicio de sesión, donde se verá [next]. */
@@ -465,12 +466,12 @@ class NativeLogin(
      * tiene su contraseña y confirmó su clave: solo le falta entrar, en un documento nuevo.
      */
     private fun signInInstead(notice: String) {
-        val name = (flow as? AccountFlow)?.username.orEmpty()
+        val f = flow as? AccountFlow
         undo()
         abandon()
         linkToken = null
         ui = null
-        next = notice to name
+        next = f?.let { Next(notice, it.username, it) }
         host.openPage("/login")
     }
 
