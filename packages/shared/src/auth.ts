@@ -309,6 +309,8 @@ export type ApiErrorCode =
   | 'backup_running'
   // Versiones (change 07)
   | 'version_current'
+  // Copiar: el origen cambió de versión desde que el cliente abrió su clave.
+  | 'version_changed'
   | 'reauth_required'
   | 'stale_key'
   | 'rotation_stale'

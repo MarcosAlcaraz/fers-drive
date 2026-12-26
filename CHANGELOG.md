@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Copying a file while another device uploads a new version of it could create a copy that cannot be decrypted. The copy request now names the source version and is repeated with the new key if it changed.
+- Web app: the current version of a file must match the synchronised tree, so a server cannot pass off an older version as the current one.
 - Android app: on Android 8 and 9, downloads with the same name can no longer overwrite each other or an existing file.
 - Android app: a file waiting for "Open with" or "Share" behind the app lock is deleted, not opened, if you sign out, the session changes or the account is removed.
 
