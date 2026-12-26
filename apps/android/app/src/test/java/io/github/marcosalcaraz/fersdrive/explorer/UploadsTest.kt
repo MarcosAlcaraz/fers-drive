@@ -674,6 +674,13 @@ class UploadsTest : WriteTestBase() {
         }
     }
 
+    @Test fun `al recuperar la cola se sueltan los permisos que ya no hacen falta`() = runTest {
+        host.held += "content://viejo"
+        opened()
+        pass(5)
+        assertEquals(emptySet<String>(), host.held)
+    }
+
     @Test fun `quitar una subida suelta su permiso y el de las demas no`() = runTest {
         val e = opened()
         drive.onPut = {

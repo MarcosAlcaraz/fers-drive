@@ -167,6 +167,22 @@ class PhonePiecesTest {
         assertEquals("source_gone", assertThrows(SourceError::class.java) { limited(w, 400) { PhoneFiles.StreamReader(w) { slow }.count(20) } }.code)
     }
 
+    @Test fun `lo que se corta no se cierra dos veces`() {
+        var closes = 0
+        val s = object : InputStream() {
+            override fun read() = 1
+            override fun close() {
+                closes++
+            }
+        }
+        val w = Watch()
+        val r = PhoneFiles.StreamReader(w) { s }
+        r.read(0, ByteArray(1), 1)
+        w.abort()
+        r.close()
+        assertEquals(1, closes)
+    }
+
     @Test fun `leer cero bytes para siempre se corta`() {
         val zero = object : InputStream() {
             override fun read() = 0
@@ -202,6 +218,9 @@ class PhonePiecesTest {
         assertTrue(c.onRefused())
         c.onVisible()
         assertFalse(c.onRefused())
+        assertTrue(c.onHidden())
+        // A la vista un momento, sin llegar a arrancar.
+        c.onVisible()
         assertTrue(c.onHidden())
         c.onVisible()
         c.onStarted()

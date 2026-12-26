@@ -402,11 +402,12 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
     /**
      * ¿Se abre la copia con la clave que se envolvió? Los metadatos van ligados a esa clave y a su blob: si
-     * el servidor copió otra versión, no. Una copia ilegible va a la papelera.
+     * el servidor copió otra versión, no. Una copia ilegible va a la papelera. Si no se puede saber, lanza: el
+     * reintento la comprueba otra vez, en lugar de hacer otra.
      */
     private suspend fun opens(id: Id, versions: Set<Id>): Boolean {
         val all = patiently { link.api.versions(id) }
-        val made = all.firstOrNull { it.id in versions } ?: return false
+        val made = all.firstOrNull { it.id in versions } ?: throw LoginError("bad_response")
         try {
             work { openVersion(id, made) { _, _ -> } }
             return true

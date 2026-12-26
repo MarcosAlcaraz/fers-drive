@@ -891,7 +891,9 @@ internal class Uploads(
             }
             if (found.isEmpty()) {
                 restored = true
-                return@launch persist()
+                persist()
+                // Lo que se pidió soltar mientras no se sabía qué había en la cola.
+                return@launch host.sweep()
             }
             // Una sola consulta para saber cuáles llegaron a crearse.
             try {
@@ -903,6 +905,7 @@ internal class Uploads(
             }
             restored = true
             enqueue(found)
+            host.sweep()
         }
     }
 

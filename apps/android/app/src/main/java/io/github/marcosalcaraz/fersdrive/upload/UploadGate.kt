@@ -24,9 +24,9 @@ class ServiceCover {
         return refused
     }
 
+    /** El rechazo vale hasta que arranque de verdad: si se oculta antes, hay que pausar. */
     fun onVisible() {
         visible = true
-        refused = false
     }
 }
 

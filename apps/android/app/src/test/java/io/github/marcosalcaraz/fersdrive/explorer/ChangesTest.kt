@@ -381,6 +381,21 @@ class ChangesTest : WriteTestBase() {
         assertEquals(2, drive.childrenOf(Ids.root).size)
     }
 
+    @Test fun `si no se sabe como quedo la copia no se hace otra`() = runTest {
+        val f = drive.file(Ids.root, "f.txt")
+        val e = opened()
+        drive.before = { if (it.endsWith("/versions") && "$f" !in it) FakeServer.ok("[]") else null }
+        e.changes.copy(listOf(f))
+        pass(60)
+        assertEquals("bad_response", e.changeError())
+        drive.before = { null }
+        e.changes.retry(e.change.value!!.id)
+        pass(60)
+        assertNull(e.changeError())
+        assertEquals(1, writes("POST /api/nodes/$f/copy"))
+        assertEquals(2, drive.childrenOf(Ids.root).size)
+    }
+
     // --- Mover y rotaciones ---------------------------------------------------------------------
 
     @Test fun `mover mira siempre lo ultimo compartido, tambien entre dos elementos`() = runTest {

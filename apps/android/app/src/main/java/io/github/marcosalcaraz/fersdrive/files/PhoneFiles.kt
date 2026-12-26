@@ -242,7 +242,7 @@ class PhoneFiles(private val context: Context) {
 
     class FileReader(private val channel: FileChannel, private val w: Watch) : SourceReader {
         init {
-            w.hold(this)
+            w.hold(channel)
         }
 
         override fun read(at: Long, into: ByteArray, length: Int) = guarded {
@@ -254,8 +254,7 @@ class PhoneFiles(private val context: Context) {
 
         override fun endsAt(size: Long) = guarded { channel.size() == size }
         override fun close() {
-            w.drop(this)
-            channel.close()
+            if (w.drop(channel)) channel.close()
         }
     }
 
@@ -312,7 +311,7 @@ class PhoneFiles(private val context: Context) {
         override fun close() {
             val s = input ?: return
             input = null
-            w.drop(s)
+            if (!w.drop(s)) return
             try {
                 s.close()
             } catch (_: IOException) {

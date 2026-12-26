@@ -45,10 +45,9 @@ class Watch {
         return c
     }
 
+    /** false si ya lo cerró [abort]: no hay que cerrarlo otra vez. */
     @Synchronized
-    fun drop(c: AutoCloseable) {
-        open -= c
-    }
+    fun drop(c: AutoCloseable): Boolean = open.remove(c)
 
     fun abort() {
         val all = synchronized(this) {
