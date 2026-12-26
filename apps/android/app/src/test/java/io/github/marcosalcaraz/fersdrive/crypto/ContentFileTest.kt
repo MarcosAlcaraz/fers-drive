@@ -136,6 +136,37 @@ class ContentFileTest : CryptoTestBase() {
         assertCode(Code.INVALID_RANGE) { decryptRange(keys, ph, 5120, tail, tb, 5000) }
     }
 
+    @Test fun closedKeysNeverEncryptOrDecrypt() {
+        val k = ContentKeys(cvk, Ids.blob, 12)
+        val blob = encrypt(pattern(100), k = k)
+        val header = VerifiedHeader.verify(k, blob.copyOf(64))
+        val plan = planRange(100, 0, 9, 12)
+        k.close()
+        k.close()
+        assertThrows(IllegalStateException::class.java) { createHeader(k) }
+        assertThrows(IllegalStateException::class.java) { encrypt(pattern(100), k = k) }
+        assertThrows(IllegalStateException::class.java) { decrypt(blob, k = k) }
+        assertThrows(Exception::class.java) { encryptChunk(k, 0, true, ByteArray(1)) }
+        assertThrows(Exception::class.java) { decryptRange(k, header, 100, plan, blob.copyOfRange(64, blob.size)) }
+        // Cerrar unas claves no afecta a otras del mismo blob.
+        assertArrayEquals(pattern(100), decrypt(blob))
+    }
+
+    @Test fun plaintextBuffersAreWipedAfterWriting() {
+        val seen = mutableListOf<ByteArray>()
+        val sink = object : java.io.OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                seen += b
+                if (seen.size == 2) throw java.io.IOException("disco lleno")
+            }
+        }
+        val blob = encrypt(pattern(3 * c, 1))
+        assertThrows(java.io.IOException::class.java) { decryptStream(keys, ByteArrayInputStream(blob), sink) }
+        assertEquals(2, seen.size)
+        for (b in seen) assertArrayEquals(ByteArray(c), b)
+    }
+
     @Test fun hugeSizesDoNotOverflow() {
         val tib = 1L shl 40
         assertEquals(64 + tib + 28 * (1L shl 20), cipherSize(tib))

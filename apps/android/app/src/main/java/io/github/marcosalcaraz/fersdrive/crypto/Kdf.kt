@@ -50,24 +50,31 @@ class KdfParams(
 /** Contraseña normalizada (Unicode NFC, UTF-8): la misma en cualquier sistema. */
 internal fun passwordBytes(password: String): ByteArray = utf8(Normalizer.normalize(password, Normalizer.Form.NFC))
 
-/** Argon2id → 32 bytes, con suelo y techo. Lento a propósito: nunca en el hilo principal. */
+private val kdfLock = Any()
+
+/**
+ * Argon2id → 32 bytes, con suelo y techo. Lento a propósito: nunca en el hilo principal. De una en
+ * una: varias a la vez multiplicarían la memoria reservada.
+ */
 internal fun argon2id(password: String, params: KdfParams): ByteArray {
     params.assertAcceptable()
     val pw = passwordBytes(password)
     val out = ByteArray(32)
     try {
-        val rc = SodiumProvider.sodium.crypto_pwhash(
-            out,
-            out.size.toLong(),
-            pw,
-            pw.size.toLong(),
-            params.salt,
-            params.iterations,
-            NativeLong(params.memKiB * 1024),
-            PwHash.Alg.PWHASH_ALG_ARGON2ID13.value,
-        )
-        // libsodium solo falla aquí si no puede reservar la memoria.
-        check(rc == 0) { "Argon2id: memoria insuficiente" }
+        val rc = synchronized(kdfLock) {
+            SodiumProvider.sodium.crypto_pwhash(
+                out,
+                out.size.toLong(),
+                pw,
+                pw.size.toLong(),
+                params.salt,
+                params.iterations,
+                NativeLong(params.memKiB * 1024),
+                PwHash.Alg.PWHASH_ALG_ARGON2ID13.value,
+            )
+        }
+        // libsodium solo falla aquí si no puede reservar la memoria: demasiado para este teléfono.
+        if (rc != 0) throw CryptoError(CryptoError.Code.KDF_ABOVE_LIMIT, "memoria insuficiente para Argon2id")
         return out
     } finally {
         memzero(pw)

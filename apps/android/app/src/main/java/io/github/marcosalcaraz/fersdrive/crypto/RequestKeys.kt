@@ -24,13 +24,22 @@ fun requestAuth(reqSecret: ByteArray): ByteArray {
 class RequestFragment(val pkReq: ByteArray, val reqSecret: ByteArray) {
     fun encode(): String {
         require(pkReq.size == KEY_BYTES && reqSecret.size == KEY_BYTES) { "claves de 32 bytes requeridas" }
-        return encodeFragment(concatBytes(pkReq, reqSecret))
+        val raw = concatBytes(pkReq, reqSecret)
+        try {
+            return encodeFragment(raw)
+        } finally {
+            memzero(raw)
+        }
     }
 
     companion object {
         fun decode(text: String): RequestFragment {
             val raw = decodeFragment(text, 2 * KEY_BYTES)
-            return RequestFragment(raw.copyOf(KEY_BYTES), raw.copyOfRange(KEY_BYTES, raw.size))
+            try {
+                return RequestFragment(raw.copyOf(KEY_BYTES), raw.copyOfRange(KEY_BYTES, raw.size))
+            } finally {
+                memzero(raw)
+            }
         }
     }
 }

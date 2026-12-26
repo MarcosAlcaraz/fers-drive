@@ -6,8 +6,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /*
  * Formato de archivo cifrado v1 (docs/criptografia.md §3.2).
@@ -37,20 +37,64 @@ private fun assertChunkLog2(log2: Int) {
 /**
  * K_content y K_commit de un blob. `blobId` identifica el contenido cifrado, no la versión: es
  * único por cada cifrado con una CVK (D-018).
+ *
+ * Quien las crea las cierra (`use { … }`) al terminar la transferencia: `close` borra las claves y
+ * cualquier uso posterior falla, nunca cifra con ceros.
  */
-class ContentKeys(cvk: ByteArray, blobId: Id, val chunkLog2: Int = DEFAULT_CHUNK_LOG2) {
+class ContentKeys(cvk: ByteArray, blobId: Id, val chunkLog2: Int = DEFAULT_CHUNK_LOG2) : AutoCloseable {
     internal val blob = blobId.toBytes()
-    internal val content: SecretKeySpec
-    internal val commit: ByteArray
+    internal val content: WipeableKey
+    private val commit: WipeableKey
 
     init {
         require(cvk.size == KEY_BYTES) { "CVK de 32 bytes requerida" }
         assertChunkLog2(chunkLog2)
-        content = withSubkey(cvk, Labels.CONTENT) { SecretKeySpec(it, "AES") }
-        commit = deriveSubkey(cvk, Labels.COMMIT)
+        content = WipeableKey(deriveSubkey(cvk, Labels.CONTENT))
+        commit = WipeableKey(deriveSubkey(cvk, Labels.COMMIT))
     }
 
     internal val chunkBytes: Int get() = 1 shl chunkLog2
+
+    /** Compromiso de la cabecera: HMAC-SHA256(K_commit, bytes[0..24)). */
+    internal fun commitment(header: ByteArray): ByteArray {
+        val key = commit.encoded
+        try {
+            return hmacSha256(key, header.copyOf(24))
+        } finally {
+            memzero(key)
+        }
+    }
+
+    override fun close() {
+        content.wipe()
+        commit.wipe()
+    }
+}
+
+/**
+ * Clave que se puede borrar (`SecretKeySpec` no lo permite). El proveedor de cifrado pide una copia
+ * en cada operación; esas copias, efímeras, no están a nuestro alcance.
+ */
+internal class WipeableKey(private val raw: ByteArray) : SecretKey {
+    private var wiped = false
+
+    override fun getAlgorithm() = "AES"
+    override fun getFormat() = "RAW"
+
+    @Synchronized
+    override fun getEncoded(): ByteArray {
+        check(!wiped) { "claves de contenido ya cerradas" }
+        return raw.copyOf()
+    }
+
+    @Synchronized
+    fun wipe() {
+        wiped = true
+        memzero(raw)
+    }
+
+    private fun writeObject(@Suppress("UNUSED_PARAMETER") out: java.io.ObjectOutputStream): Unit =
+        throw java.io.NotSerializableException("clave")
 }
 
 // --- Tamaños y rangos ----------------------------------------------------------------------------
@@ -129,7 +173,7 @@ fun createHeader(keys: ContentKeys, padded: Boolean = false): ByteArray {
     header[6] = keys.chunkLog2.toByte()
     header[7] = if (padded) FLAG_PADDED.toByte() else 0
     keys.blob.copyInto(header, 8)
-    hmacSha256(keys.commit, header.copyOf(24)).copyInto(header, 24)
+    keys.commitment(header).copyInto(header, 24)
     return header
 }
 
@@ -154,7 +198,7 @@ class VerifiedHeader private constructor(val padded: Boolean, private val keys: 
             check(flags and FLAG_PADDED.inv() == 0, "flags desconocidos")
             check(header.copyOfRange(8, 24).contentEquals(keys.blob), "el blob es otro contenido (blobId distinto)")
             check((56 until HEADER_BYTES).all { header[it] == 0.toByte() }, "reservado no nulo")
-            if (!constantTimeEqual(hmacSha256(keys.commit, header.copyOf(24)), header.copyOfRange(24, 56))) {
+            if (!constantTimeEqual(keys.commitment(header), header.copyOfRange(24, 56))) {
                 throw CryptoError(Code.HEADER_COMMIT, "compromiso de cabecera inválido")
             }
             return VerifiedHeader(flags and FLAG_PADDED != 0, keys)
@@ -247,17 +291,24 @@ fun decryptRange(
     var read = 0
     var written = 0
     var skip = plan.skip
-    for (i in plan.firstChunk..plan.lastChunk) {
-        val final = i == plan.totalChunks - 1
-        val len = if (final) cipherBytes.size - read else segment
-        val pt = decryptChunk(keys, i, final, cipherBytes, read, len)
-        val take = minOf(pt.size - skip, out.size - written)
-        pt.copyInto(out, written, skip, skip + take)
-        written += take
-        skip = 0
-        read += len
+    var done = false
+    try {
+        for (i in plan.firstChunk..plan.lastChunk) {
+            val final = i == plan.totalChunks - 1
+            val len = if (final) cipherBytes.size - read else segment
+            val pt = decryptChunk(keys, i, final, cipherBytes, read, len)
+            val take = minOf(pt.size - skip, out.size - written)
+            pt.copyInto(out, written, skip, skip + take)
+            memzero(pt)
+            written += take
+            skip = 0
+            read += len
+        }
+        done = true
+        return out
+    } finally {
+        if (!done) memzero(out)
     }
-    return out
 }
 
 // --- Streaming -----------------------------------------------------------------------------------
@@ -357,10 +408,12 @@ fun decryptStream(
         val pt = decryptChunk(keys, index++, final, current, 0, size)
         produced += pt.size
         val take = if (realSize == null) pt.size else minOf(pt.size.toLong(), realSize - emitted).toInt()
-        if (take > 0) {
-            output.write(pt, 0, take)
-            emitted += take
+        try {
+            if (take > 0) output.write(pt, 0, take)
+        } finally {
+            memzero(pt)
         }
+        if (take > 0) emitted += take
         if (final) break
         current = next.also { next = current }
         size = following

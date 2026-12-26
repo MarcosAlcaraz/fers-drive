@@ -61,6 +61,7 @@ La comprobación contra robots de Cloudflare solo funciona dentro de una página
 | Mientras convivan, un servidor manipulado puede seguir sirviendo una web que robe las claves entregadas | Es el riesgo que ya existe hoy; no empeora. Se reduce en cada fase y termina cuando no quede web con claves |
 | Secretos en memoria: el recolector de Java puede dejar copias y las contraseñas de los campos de texto son cadenas inmutables | Borrado de los buffers propios cuanto antes; se documenta como límite, no como garantía |
 | Argon2id necesita 64 MiB y es lento en teléfonos modestos | Siempre fuera del hilo principal; medir en teléfonos reales en 1b |
+| Un servidor manipulado puede pedir hasta 1 GiB y 16 vueltas de Argon2id (el techo del contrato, igual que en la web) y Android puede cerrar la app | No expone claves: solo impide entrar en ese servidor, algo que ya puede hacer sin responder. Las derivaciones van de una en una; en 1b se valora un techo menor con las medidas de teléfonos reales |
 | R8 puede quitar clases que el código nativo busca por su nombre | Reglas explícitas para JNA y lazysodium; probar la APK de release en un teléfono antes de publicar 1b |
 | Dos interfaces que mantener | Una función nueva se decide para ambas en su change; la web manda en textos y comportamiento |
 
