@@ -1006,6 +1006,8 @@ test('app nativa simulada: el botón de actualizar cabe sin sesión en teléfono
     );
     await expect(p.getByTestId('native-update')).toBeInViewport({ ratio: 1 });
     await shot(p, `update-login-${width}`);
+    // El logo no se aplasta para hacer sitio.
+    expect((await p.locator('.fd-brand > *').first().boundingBox())!.width).toBe(36);
     await expectNoHorizontalScroll(p, `actualizar sin sesión a ${width} px`);
   }
   await ctx.close();

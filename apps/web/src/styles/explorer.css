@@ -1860,6 +1860,15 @@
     min-width: 52px;
   }
 
+  .fd-brand > svg {
+    flex: none;
+  }
+
+  /* Sin sesión y con el botón de actualizar no cabe un nombre legible: basta el logo. */
+  .fd-header:has(.fd-update + .fd-header__actions) .fd-brand__name {
+    display: none;
+  }
+
   .fd-header__actions,
   .fd-header__actions .fd-field {
     min-width: 0;
