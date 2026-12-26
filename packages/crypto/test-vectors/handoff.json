@@ -1,0 +1,10 @@
+{
+  "note": "Entrega de la app a la web (no determinista): se genera una vez y se comprueba que se abre.",
+  "recipientPublicKeyHex": "70568d60d0c01364b2633337bc9d876b5be6902e371fff166a90ae74014e6e1d",
+  "recipientSecretKeyHex": "c884146cedfff0e0129c6b7eabd2ff3ffd96452ef55f60d51a67bb23bedd97dd",
+  "nonceHex": "41bb58e52b5dfb5e43fc2d47d49df67af9cbf87b9d80fae0ba9433597513a0a7",
+  "origin": "https://drive.example.com",
+  "userId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  "mkHex": "410066012b9b461dca298a55c278a5e06ed7dd24b030fd1814e7ffa6e3ee631e",
+  "sealedHex": "01021489870e235b54b6a74c8df2e2b0ef1be09766184e27cdf64843c76b81133579efd78ec63179b143cdad29f4f7d8223aa6abfd1373bf5c818f3a7b8505880b4eae57e50d8b72cedf008a287e58d4afe6a5241e1160e7146d22f07fe7e2cd27fb1d9b736a30f4372fa0ad6d87b14294acfad9cae6f43247706c3a4da7828d5b9bdcbedb39620073d033572138153e7c2d8a2d1c69b57292a6e40a1f913298a91d4350dbcf92bf95c755ded5563f779cbc7cecfc3a29dc05d342576f89e0a820c5fe8e608971ac35349e9505c3ef8480992ae9"
+}

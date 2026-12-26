@@ -25,15 +25,16 @@ Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual
 
 ### 1a. Cifrado (hecho)
 
-Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mismos códigos de error y los mismos vectores de prueba. **Todavía no lo usa ninguna pantalla**: la app se comporta igual que antes.
+Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mismos códigos de error y los mismos vectores de prueba. Desde 1b lo usa el inicio de sesión; el resto llega con cada pantalla nativa.
 
-### 1b. Inicio de sesión, TOTP y desbloqueo
+### 1b. Inicio de sesión y TOTP (hecho; falta probarlo en teléfonos)
 
-- Pantallas nativas de usuario y contraseña, código TOTP y desbloqueo. La derivación de la contraseña ocurre en la app; al servidor solo llega `authKey`, como hoy.
+- Pantallas nativas de usuario y contraseña y de código TOTP. La derivación de la contraseña ocurre en la app; al servidor solo llega `authKey`, como hoy.
 - La cookie de sesión se guarda en el perfil de WebView de la cuenta (`CookieManager` del perfil), así la web que aún se usa comparte la sesión.
-- **Entrega única de claves a la web**: el worker de la web genera un par X25519 efímero y la app le sella la MK y las claves de identidad, una sola vez por cada inicio de sesión nativo. El hilo principal de la web y el puente solo ven datos sellados. Hace falta porque la web cierra la sesión si no tiene claves en el dispositivo.
+- **Entrega única de claves a la web**: el worker de la web genera un par X25519 efímero y la app le sella la MK, una sola vez por cada inicio de sesión nativo; la identidad la abre el worker con la MK y las copias envueltas del servidor, y comprueba que cuadra. El hilo principal de la web y el puente solo ven datos sellados. Hace falta porque la web cierra la sesión si no tiene claves en el dispositivo.
 - La entrega solo ocurre justo después de un inicio de sesión que el usuario acaba de hacer en la app, nunca a petición de la web en otro momento. Desaparece cuando ninguna pantalla con claves sea web.
-- En el teléfono, las claves quedan envueltas con una clave de Android Keystore.
+- En el teléfono, las claves quedan envueltas con una clave de Android Keystore y con el secreto de la sesión. Todavía no las usa ninguna pantalla: el desbloqueo nativo con ellas llega con la fase 2, que es quien las necesita.
+- El formulario web sigue disponible siempre, y es el único en servidores anteriores.
 - Quien ya tenga la sesión abierta en la web la conserva; la app le pedirá la contraseña una vez cuando la fase 2 necesite claves nativas.
 
 ### 1c. Registro, configuración y recuperación
@@ -60,8 +61,8 @@ La comprobación contra robots de Cloudflare solo funciona dentro de una página
 | Que las dos implementaciones del cifrado diverjan y un archivo no se pueda abrir | Vectores compartidos byte a byte, pruebas negativas y CI de Android también cuando cambian los vectores |
 | Mientras convivan, un servidor manipulado puede seguir sirviendo una web que robe las claves entregadas | Es el riesgo que ya existe hoy; no empeora. Se reduce en cada fase y termina cuando no quede web con claves |
 | Secretos en memoria: el recolector de Java puede dejar copias y las contraseñas de los campos de texto son cadenas inmutables | Borrado de los buffers propios cuanto antes; se documenta como límite, no como garantía |
-| Argon2id necesita 64 MiB y es lento en teléfonos modestos | Siempre fuera del hilo principal; medir en teléfonos reales en 1b |
-| Un servidor manipulado puede pedir hasta 1 GiB y 16 vueltas de Argon2id (el techo del contrato, igual que en la web) y Android puede cerrar la app | No expone claves: solo impide entrar en ese servidor, algo que ya puede hacer sin responder. Las derivaciones van de una en una; en 1b se valora un techo menor con las medidas de teléfonos reales |
+| Argon2id necesita 64 MiB y es lento en teléfonos modestos | Siempre fuera del hilo principal; medir en teléfonos reales antes de publicar 1b |
+| Un servidor manipulado puede pedir hasta 1 GiB y 16 vueltas de Argon2id (el techo del contrato, igual que en la web) y Android puede cerrar la app | No expone claves: solo impide entrar en ese servidor, algo que ya puede hacer sin responder. Las derivaciones van de una en una; se valorará un techo menor con las medidas de teléfonos reales |
 | R8 puede quitar clases que el código nativo busca por su nombre | Reglas explícitas para JNA y lazysodium; probar la APK de release en un teléfono antes de publicar 1b |
 | Dos interfaces que mantener | Una función nueva se decide para ambas en su change; la web manda en textos y comportamiento |
 

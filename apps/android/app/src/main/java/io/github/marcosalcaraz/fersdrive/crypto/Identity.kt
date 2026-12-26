@@ -151,7 +151,7 @@ private fun sealWithPrefix(pk: ByteArray, prefix: ByteArray, nk: ByteArray): Byt
     }
 }
 
-private fun openWithPrefix(keys: BoxKeyPair, sealed: ByteArray, prefix: ByteArray): ByteArray {
+internal fun openWithPrefix(keys: BoxKeyPair, sealed: ByteArray, prefix: ByteArray): ByteArray {
     val plain = openSealed(keys, sealed)
     try {
         if (plain.size != prefix.size + KEY_BYTES || !constantTimeEqual(plain.copyOf(prefix.size), prefix)) {

@@ -5,7 +5,9 @@
 import { describe, expect, it } from 'vitest';
 import { fromHex, toHex } from '../src/bytes.js';
 import { createDecryptStream, deriveContentKeys, verifyHeader } from '../src/file.js';
+import { openAppHandoff, sealAppHandoff } from '../src/handoff.js';
 import {
+  generateBoxKeyPair,
   openSealedNodeKeyForImport,
   openSealedNodeKeyForRequest,
   openSealedNodeKeyForUserUnverified,
@@ -35,6 +37,7 @@ import identityJson from '../test-vectors/identity.json' with { type: 'json' };
 import fileJson from '../test-vectors/file.json' with { type: 'json' };
 import linkJson from '../test-vectors/link.json' with { type: 'json' };
 import accountJson from '../test-vectors/account.json' with { type: 'json' };
+import handoffJson from '../test-vectors/handoff.json' with { type: 'json' };
 import sealedJson from '../test-vectors/sealed.json' with { type: 'json' };
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
@@ -93,6 +96,18 @@ describe.runIf(WRITE)('generación de vectores', () => {
         ),
       },
     });
+    const ctx = { nonce: pattern(32, 21), origin: 'https://drive.example.com', userId: IDS.user };
+    const mk = pattern(32, 22);
+    await writeJson('handoff', {
+      note: 'Entrega de la app a la web (no determinista): se genera una vez y se comprueba que se abre.',
+      recipientPublicKeyHex: id.encPublicKeyHex,
+      recipientSecretKeyHex: id.encSecretKeyHex,
+      nonceHex: toHex(ctx.nonce),
+      origin: ctx.origin,
+      userId: ctx.userId,
+      mkHex: toHex(mk),
+      sealedHex: toHex(await sealAppHandoff(pk, ctx, mk)),
+    });
   }, 120_000);
 });
 
@@ -108,6 +123,26 @@ describe.skipIf(WRITE)('vectores propios (apertura)', () => {
   const k = envelopesJson.keys;
   const e = envelopesJson.envelopes;
   const h = fromHex;
+
+  it('entrega de la app: se abre solo con su contexto', async () => {
+    const v = handoffJson;
+    const keys = { publicKey: h(v.recipientPublicKeyHex), secretKey: h(v.recipientSecretKeyHex) };
+    const ctx = { nonce: h(v.nonceHex), origin: v.origin, userId: v.userId };
+    expect(toHex(await openAppHandoff(keys, h(v.sealedHex), ctx))).toBe(v.mkHex);
+    for (const bad of [
+      { nonce: pattern(32, 23) },
+      { origin: 'https://drive.example.com:8443' },
+      { userId: IDS.root },
+    ]) {
+      await expect(openAppHandoff(keys, h(v.sealedHex), { ...ctx, ...bad })).rejects.toMatchObject({
+        code: 'context_mismatch',
+      });
+    }
+    const other = await generateBoxKeyPair();
+    await expect(openAppHandoff(other, h(v.sealedHex), ctx)).rejects.toMatchObject({
+      code: 'decrypt_failed',
+    });
+  });
 
   it('KDF: NFC y NFD dan las mismas claves', () => {
     const [, nfd, nfc] = kdfJson.cases;

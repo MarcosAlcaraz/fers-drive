@@ -21,6 +21,9 @@ import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
+import io.github.marcosalcaraz.fersdrive.login.KeyVault
+import io.github.marcosalcaraz.fersdrive.login.LoginUi
+import io.github.marcosalcaraz.fersdrive.login.SignedIn
 import io.github.marcosalcaraz.fersdrive.settings.AppSettings
 import io.github.marcosalcaraz.fersdrive.update.UpdateChecker
 import io.github.marcosalcaraz.fersdrive.upload.UploadService
@@ -29,6 +32,7 @@ import io.github.marcosalcaraz.fersdrive.web.WebViewPool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -40,6 +44,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.security.SecureRandom
 
@@ -91,6 +97,15 @@ class AppController(val app: Application) {
     private val _poolVersion = MutableStateFlow(0)
     val poolVersion = _poolVersion.asStateFlow()
 
+    /** Inicios de sesión nativos abiertos, por cuenta. */
+    private val _logins = MutableStateFlow<Map<String, LoginUi>>(emptyMap())
+    val logins = _logins.asStateFlow()
+
+    private val vault = KeyVault(File(app.filesDir, "keys"))
+    /** Las claves guardadas se tocan en orden: un borrado nunca adelanta a una escritura anterior. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val vaultIo = Dispatchers.IO.limitedParallelism(1)
+
     private var host: WeakReference<ActivityHost>? = null
     private val uploads = HashMap<String, Triple<Boolean, Long, Long>>()
     private var shareTimeout: Job? = null
@@ -104,6 +119,7 @@ class AppController(val app: Application) {
             if (!multiProfile) installSharedServiceWorkerPolicy()
             // Perfiles huérfanos (borrado interrumpido), antes de crear ningún WebView.
             cleanOrphanProfiles(list)
+            launch(vaultIo) { vault.retain(list.map { it.id }.toSet()) }
             val active = settings.activeAccountId()?.takeIf { id -> list.any { it.id == id } }
                 ?: list.maxByOrNull { it.lastUsedAt }?.id
             _activeId.value = active
@@ -208,6 +224,7 @@ class AppController(val app: Application) {
                 others.none { it.origin == acc.origin } -> clearSharedOrigin(acc.origin)
             }
         }
+        forgetKeys(id)
         settings.updateAccounts { list -> list.filterNot { it.id == id } }
         if (_activeId.value == id) {
             val next = accounts.value.filter { it.id != id }.maxByOrNull { it.lastUsedAt }?.id
@@ -271,6 +288,8 @@ class AppController(val app: Application) {
 
     /** Como mucho una escritura por cuenta y segundo; siempre se aplica el último estado. */
     fun onSessionChanged(id: String, signedIn: Boolean, username: String?, serverName: String?) {
+        // Sesión cerrada o caducada: sus claves ya no sirven.
+        if (!signedIn) forgetKeys(id)
         val first = !sessionPending.containsKey(id)
         sessionPending[id] = Triple(signedIn, Labels.clean(username), Labels.clean(serverName))
         if (!first) return
@@ -297,6 +316,30 @@ class AppController(val app: Application) {
         if (t != acc.turnstileOrigin) {
             settings.updateAccounts { list -> list.map { if (it.id == id) it.copy(turnstileOrigin = t) else it } }
         }
+    }
+
+    // --- Inicio de sesión nativo -------------------------------------------------------------
+
+    fun showLogin(id: String, ui: LoginUi?) {
+        _logins.value = if (ui == null) _logins.value - id else _logins.value + (id to ui)
+    }
+
+    suspend fun sealKeys(account: Account, user: SignedIn): ByteArray? =
+        withContext(vaultIo) { vault.seal(account.id, account.origin, user) }
+
+    fun storeKeys(id: String, sealed: ByteArray) {
+        scope.launch(vaultIo) {
+            try {
+                vault.store(id, sealed)
+            } catch (_: IOException) {
+                // Sin copia: la fase 2 pedirá la contraseña.
+                vault.delete(id)
+            }
+        }
+    }
+
+    fun forgetKeys(id: String) {
+        scope.launch(vaultIo) { vault.delete(id) }
     }
 
     // --- Pantallas -------------------------------------------------------------------------
@@ -329,7 +372,14 @@ class AppController(val app: Application) {
             _screen.value = Screen.WEB
             return true
         }
-        val wv = pool.get(_activeId.value ?: return false)?.webView ?: return false
+        val session = pool.get(_activeId.value ?: return false) ?: return false
+        session.login.ui?.let { ui ->
+            // Desde el código TOTP se vuelve a la contraseña; desde ahí se sale de la app.
+            if (ui.step != LoginUi.Step.TOTP) return false
+            session.login.restart()
+            return true
+        }
+        val wv = session.webView
         if (wv.canGoBack()) {
             wv.goBack()
             return true

@@ -86,6 +86,7 @@ export {
   verifyEncryptionKey,
   verifyGrant,
 } from './identity.js';
+export { type HandoffContext, openAppHandoff, sealAppHandoff } from './handoff.js';
 export {
   type NodeMeta,
   type VersionMeta,

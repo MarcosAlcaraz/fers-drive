@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +44,7 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
     val lockEvaluated by controller.lock.evaluated.collectAsState()
     val errors by controller.loadErrors.collectAsState()
     val ready by controller.bridgeReady.collectAsState()
+    val logins by controller.logins.collectAsState()
     val poolVersion by controller.poolVersion.collectAsState()
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -63,6 +65,10 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
                             container.removeAllViews()
                             container.addView(wv)
                         }
+                        // Con la pantalla de inicio de sesión encima, el lector de pantalla no llega a la web.
+                        container.importantForAccessibility =
+                            if (activeId in logins) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                         container.visibility = if (locked || !showWeb) View.INVISIBLE else View.VISIBLE
                     },
                     modifier = Modifier.fillMaxSize().safeDrawingPadding(),
@@ -98,6 +104,10 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
                         modifier = Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(12.dp),
                     ) { Text("⇄") }
                 }
+            }
+            val login = activeId?.let(logins::get)
+            if (login != null && showWeb && !locked && activeId !in errors) {
+                key(activeId) { LoginScreen(controller, activeId!!, login) }
             }
             // Bloqueada, nada de lo nativo queda debajo de la pantalla de bloqueo.
             if (locked) {

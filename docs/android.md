@@ -1,6 +1,6 @@
 # App Android
 
-Cliente Android de Fer's Drive (`apps/android/`). Es una **capa nativa fina** en Kotlin: para cada cuenta (servidor + usuario) abre la propia interfaz web del servidor en un WebView. La web es el producto: la misma experiencia, las mismas funciones y el mismo cifrado de extremo a extremo (las claves nunca salen del documento web; la app no las ve). Lo nativo añade lo que un navegador no da:
+Cliente Android de Fer's Drive (`apps/android/`). Es una **capa nativa fina** en Kotlin: para cada cuenta (servidor + usuario) abre la propia interfaz web del servidor en un WebView. La web es el producto: la misma experiencia, las mismas funciones y el mismo cifrado de extremo a extremo. El inicio de sesión sí es nativo: la contraseña se escribe en la app, que entrega la clave maestra a la web una sola vez. Lo nativo añade lo que un navegador no da:
 
 - elegir servidor y tener **varias cuentas** (incluso en el mismo servidor) con cambio instantáneo, sin cerrar sesión;
 - **compartir hacia la app** desde otras apps (fotos, documentos, texto);
@@ -15,7 +15,8 @@ Requisitos: Android 8.0 (API 26) o posterior y un Android System WebView recient
 
 | Pieza | Dónde | Qué hace |
 | --- | --- | --- |
-| Cuentas | `account/`, `settings/AppSettings.kt` | DataStore con id, origen, nombre, último estado de sesión (`session.changed`), fechas. Nunca contraseñas, claves ni cookies. |
+| Cuentas | `account/`, `settings/AppSettings.kt` | DataStore con id, origen, nombre, último estado de sesión (`session.changed`), fechas. Nunca contraseñas ni cookies; las claves, solo envueltas (`login/KeyVault.kt`). |
+| Inicio de sesión | `login/`, `ui/LoginScreen.kt` | Usuario, contraseña y TOTP nativos, encima del WebView de la cuenta. Ver «Inicio de sesión nativo». |
 | Añadir servidor | `ui/AddServerScreen.kt`, `core/ServerUrl.kt`, `core/ServerProbe.kt` | Normaliza la URL a un origen `https://` (sin ruta, usuario ni puerto 443) y comprueba `GET /api/health` → `{status:'ok', version}`; avisa si el servidor es anterior a la versión mínima. Lee el origen dedicado de Turnstile de `/api/auth/config`. |
 | Perfiles aislados | `web/AccountSession.kt` | Un perfil de WebView por cuenta (`ProfileStore`, `WebViewFeature.MULTI_PROFILE`), con su nombre `acct-<id>`: cookies, localStorage e IndexedDB separados. Quitar una cuenta borra su perfil. |
 | Cambio instantáneo | `web/WebViewPool.kt` | LRU de 3 WebViews vivos; el resto se recrea al volver (la sesión sigue en su perfil). No se expulsa la cuenta activa ni una con una subida en curso. |
@@ -58,16 +59,31 @@ La app valida todo de forma estricta (tipo conocido, solo los campos esperados, 
 | `incoming.read` | `token`, `offset`, `length ≤ 512 KiB` | `{dataB64, eof}` |
 | `incoming.done` | `batch` | libera el lote compartido |
 | `external.open` | `url` (solo https) | abre el navegador del sistema |
+| `login.open` | `expired` | muestra el inicio de sesión nativo |
+| `login.claim` | `nonce`, `pk` (32 bytes en base64url) | `{sealed}` una sola vez, tras un inicio de sesión nativo; si no, `no_handoff` |
+| `login.finish` | `nonce`, `ok` | la web quedó abierta (se guardan las claves) o no (se cierra la sesión) |
 | evento `incoming.files` | `batch`, `files:[{token, name, mime, size}]` | lote compartido desde otra app (tras `hello`) |
 | evento `update.available` | `version` (`X.Y.Z` o `null`) | hay (o ya no hay) una versión nueva de la app |
+| evento `login.completed` | `nonce`, `remember` | sesión iniciada en la app: la web puede pedir las claves (60 s) |
+| evento `login.dismissed` | — | usar el formulario web |
 
 `download` escribe en Descargas (MediaStore en Android 10+, carpeta pública con permiso en 8-9) con el nombre saneado. En Android 8-9, si falta el permiso, `save.begin` responde `permission_required` al momento y la app lo pide aparte (ninguna petición espera a un diálogo); `save.begin` sin respuesta en 25 s se aborta. Peticiones que abren cosas (`external.open`, `accounts.open`, `update.open`) y las navegaciones externas: como mucho una por segundo (`rate_limited`); `session.changed` se aplica como mucho una vez por segundo, siempre el último estado. `open` y `share` escriben en la caché y lanzan `ACTION_VIEW`/`ACTION_SEND` con un `FileProvider` y un selector; esos temporales se borran al arrancar y a los 10 minutos. Como mucho 4 guardados a la vez por cuenta; uno inactivo 5 minutos o interrumpido por una recarga se aborta.
 
 Compartir hacia la app: `ACTION_SEND` y `ACTION_SEND_MULTIPLE` de cualquier tipo (hasta 200 archivos; un texto se sube como `.txt`). Si hay varias cuentas se pregunta a cuál (por defecto, la activa); la app cambia a ella y manda `incoming.files` cuando la web ha dicho `hello`. Tokens y lotes aleatorios, de un solo lote; el permiso sobre las URI dura lo que la actividad que recibió el intent. Un lote solo se vuelve a mandar (tras una recarga) si la web aún no ha leído nada de él. Si el tamaño que declara el proveedor no coincide con lo que hay, la lectura falla con `size_mismatch` en vez de truncar el archivo. Nunca se aceptan URI del propio `FileProvider` de la app.
 
+## Inicio de sesión nativo
+
+Cuando la web se queda sin sesión pide la pantalla nativa (`login.open`). La app habla con la API por su cuenta (`LoginHttp`, cookies en memoria), deriva la contraseña con Argon2id fuera del hilo principal, abre las claves y comprueba la identidad. Solo entonces instala la cookie en el perfil de la cuenta y entrega la clave maestra al worker de la web, sellada para su clave efímera ([criptografia.md](criptografia.md) §2.2). El vale de entrega (`HandoffTicket`) es de un solo uso, caduca a los 60 segundos y está ligado a la cuenta, su origen, el documento que pidió la pantalla y un nonce: si la página cambia a mitad, el intento se anula. Deshacer un intento solo borra la cookie de su propia sesión.
+
+Es todo o nada: si la web no confirma, cambia de página o algo falla, la app cierra la sesión en el servidor y borra la cookie y las claves. «Usar el formulario web» está siempre a mano. Recuperación, registro y configuración se abren en la web.
+
+- **Claves en el teléfono** (`KeyVault`): tras una entrega confirmada, en `files/keys/<cuenta>`, envueltas con una clave AES-GCM de Android Keystore y con el secreto de la sesión. Se borran al cerrar o caducar la sesión y al quitar la cuenta. Las usará la fase 2; no reabren la web por sí solas.
+- **Turnstile** (`TurnstileBox`): un WebView pequeño en el perfil `fd-turnstile`, sin puente ni datos de ninguna cuenta, que solo puede cargar el documento del widget y `challenges.cloudflare.com`. Sin perfiles de WebView se usa el formulario web.
+- **Límite conocido**: la contraseña pasa por cadenas de Java, que no se pueden borrar de la memoria; las claves propias sí se borran.
+
 ## Cifrado nativo
 
-`crypto/` es la versión Kotlin de `packages/crypto` (formato v1 de [criptografia.md](criptografia.md)): claves, sobres, identidad, metadatos, enlaces, solicitudes y formato de archivo. Es la base de la app nativa ([plan](app-nativa.md)). **Todavía no lo usa ninguna pantalla**: todo el cifrado sigue ocurriendo en la web.
+`crypto/` es la versión Kotlin de `packages/crypto` (formato v1 de [criptografia.md](criptografia.md)): claves, sobres, identidad, metadatos, enlaces, solicitudes y formato de archivo. Es la base de la app nativa ([plan](app-nativa.md)). De momento lo usa el inicio de sesión: el cifrado de los archivos sigue ocurriendo en la web.
 
 - libsodium 1.0.20 con lazysodium y JNA; AES-GCM y HMAC con `javax.crypto`. La APK lleva las bibliotecas nativas para `arm64-v8a`, `armeabi-v7a` y `x86_64`.
 - `proguard-rules.pro` conserva JNA y lazysodium: el código nativo busca sus clases por el nombre.
@@ -105,7 +121,15 @@ El aviso de actualizaciones de la app consulta las releases `android-v*` del rep
 Las pruebas automáticas cubren la lógica sin dispositivo (validación del puente, URLs, trozos, navegación, versiones, cuentas). Lo que depende del WebView y del sistema se prueba a mano con la APK instalada (el servidor necesita la web con el puente, change `21-web-movil`):
 
 1. **Añadir servidor**: escribir el dominio sin `https://` → muestra «Fer's Drive x.y.z»; probar también `http://…` (rechazado) y un dominio que no sea Fer's Drive (aviso).
-2. **Login con Turnstile**: iniciar sesión; el widget se resuelve dentro de la página y no se abre el navegador. Cerrar la app y volver: la sesión sigue.
+2. **Inicio de sesión nativo**, con la APK de release (R8 podría haber quitado algo que JNA necesita):
+   - usuario, contraseña y TOTP → se abre la unidad sin volver a pedir la contraseña; cerrar la app del todo y volver: la sesión sigue. Anotar cuánto tarda «Comprobando…» (Argon2id, 64 MiB) en un teléfono modesto;
+   - contraseña mala, código malo, sin red y modo avión a mitad → mensaje claro y se puede repetir;
+   - con Turnstile (origen dedicado y sin él): el recuadro se resuelve en la pantalla nativa, y tras un intento fallido se renueva;
+   - «Usar el formulario web» y «¿Olvidaste tu contraseña?»; atrás desde el código vuelve a la contraseña;
+   - cerrar la app a la fuerza en «Abriendo tu unidad…» → al volver pide iniciar sesión;
+   - revocar la sesión desde otro dispositivo → vuelve la pantalla nativa con el aviso de sesión caducada;
+   - gestor de contraseñas, teclado sobre los campos, lector de pantalla y tema oscuro;
+   - servidor anterior a esta función: aparece su formulario web, como antes.
 3. **Cuentas**: añadir una segunda cuenta en el mismo servidor y otra en un servidor distinto; cambiar entre ellas desde el selector (y desde el botón de cuentas de la web) sin cerrar sesión; cada una ve solo sus archivos; renombrar y quitar una (pide confirmación; al volver a añadirla pide login).
 4. **Compartir una foto hacia la app**: desde la galería, Compartir → Fer's Drive → elegir cuenta → la web sube la foto; probar también varias fotos y un texto.
 5. **Descargar**: guardar un archivo → aparece en Descargas con su nombre y se abre bien.

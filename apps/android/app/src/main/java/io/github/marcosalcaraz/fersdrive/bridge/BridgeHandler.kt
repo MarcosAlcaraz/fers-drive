@@ -17,6 +17,8 @@ import io.github.marcosalcaraz.fersdrive.core.ServerUrl
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
 import io.github.marcosalcaraz.fersdrive.files.SaveTarget
 import io.github.marcosalcaraz.fersdrive.files.SaveTargets
+import io.github.marcosalcaraz.fersdrive.login.NativeLogin
+import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,7 +63,10 @@ class BridgeHandler(
     /** Peticiones de E/S en cola o en curso (solo hilo principal). */
     private var inFlight = 0
     /** Documento actual: un guardado empezado en otro documento no se registra. */
-    @Volatile private var generation = 0
+    @Volatile var generation = 0
+        private set
+    /** Inicio de sesión nativo de la cuenta (lo pone AccountSession). */
+    var login: NativeLogin? = null
 
     init {
         // Guardados parados más de 5 minutos: fuera (sin esperar al siguiente save.begin).
@@ -83,7 +88,7 @@ class BridgeHandler(
         const val SAVE_IDLE_MS = 5 * 60_000L
         const val MAX_IN_FLIGHT = 8
         const val SAVE_BEGIN_TIMEOUT_MS = 25_000L
-        val FEATURES = listOf("save", "accounts", "session", "upload-activity", "incoming", "external-open", "update")
+        val FEATURES = listOf("save", "accounts", "session", "upload-activity", "incoming", "external-open", "update", "native-login")
     }
 
     /** El documento cambió (navegación o recarga): el proxy anterior y las descargas ya no sirven. */
@@ -91,6 +96,7 @@ class BridgeHandler(
         generation++
         proxy = null
         controller.onBridgeLost(accountId)
+        login?.onNewDocument()
         scope.launch(io) { abortAll() }
     }
 
@@ -152,6 +158,7 @@ class BridgeHandler(
             }
             is Request.SessionChanged -> withContext(Dispatchers.Main) {
                 controller.onSessionChanged(accountId, req.signedIn, req.username, req.serverName)
+                if (req.signedIn) login?.onSignedIn()
                 BridgeProtocol.ok(req.id)
             }
             is Request.UploadActivity -> withContext(Dispatchers.Main) {
@@ -161,6 +168,19 @@ class BridgeHandler(
             is Request.ExternalOpen -> withContext(Dispatchers.Main) {
                 if (!limiter.tryAcquire("external.open")) throw Rejected("rate_limited")
                 if (!controller.openExternal(req.url)) throw Rejected("url_not_allowed")
+                BridgeProtocol.ok(req.id)
+            }
+            is Request.LoginOpen -> withContext(Dispatchers.Main) {
+                (login ?: throw Rejected("not_available")).open(req.expired)
+                BridgeProtocol.ok(req.id)
+            }
+            is Request.LoginClaim -> withContext(Dispatchers.Main) {
+                val sealed = login?.claim(req.nonce, req.pk) ?: throw Rejected("no_handoff")
+                BridgeProtocol.ok(req.id, JSONObject().put("sealed", encodeB64Url(sealed)))
+            }
+            is Request.LoginFinish -> withContext(Dispatchers.Main) {
+                val done = login?.finish(req.nonce, req.ok) ?: false
+                if (req.ok && !done) throw Rejected("no_handoff")
                 BridgeProtocol.ok(req.id)
             }
             is Request.SaveBegin -> try {

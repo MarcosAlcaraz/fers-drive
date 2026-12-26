@@ -90,11 +90,13 @@ Etiquetas HKDF-SHA256 con prefijo `fd/v1/`, salt vacío, contexto en `info`.
 3. `POST /auth/login {username, authKey, turnstile}`; con TOTP, sesión `pending_totp` y `POST /auth/totp`.
 4. Solo con sesión `full`: `GET /me/keys`. El cliente desenvuelve MK y sk y pone a cero PRK_pw y KEK_pw.
 5. Si los parámetros guardados son inferiores a los actuales: re-derivar, re-envolver MK, `POST /auth/rekdf`.
+- **Inicio de sesión en la app Android**: los mismos pasos, en la app. Después entrega la MK al worker de la web una sola vez, en una sealed box hacia un par X25519 efímero del worker: `"fd/v1/app-handoff" ‖ 0 ‖ nonce(32) ‖ pk(32) ‖ BLAKE2b-256(origen) ‖ userId(16) ‖ MK(32)`. Nonce, clave y vale sirven una vez y 60 segundos. El worker comprueba todo el prefijo y abre la identidad con la MK recibida; si algo no cuadra, se cierra la sesión. Contrato en [puente-nativo.md](puente-nativo.md).
 - El secreto TOTP es credencial del servidor, cifrado en reposo con `TOTP_ENC_KEY` del `.env`; no forma parte del E2E.
 
 ### 2.3 Sesión y recarga
 - MK, sk y caché de NK solo en la **memoria del worker de cripto**; el hilo principal pide operaciones por identificador.
 - En el login el worker genera `deviceKey` (AES-GCM no extraíble, IndexedDB) y guarda `XChaCha(sessionSecret, AES-GCM(deviceKey, MK‖sk))`. `sessionSecret` lo da `POST /session/unlock` (cookie `HttpOnly; Secure; SameSite=Strict` + cabecera CSRF).
+- App Android: `XChaCha(sessionSecret, AES-GCM(clave de Android Keystore no exportable, MK ‖ sk_enc ‖ semilla))`, con AAD `"fd/v1/app-keys" ‖ 0 ‖ BLAKE2b-256(cuenta) ‖ BLAKE2b-256(origen) ‖ userId` en las dos capas. Se borra al cerrar la sesión o quitar la cuenta.
 - Recarga: leer IndexedDB, pedir sessionSecret, quitar las dos capas. 401 → borrar IndexedDB y volver al login.
 - Hace falta a la vez el IndexedDB del dispositivo y una sesión viva; cerrar sesión en todo deja las copias locales inútiles.
 - Duración: 12 h de inactividad; 30 días con «recordar dispositivo» (configurable).

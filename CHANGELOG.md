@@ -7,7 +7,8 @@ All notable changes to this project are documented in this file. The format foll
 ### Added
 
 - Android app: update button in the header when a new version is published. The app checks when it is opened or brought back, at most every 15 minutes, and the check can be turned off in Settings. It needs both this app version and a server with this change.
-- Android app: native implementation of the encryption format, checked against the same test vectors as the web app. It is the first step towards a fully native app and is not used by any screen yet; the download is larger because it includes libsodium.
+- Android app: native implementation of the encryption format, checked against the same test vectors as the web app. It is the first step towards a fully native app; the download is larger because it includes libsodium.
+- Android app: native sign-in screen with two-step verification. The password is typed and processed in the app and never reaches the web page, which receives the master key once, sealed. The web form stays available and is used with servers that do not have this change. Sign-up, setup and recovery still open in the web page.
 
 ## [0.2.0] - 2026-12-26
 

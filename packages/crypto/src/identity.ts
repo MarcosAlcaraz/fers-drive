@@ -251,7 +251,8 @@ export function openSealedNodeKeyForImport(
   return openWithPrefix(keys, sealed, sealPrefix.import(expected.nodeId, expected.importId));
 }
 
-function checkSealedPayload(pt: Bytes, prefix: Uint8Array): Bytes {
+/** @internal Comprueba el prefijo de contexto de una carga sellada y devuelve la clave de 32 bytes. */
+export function checkSealedPayload(pt: Bytes, prefix: Uint8Array): Bytes {
   const ok =
     pt.byteLength === prefix.byteLength + 32 &&
     constantTimeEqual(pt.subarray(0, prefix.byteLength), prefix);

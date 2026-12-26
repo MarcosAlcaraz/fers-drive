@@ -6,9 +6,21 @@ import * as flows from '../auth/flows';
 import { ErrorAlert, Field, Spinner, useErrorMessage } from '../components/Form';
 import { Turnstile } from '../components/Turnstile';
 import { useAuthConfig } from '../instance';
+import { NativeLogin } from '../native/NativeLogin';
+import { NATIVE_LOGIN } from '../native/bridge';
+import { useNative } from '../native/useNative';
 import { useMaintenanceText } from '../components/Maintenance';
 
+/** Dentro de la app Android que tiene pantalla propia, se usa esa; si no, el formulario. */
 export function LoginPage() {
+  const native = useNative();
+  const [form, setForm] = useState(false);
+  const showForm = useCallback(() => setForm(true), []);
+  if (native?.features.includes(NATIVE_LOGIN) && !form) return <NativeLogin onForm={showForm} />;
+  return <LoginForm />;
+}
+
+function LoginForm() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const auth = useAuth();
