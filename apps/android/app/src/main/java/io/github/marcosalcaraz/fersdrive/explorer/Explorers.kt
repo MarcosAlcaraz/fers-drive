@@ -54,8 +54,12 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     private val floors = FloorStore(File(controller.app.filesDir, "floors"))
 
     /** Cola de subidas de cada cuenta, cifrada con sus claves. */
-    private val queues = AccountFiles(File(controller.app.filesDir, "uploads"))
+    private val queues = UploadQueues(AccountFiles(File(controller.app.filesDir, "uploads")))
     val phone = PhoneFiles(controller.app)
+
+    /** Aparte de los demás: otra app puede dejar bloqueados estos hilos. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val files = Dispatchers.IO.limitedParallelism(16)
 
     /** Lo que aún falta por escribir de cada descarga, para no contar dos veces el mismo hueco. */
     private val reserved = ConcurrentHashMap<FileSink, Long>()
@@ -97,6 +101,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
             Dispatchers.IO,
             Dispatchers.Default.limitedParallelism(1),
             controller.settingsState.value.explorerSort,
+            files,
         )
         val watch = controller.scope.launch {
             // La web de debajo se calla cuando el explorador la tapa.
@@ -129,6 +134,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         visits.remove(id)
         _visiting.value -= id
         controller.pool.get(id)?.let(controller::applyMediaHold)
+        releaseUnused()
     }
 
     fun remove(id: String) {
@@ -140,16 +146,34 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     /** Sesión cerrada o cuenta quitada: tampoco se reanudará ninguna subida. */
     fun forget(id: String) {
         close(id, forget = true)
-        controller.scope.launch(vaultIo) {
-            queues.delete(id)
+        // Desde ya no vale ningún guardado de la sesión que se va.
+        queues.forget(id)
+        controller.scope.launch {
+            withContext(vaultIo) { queues.purge(id) }
             releaseUnused()
         }
     }
 
-    /** Sin ninguna cola guardada ni en marcha, no hay archivo que haga falta seguir leyendo. */
-    private suspend fun releaseUnused() {
-        if (!queues.isEmpty() || withContext(Dispatchers.Main) { live.values.any { it.explorer.busy } }) return
-        phone.releaseAll()
+    private var sweeping: Job? = null
+    private var sweepAgain = false
+
+    /**
+     * Suelta los permisos de lectura que no usa ninguna cola. La de una cuenta sin explorador abierto está
+     * cifrada con sus claves y no se puede mirar: mientras exista, no se suelta nada.
+     */
+    private fun releaseUnused() {
+        sweepAgain = true
+        if (sweeping?.isActive == true) return
+        sweeping = controller.scope.launch {
+            while (sweepAgain) {
+                delay(1000)
+                sweepAgain = false
+                // En este orden: lo que cambie después hace que no se suelte.
+                val epoch = phone.grants.epoch
+                val open = live.mapValues { it.value.explorer.uploads.refs }
+                withContext(vaultIo) { phone.grants.sweep(epoch, open.values + (queues.ids() - open.keys).map { null }) }
+            }
+        }
     }
 
     /** Para lo que está en marcha en todas las cuentas; se puede seguir después. */
@@ -174,7 +198,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     suspend fun retain(ids: Set<String>) {
         floors.retain(ids)
         queues.retain(ids)
-        releaseUnused()
+        withContext(Dispatchers.Main) { releaseUnused() }
     }
 
     /** Tras restaurar un respaldo del servidor: olvida suelos y contadores de todas las cuentas. */
@@ -294,17 +318,11 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
 
         override fun copyName(name: String) = controller.app.getString(R.string.explorer_copy_name, name)
 
-        override suspend fun loadUploads() = withContext(vaultIo) { queues.load(account.id) }
-        override suspend fun saveUploads(sealed: ByteArray?) = withContext(vaultIo) {
-            if (sealed == null) queues.delete(account.id) else queues.save(account.id, sealed)
-            Unit
-        }
+        private val generation = queues.open(account.id)
+        override suspend fun loadUploads() = withContext(vaultIo) { queues.load(account.id, generation) }
+        override suspend fun saveUploads(sealed: ByteArray?) = withContext(vaultIo) { queues.save(account.id, generation, sealed) }
         override fun source(ref: String) = phone.source(ref)
-        override fun release(ref: String, inUse: Set<String>) {
-            // Dos cuentas pueden estar subiendo el mismo archivo.
-            val all = live.values.flatMapTo(HashSet(inUse)) { it.explorer.uploads.refs }
-            controller.scope.launch(vaultIo) { phone.release(ref, all) }
-        }
+        override fun sweep() = releaseUnused()
     }
 
     private inner class Sink(val target: SaveTarget, val mode: SaveMode, val mime: String) : FileSink {

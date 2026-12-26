@@ -15,7 +15,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,6 +23,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.MessageDigest
@@ -110,6 +111,12 @@ internal class Uploads(
         var upload: UploadState? = null
         var keys: ContentKeys? = null
         var restarts = 0
+
+        /** Versión con la que está en el registro guardado. */
+        var recorded: Id? = null
+
+        /** Corta las lecturas de este intento. */
+        var watch = Watch()
         var job: Job? = null
         @Volatile var call: PutCall? = null
 
@@ -165,7 +172,7 @@ internal class Uploads(
 
     // --- Preparar: carpetas y duplicados ---------------------------------------------------
 
-    private class Plan(val parent: Id, val folders: Changes.Folders, val read: () -> Gathered) {
+    private class Plan(val parent: Id, val folders: Changes.Folders, val read: (Watch) -> Gathered) {
         var files: List<Picked>? = null
     }
 
@@ -173,11 +180,18 @@ internal class Uploads(
     private var planning: Job? = null
     private var answer: CompletableDeferred<Pair<Boolean, Boolean>?>? = null
 
+    /** Archivos elegidos de nuevo que se están leyendo: aún no se sabe qué permisos usan. */
+    private var reading = 0
+
+    private suspend fun <T> watched(w: Watch, limitMs: Long, block: () -> T): T = watched(outer, link.files, link.io, w, limitMs, block)
+
+    private suspend fun gather(read: (Watch) -> Gathered): Gathered = Watch().let { w -> watched(w, OPEN_MS) { read(w) } }
+
     /**
      * Sube a [parent] lo que dé [read], que bloquea. Las carpetas que ya existen se reutilizan; un nombre
      * repetido se pregunta.
      */
-    fun add(parent: Id, read: () -> Gathered) {
+    fun add(parent: Id, read: (Watch) -> Gathered) {
         if (closed) return
         plans += Plan(parent, folders(), read)
         prepare()
@@ -190,7 +204,7 @@ internal class Uploads(
         planning = scope.launch {
             var error: LoginError? = null
             try {
-                val files = plan.files ?: withContext(link.io) { plan.read() }.let {
+                val files = plan.files ?: gather(plan.read).let {
                     if (it.skipped > 0) _ui.value = _ui.value.copy(skipped = _ui.value.skipped + it.skipped)
                     it.files.also { files -> plan.files = files }
                 }
@@ -204,6 +218,8 @@ internal class Uploads(
             if (error == null) plans.removeFirst()
             _ui.value = _ui.value.copy(preparing = false, prepareError = error?.code, question = null)
             planning = null
+            // Lo que no llegó a la cola no necesita su permiso.
+            host.sweep()
             if (error == null) prepare()
         }
     }
@@ -217,6 +233,7 @@ internal class Uploads(
     fun dropPrepare() {
         if (_ui.value.prepareError == null) return
         plans.removeFirstOrNull()
+        host.sweep()
         retryPrepare()
     }
 
@@ -251,9 +268,8 @@ internal class Uploads(
                 parent = dirs[path] ?: run {
                     val name = path.last()
                     val existing = namesIn(parent)[name]
-                    // Una carpeta vacía recién creada no tiene nombres que buscar.
                     if (existing?.folder == true) existing.id
-                    else plan.folders.create(path.joinToString("/") { "${it.length}:$it" }, parent, name).also { names[it] = HashMap() }
+                    else plan.folders.create(path.joinToString("/") { "${it.length}:$it" }, parent, name)
                 }.also { dirs[path.toList()] = it }
             }
             placed += Triple(f, parent, namesIn(parent)[f.info.name])
@@ -317,6 +333,8 @@ internal class Uploads(
     private fun ended(item: Item) {
         item.job = null
         item.call = null
+        // Si se cortó justo al abrir, nadie más cerraría el archivo.
+        item.watch.let { w -> outer.launch(link.io) { w.abort() } }
         item.wait = null
         if (item.dropped || closed) item.forgetKeys()
         if (!closed) pump()
@@ -375,7 +393,7 @@ internal class Uploads(
         item.dropped = true
         stop(item)
         if (job == null) item.forgetKeys()
-        released(item)
+        host.sweep()
         persist()
         emit()
         pump()
@@ -399,25 +417,25 @@ internal class Uploads(
 
     fun cancelAll() = items.keys.toList().forEach(::cancel)
 
-    private fun released(item: Item) {
-        val ref = item.source?.ref ?: return
-        host.release(ref, refs)
-    }
-
     /** El usuario volvió a elegir el archivo de una subida interrumpida. */
-    fun provide(id: Int, read: () -> Gathered) {
+    fun provide(id: Int, read: (Watch) -> Gathered) {
         scope.launch {
+            reading++
             val file = try {
-                withContext(link.io) { read() }.files.firstOrNull()
+                gather(read).files.firstOrNull()
             } catch (_: SourceError) {
                 null
-            } ?: return@launch
-            val item = items[id]?.takeIf { it.status == UploadStatus.NEEDS_FILE } ?: return@launch
+            } finally {
+                reading--
+            }
+            val item = items[id]?.takeIf { it.status == UploadStatus.NEEDS_FILE }
+            if (file == null || item == null) return@launch host.sweep()
             item.source = file.source
             item.mime = file.mime
             requeue(item)
             // Si no es el mismo, `run` lo ve y empieza de cero.
             persist()
+            host.sweep()
             pump()
         }
     }
@@ -425,6 +443,7 @@ internal class Uploads(
     // --- Una subida ------------------------------------------------------------------------
 
     private suspend fun run(item: Item) {
+        item.watch = Watch()
         try {
             while (true) {
                 try {
@@ -449,7 +468,7 @@ internal class Uploads(
             done++
             doneBytes += item.info.size
             item.dropped = true
-            released(item)
+            host.sweep()
             link.changed()
         } catch (e: CancellationException) {
             throw e
@@ -487,7 +506,8 @@ internal class Uploads(
 
     private suspend fun infoOf(item: Item): SourceInfo {
         val source = item.source ?: throw SourceError("source_gone")
-        return withContext(link.io) { source.info() }
+        val w = item.watch
+        return watched(w, OPEN_MS) { source.info(w) }
     }
 
     /** Lo enviado solo vale si el archivo de origen sigue siendo el mismo. */
@@ -597,6 +617,7 @@ internal class Uploads(
                 ({ null to link.api.createVersion(t.node, version) })
             }
         }
+        commit(item)
         item.maybe = true
         val (node, upload) = try {
             withContext(link.io) { send() }
@@ -624,7 +645,8 @@ internal class Uploads(
         if (missing.isEmpty()) return
         val source = item.source ?: throw SourceError("source_gone")
         val keys = item.keys!!
-        val reader = withContext(link.io) { source.open() }
+        val w = item.watch
+        val reader = watched(w, OPEN_MS) { source.open(w) }
         try {
             coroutineScope {
                 val groups = missing.asSequence().flatMap { (from, to) ->
@@ -639,7 +661,7 @@ internal class Uploads(
                 }.iterator()
 
                 fun next() = if (!groups.hasNext()) null else groups.next().let { (from, count) ->
-                    async(link.io) { encrypt(reader, keys, size, upload.chunks, from, count) }
+                    async { encrypt(w, reader, keys, size, upload.chunks, from, count) }
                 }
                 var ahead = next()
                 while (ahead != null) {
@@ -652,13 +674,19 @@ internal class Uploads(
                     emit()
                 }
             }
-            if (!withContext(link.io) { reader.endsAt(size) }) throw SourceError("source_changed")
+            if (!watched(w, STALL_MS) { reader.endsAt(size) }) throw SourceError("source_changed")
         } finally {
-            withContext(NonCancellable + link.io) { reader.close() }
+            // Sin esperar: la otra app puede bloquear también el cierre.
+            outer.launch(link.files) { closeQuietly(reader) }
         }
     }
 
-    private fun encrypt(reader: SourceReader, keys: ContentKeys, size: Long, chunks: Long, from: Long, count: Int): Group {
+    private fun closeQuietly(reader: SourceReader) = try {
+        reader.close()
+    } catch (_: IOException) {
+    }
+
+    private suspend fun encrypt(w: Watch, reader: SourceReader, keys: ContentKeys, size: Long, chunks: Long, from: Long, count: Int): Group {
         val start = from shl DEFAULT_CHUNK_LOG2
         val plain = minOf(size, (from + count) shl DEFAULT_CHUNK_LOG2) - start
         val out = ByteArray(Math.toIntExact(plain + count.toLong() * CHUNK_OVERHEAD))
@@ -668,15 +696,15 @@ internal class Uploads(
             for (i in from until from + count) {
                 val at = i shl DEFAULT_CHUNK_LOG2
                 val length = minOf(size - at, 1L shl DEFAULT_CHUNK_LOG2).toInt()
-                reader.read(at, chunk, length)
-                val sealed = encryptChunk(keys, i, i == chunks - 1, chunk, length)
+                watched(w, STALL_MS) { reader.read(at, chunk, length) }
+                val sealed = withContext(link.io) { encryptChunk(keys, i, i == chunks - 1, chunk, length) }
                 sealed.copyInto(out, written)
                 written += sealed.size
             }
         } finally {
             memzero(chunk)
         }
-        val sha = MessageDigest.getInstance("SHA-256").digest(out).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val sha = withContext(link.io) { MessageDigest.getInstance("SHA-256").digest(out) }.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         return Group(from, count, out, sha)
     }
 
@@ -703,7 +731,11 @@ internal class Uploads(
         withContext(link.work) { link.tree.assertWritable(item.node) }
         item.status = UploadStatus.FINISHING
         emit()
+        var waited = false
         val node = retrying(item) {
+            // Durante la espera otro dispositivo pudo empezar una rotación.
+            if (waited) link.freshen(force = true)
+            waited = true
             withContext(link.work) { link.tree.assertWritable(item.node) }
             withContext(link.io) { link.api.complete(upload.id) }
         }
@@ -752,24 +784,50 @@ internal class Uploads(
 
     /** Hasta leer el registro de antes no se escribe otro encima. */
     private var restored = false
-    private var dirty = false
+    private var restoring: Job? = null
+    private var revision = 0L
+    private var saved = 0L
     private var saver: Job? = null
+    private val writing = Mutex()
 
-    /** Solo lo que se puede volver a leer si Android cierra la app. Cifrado: una URI puede llevar el nombre. */
+    /** Guarda la cola dentro de poco; muchos cambios seguidos, una vez. */
     private fun persist() {
         if (closed) return
-        dirty = true
+        revision++
         if (!restored || saver?.isActive == true) return
         saver = scope.launch {
-            while (dirty) {
-                dirty = false
-                val list = items.values.filter { it.source?.ref != null || it.status == UploadStatus.NEEDS_FILE }.map(::record)
-                val sealed = if (list.isEmpty()) null
-                else withContext(link.work) { link.tree.sealLocal(LocalPurpose.UPLOADS, mapOf("v" to 1L, "items" to list)) }
-                host.saveUploads(sealed)
-                delay(maxOf(SAVE_MS, items.size.toLong()))
+            while (saved < revision) {
+                val ok = write()
+                delay(if (ok) maxOf(SAVE_MS, items.size.toLong()) else RESAVE_MS)
             }
         }
+    }
+
+    /**
+     * Escribe la cola entera, cifrada (una URI puede llevar el nombre), y dice si ya está en disco. También
+     * lo que no se podrá volver a leer: saldrá pidiendo el archivo.
+     */
+    private suspend fun write(): Boolean = writing.withLock {
+        if (closed) return@withLock false
+        val at = revision
+        val all = items.values.map { it to it.version }
+        val list = all.map { record(it.first) }
+        val sealed = if (list.isEmpty()) null
+        else withContext(link.work) { link.tree.sealLocal(LocalPurpose.UPLOADS, mapOf("v" to 1L, "items" to list)) }
+        if (!host.saveUploads(sealed)) return@withLock false
+        saved = at
+        for ((item, version) in all) item.recorded = version
+        true
+    }
+
+    /**
+     * Los ids de este intento, en disco antes de que el servidor los conozca: si no, se perderían al morir la
+     * app. Son los mismos hasta completar.
+     */
+    private suspend fun commit(item: Item) {
+        if (!restored) restoring?.join()
+        if (item.recorded == item.version) return
+        if (!restored || !write()) throw LoginError("queue_unsaved")
     }
 
     private fun record(i: Item): Map<String, Any?> = linkedMapOf(
@@ -801,6 +859,7 @@ internal class Uploads(
             version = Id.parse(o["version"] as String)
             blob = Id.parse(o["blob"] as String)
             maybe = true
+            recorded = version
             if (source == null) {
                 status = UploadStatus.NEEDS_FILE
                 error = "source_gone"
@@ -810,9 +869,14 @@ internal class Uploads(
 
     /** Recupera la cola de antes de cerrarse la app, con el árbol ya sincronizado. */
     fun restore() {
-        if (closed) return
-        scope.launch {
-            val sealed = host.loadUploads()
+        if (closed || restored || restoring?.isActive == true) return
+        restoring = scope.launch {
+            val sealed = try {
+                host.loadUploads()
+            } catch (_: IOException) {
+                // Está, pero no se puede leer: ni se pisa ni se da por vacía. Se repite al sincronizar.
+                return@launch
+            }
             val found = if (sealed == null) emptyList() else try {
                 parse(withContext(link.work) { link.tree.openLocal(LocalPurpose.UPLOADS, sealed) })
             } catch (_: CryptoError) {
@@ -842,8 +906,10 @@ internal class Uploads(
         }
     }
 
-    /** Archivos que aún hacen falta. */
-    val refs: Set<String> get() = items.values.mapNotNullTo(HashSet()) { it.source?.ref }
+    /** Archivos que hacen falta, también de lo que se está preparando; null si ahora no se sabe. */
+    val refs: Set<String>?
+        get() = if (!restored || reading > 0 || plans.any { it.files == null }) null
+        else (items.values.map { it.source } + plans.flatMap { it.files.orEmpty() }.map { it.source }).mapNotNullTo(HashSet()) { it?.ref }
 
     /**
      * Para todo. Con [forget] (cerrar la sesión, quitar la cuenta) también intenta cancelar en el servidor
@@ -863,7 +929,6 @@ internal class Uploads(
         plans.clear()
         _ui.value = UploadsUi()
         if (!forget) return
-        all.forEach(::released)
         val started = all.mapNotNull { it.upload?.id }.take(MAX_FAREWELL)
         if (started.isNotEmpty()) outer.launch(link.io) {
             for (id in started) {
@@ -894,6 +959,13 @@ internal class Uploads(
         const val MAX_RESTARTS = 2
         const val SHOWN = 100
         const val SAVE_MS = 1000L
+        const val RESAVE_MS = 10_000L
+
+        /** Una app con el archivo en la nube puede bajarlo entero antes de abrirlo. */
+        const val OPEN_MS = 10 * 60_000L
+
+        /** Sin que llegue ni un byte. */
+        const val STALL_MS = 2 * 60_000L
         const val MAX_FAREWELL = 20
         val RESUMABLE = setOf(UploadStatus.PAUSED, UploadStatus.ERROR)
     }

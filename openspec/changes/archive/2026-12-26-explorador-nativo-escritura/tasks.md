@@ -21,3 +21,8 @@
 - [x] 4.1 Pruebas JVM: servidor malicioso, cortes, sesión caducada, bloqueo y origen que cambia
 - [x] 4.2 `android.md`, `app-nativa.md`, `criptografia.md` y CHANGELOG
 - [x] 4.3 Batería completa, lint y APK de release
+
+## 5. Revisión
+
+- [x] 5.1 Copia ligada a su versión, sincronización antes de mover, aviso de rotación por elemento y papelera
+- [x] 5.2 Registro antes de cada petición, generaciones, permisos entre cuentas, lecturas cancelables y servicio que no arranca

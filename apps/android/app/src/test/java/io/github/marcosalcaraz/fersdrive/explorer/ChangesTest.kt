@@ -288,4 +288,230 @@ class ChangesTest : WriteTestBase() {
         settle()
         assertEquals(emptySet<Id>(), e.selection.value)
     }
+
+    // --- Copiar la versión que se abrió ---------------------------------------------------------
+
+    @Test fun `si el original cambia justo al copiar se copia la version nueva`() = runTest {
+        val f = drive.file(Ids.root, "f.txt", "vieja".toByteArray())
+        val e = opened()
+        var edited = false
+        drive.before = {
+            if ("/copy" in it && !edited) {
+                edited = true
+                drive.edit(f, "nueva".toByteArray())
+            }
+            null
+        }
+        e.changes.copy(listOf(f))
+        pass(60)
+        assertNull(e.changeError())
+        val copy = drive.childrenOf(Ids.root).single { it != f }
+        assertArrayEquals("nueva".toByteArray(), drive.contentOf(copy))
+    }
+
+    @Test fun `un original que no para de cambiar acaba en error y sin copia`() = runTest {
+        val f = drive.file(Ids.root, "f.txt")
+        val e = opened()
+        var tries = 0
+        drive.before = {
+            if ("/copy" in it) drive.edit(f, "${++tries}".toByteArray())
+            null
+        }
+        e.changes.copy(listOf(f))
+        pass(60)
+        assertEquals("version_changed", e.changeError())
+        assertEquals(2, tries)
+        assertEquals(listOf(f), drive.childrenOf(Ids.root))
+    }
+
+    @Test fun `un servidor que no conoce la version de origen no copia`() = runTest {
+        val f = drive.file(Ids.root, "f.txt")
+        val e = opened()
+        drive.strictCopy = true
+        var tries = 0
+        drive.before = {
+            if ("/copy" in it) tries++
+            null
+        }
+        e.changes.copy(listOf(f))
+        pass(60)
+        assertEquals("server_outdated", e.changeError())
+        assertEquals(1, tries)
+        assertEquals(listOf(f), drive.childrenOf(Ids.root))
+    }
+
+    @Test fun `una copia de otra version no se da por buena`() = runTest {
+        val f = drive.file(Ids.root, "f.txt", "vieja".toByteArray())
+        val e = opened()
+        drive.blindCopy = true
+        var edited = false
+        var cut = false
+        drive.before = {
+            if ("/copy" in it && !edited) {
+                edited = true
+                drive.edit(f, "nueva".toByteArray())
+            }
+            null
+        }
+        // Tampoco si la respuesta se pierde y aparece al sincronizar.
+        drive.lose = { c -> "/copy" in c && !cut.also { cut = true } }
+        e.changes.copy(listOf(f))
+        pass(60)
+        assertEquals("copy_mismatch", e.changeError())
+        assertEquals(0, e.change.value!!.done)
+        assertEquals(listOf(f), drive.childrenOf(Ids.root))
+        e.changes.retry(e.change.value!!.id)
+        pass(60)
+        assertNull(e.changeError())
+        assertArrayEquals("nueva".toByteArray(), drive.contentOf(drive.childrenOf(Ids.root).single { it != f }))
+    }
+
+    @Test fun `si la comprobacion de la copia se corta no se copia otra vez`() = runTest {
+        val f = drive.file(Ids.root, "f.txt")
+        val e = opened()
+        drive.before = { if (it.endsWith("/versions") && "$f" !in it) throw IOException("cut") else null }
+        e.changes.copy(listOf(f))
+        pass(60)
+        assertEquals("network", e.changeError())
+        drive.before = { null }
+        e.changes.retry(e.change.value!!.id)
+        pass(60)
+        assertNull(e.changeError())
+        assertEquals(1, writes("POST /api/nodes/$f/copy"))
+        assertEquals(2, drive.childrenOf(Ids.root).size)
+    }
+
+    // --- Mover y rotaciones ---------------------------------------------------------------------
+
+    @Test fun `mover mira siempre lo ultimo compartido, tambien entre dos elementos`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val b = drive.folder(Ids.root, "B")
+        val files = List(2) { drive.file(a, "$it.txt") }
+        val e = opened()
+        // Deja el árbol recién comprobado.
+        e.changes.createFolder(Ids.root, "C")
+        settle()
+        drive.lose = { c ->
+            if (c == "PATCH /api/nodes/${files[0]}") drive.keyring(1, emptyMap(), grants = mapOf(a to "alguien"))
+            false
+        }
+        e.changes.move(files, b, null, "B")
+        settle()
+        assertEquals("access_lost", e.changeError())
+        assertEquals(1, e.change.value!!.done)
+        assertEquals(1, writes("PATCH"))
+        e.changes.move(listOf(files[1]), b, "1.txt", "B")
+        settle()
+        assertEquals("access_lost", e.changeError())
+        assertEquals(1, writes("PATCH"))
+    }
+
+    @Test fun `la rotacion de lo ya movido se avisa aunque el lote falle`() = runTest {
+        val b = drive.folder(Ids.root, "B")
+        val files = List(2) { drive.file(Ids.root, "$it.txt") }
+        val e = opened()
+        drive.lose = { c ->
+            if (c == "PATCH /api/nodes/${files[0]}") drive.pending = setOf(files[0])
+            false
+        }
+        drive.before = { if (it == "PATCH /api/nodes/${files[1]}") FakeServer.error(403, "forbidden") else null }
+        e.changes.move(files, b, null, "B")
+        pass(5)
+        assertEquals("forbidden", e.changeError())
+        assertEquals(Rotation.YES, e.change.value!!.rotation)
+    }
+
+    @Test fun `si no se puede preguntar por la rotacion se mira despues`() = runTest {
+        val b = drive.folder(Ids.root, "B")
+        val f = drive.file(Ids.root, "f.txt")
+        val e = opened()
+        var moved = false
+        drive.lose = { c ->
+            if (c.startsWith("PATCH")) {
+                moved = true
+                drive.pending = setOf(f)
+            }
+            false
+        }
+        drive.before = { if (moved && it == "GET /api/rotations/pending") FakeServer.error(503, "x") else null }
+        e.changes.move(listOf(f), b, "f.txt", "B")
+        pass(5)
+        assertNull(e.changeError())
+        assertEquals(Rotation.UNKNOWN, e.change.value!!.rotation)
+        // Cerrar el aviso no lo olvida.
+        e.changes.dismiss(e.change.value!!.id)
+        drive.before = { null }
+        e.resumed()
+        pass(5)
+        assertEquals(Rotation.YES, e.change.value!!.rotation)
+        assertEquals(f, e.change.value!!.item)
+        assertFalse(e.changes.unchecked)
+    }
+
+    @Test fun `restaurar en otra carpeta tambien mira lo ultimo compartido`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val f = drive.file(a, "f.txt")
+        val e = opened()
+        e.changes.createFolder(Ids.root, "C")
+        settle()
+        e.changes.trash(listOf(f), "f.txt")
+        settle()
+        drive.keyring(1, emptyMap(), grants = mapOf(a to "alguien"))
+        drive.nodes.getValue(a).put("trashedAt", "2026-01-02T03:04:05.678Z")
+        drive.touch(a)
+        e.changes.undo(e.change.value!!.id)
+        settle()
+        assertEquals("access_lost", e.changeError())
+        assertFalse(drive.nodes.getValue(f).isNull("trashedAt"))
+    }
+
+    @Test fun `deshacer devuelve a la carpeta de la que salio, aunque otro dispositivo lo moviera antes`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val b = drive.folder(Ids.root, "B")
+        val c = drive.folder(Ids.root, "C")
+        val f = drive.file(a, "f.txt")
+        val e = opened()
+        e.changes.createFolder(Ids.root, "D")
+        settle()
+        drive.put(f, c, "f.txt", false)
+        e.changes.move(listOf(f), b, "f.txt", "B")
+        settle()
+        assertEquals(listOf(f), drive.childrenOf(b))
+        e.changes.undo(e.change.value!!.id)
+        settle()
+        assertEquals(listOf(f), drive.childrenOf(c))
+    }
+
+    // --- Papelera -------------------------------------------------------------------------------
+
+    @Test fun `lo eliminado del todo mientras se tiraba no se puede deshacer`() = runTest {
+        val f = List(3) { drive.file(Ids.root, "$it.txt") }
+        val e = opened()
+        // Uno llega sin respuesta y se elimina; otro ya no estaba.
+        drive.lose = { c -> (c == "POST /api/nodes/${f[0]}/trash").also { if (it) drive.purge(f[0]) } }
+        drive.before = {
+            if (it == "POST /api/nodes/${f[1]}/trash" && f[1] in drive.nodes) drive.purge(f[1])
+            null
+        }
+        e.changes.trash(f.take(2), null)
+        pass(60)
+        assertNull(e.changeError())
+        assertEquals(2, e.change.value!!.gone)
+        assertFalse(e.change.value!!.canUndo)
+        drive.before = { null }
+        e.changes.trash(listOf(f[2]), null)
+        pass(5)
+        assertEquals(0, e.change.value!!.gone)
+        assertTrue(e.change.value!!.canUndo)
+    }
+
+    @Test fun `una respuesta que no lo tira no se cree`() = runTest {
+        val f = drive.file(Ids.root, "f.txt")
+        val e = opened()
+        drive.before = { if (it.endsWith("/trash")) FakeServer.ok(drive.nodes.getValue(f).toString()) else null }
+        e.changes.trash(listOf(f), "f.txt")
+        pass(60)
+        assertEquals("bad_response", e.changeError())
+        assertFalse(e.change.value!!.canUndo)
+    }
 }

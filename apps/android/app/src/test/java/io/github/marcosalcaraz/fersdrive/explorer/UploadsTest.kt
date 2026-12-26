@@ -2,9 +2,14 @@ package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
+import io.github.marcosalcaraz.fersdrive.crypto.NodeMeta
+import io.github.marcosalcaraz.fersdrive.crypto.encryptNodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
 import io.github.marcosalcaraz.fersdrive.login.LoginResponse
+import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -14,6 +19,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private const val MIB = 1 shl 20
 
@@ -26,6 +33,7 @@ class UploadsTest : WriteTestBase() {
 
     @Test fun `sube por trozos lo que otro dispositivo abre`() = runTest {
         val e = opened()
+        host.held += "content://otro"
         val files = listOf(source(0, "vacio"), source(MIB, "justo"), source(9 * MIB + 5, "grande"))
         e.upload(*files.toTypedArray())
         pass(1)
@@ -39,7 +47,8 @@ class UploadsTest : WriteTestBase() {
             assertEquals(0, f.open)
         }
         assertEquals(listOf("grande", "justo", "vacio"), e.names())
-        assertEquals(files.map { it.ref }.toSet(), host.released.toSet())
+        // Nadie usa ya ningún permiso.
+        assertEquals(emptySet<String>(), host.held)
         pass(5)
         assertNull(host.queue)
     }
@@ -499,8 +508,227 @@ class UploadsTest : WriteTestBase() {
         e.takeShared(a)
         pass(5)
         assertEquals(listOf("x", "y"), drive.childNames(a))
-        assertNull(host.queue)
         assertEquals(setOf("A"), e.browse(null, emptySetOf()).folders.map { (it.name as NodeName.Known).name }.toSet())
+    }
+
+    // --- Registro ---------------------------------------------------------------------------
+
+    /** El proceso muere: lo único que queda es [queue]. */
+    private fun TestScope.reborn(e: Explorer, queue: ByteArray?): Explorer {
+        e.close()
+        host.queue = queue
+        drive.offline = false
+        drive.lose = { false }
+        drive.before = { null }
+        drive.onPut = { null }
+        return opened().also { pass(30) }
+    }
+
+    @Test fun `los ids estan guardados antes de crear, tambien los de otro intento`() = runTest {
+        val a = opened()
+        val f = source(MIB)
+        val saved = ArrayList<ByteArray?>()
+        drive.before = {
+            if (it == "POST /api/files") saved += host.queue
+            null
+        }
+        // El archivo cambia y se empieza con otros ids; esa segunda creación se queda sin respuesta.
+        drive.onPut = {
+            f.mtime = 2000
+            null
+        }
+        drive.lose = { c -> (c == "POST /api/files" && saved.size == 2).also { if (it) drive.offline = true } }
+        a.upload(f)
+        pass(5)
+        assertEquals(2, saved.size)
+        val b = reborn(a, saved[1])
+        assertEquals(0, b.uploadsUi.value.count)
+        assertEquals(2, writes("POST /api/files"))
+        assertEquals(1, drive.completed)
+        assertArrayEquals(f.bytes, drive.contentOf(only(Ids.root)))
+    }
+
+    @Test fun `sin poder guardar la cola no se crea nada`() = runTest {
+        val e = opened()
+        host.queueFull = true
+        e.upload(source(10))
+        pass(5)
+        assertEquals("queue_unsaved", e.item().error)
+        assertEquals(0, drive.writes.size)
+        host.queueFull = false
+        e.uploads.resume(e.item().id)
+        pass(20)
+        assertEquals(1, drive.completed)
+        assertNull(host.queue)
+    }
+
+    @Test fun `una cola que no se puede leer ni se pisa ni se da por vacia`() = runTest {
+        val a = opened()
+        drive.onPut = {
+            a.uploads.pause(a.item().id)
+            null
+        }
+        a.upload(source(MIB))
+        pass(5)
+        a.close()
+        host.unreadable = true
+        val b = opened()
+        pass(5)
+        assertNotNull(host.queue)
+        assertNull(b.uploads.refs)
+        host.unreadable = false
+        b.refresh()
+        pass(5)
+        assertEquals(UploadStatus.PAUSED, b.item().status)
+        assertEquals(setOf("content://foto.jpg"), b.uploads.refs)
+    }
+
+    @Test fun `lo compartido vuelve pidiendo el archivo`() = runTest {
+        val a = opened()
+        val f = source(9 * MIB, ref = null)
+        drive.onPut = {
+            if (drive.received >= 4) drive.offline = true
+            null
+        }
+        a.upload(f)
+        pass(20)
+        val b = reborn(a, host.queue)
+        assertEquals(UploadStatus.NEEDS_FILE, b.item().status)
+        b.uploads.provide(b.item().id) { Gathered(listOf(f.picked())) }
+        pass(20)
+        assertEquals(9, drive.received)
+        assertEquals(1, writes("POST /api/files"))
+        assertArrayEquals(f.bytes, drive.contentOf(only(Ids.root)))
+    }
+
+    @Test fun `una carpeta ya creada no se vuelve a crear aunque la renombren`() = runTest {
+        val e = opened()
+        // La segunda carpeta falla; la primera queda hecha.
+        drive.before = { if (it == "POST /api/nodes" && drive.childrenOf(Ids.root).isNotEmpty()) FakeServer.error(403, "forbidden") else null }
+        e.uploads.add(Ids.root) { Gathered(listOf(source(10).picked("Viaje", "sub"))) }
+        pass(5)
+        assertEquals("forbidden", e.uploadsUi.value.prepareError)
+        val made = only(Ids.root)
+        val other = drive.folder(Ids.root, "Otro nombre")
+        drive.nodes.getValue(made).put("encMeta", encodeB64Url(encryptNodeMeta(drive.nk.getValue(made), made, NodeMeta(mapOf("name" to "Playa")))))
+        drive.touch(made)
+        drive.before = { null }
+        e.refresh()
+        pass(5)
+        e.uploads.retryPrepare()
+        pass(20)
+        assertNull(e.uploadsUi.value.prepareError)
+        assertEquals(listOf("Otro nombre", "Playa"), drive.childNames(Ids.root))
+        assertEquals(listOf("sub"), drive.childNames(made))
+        assertEquals(emptyList<String>(), drive.childNames(other))
+    }
+
+    // --- Completar tras una espera ----------------------------------------------------------
+
+    @Test fun `una rotacion que empieza mientras espera para completar lo impide`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val e = opened()
+        var tries = 0
+        drive.before = {
+            if (it.endsWith("/complete") && ++tries == 1) {
+                drive.pending = setOf(a)
+                FakeServer.error(503, "x")
+            } else null
+        }
+        e.upload(source(10), to = a)
+        pass(5)
+        assertEquals("rotation_pending_owner", e.item().error)
+        assertEquals(1, tries)
+        assertEquals(0, drive.completed)
+    }
+
+    // --- Permisos ---------------------------------------------------------------------------
+
+    private fun kept(s: FakeSource): Gathered {
+        assertTrue(host.grants.keep(s.ref!!))
+        return Gathered(listOf(s.picked()))
+    }
+
+    @Test fun `lo que no llega a la cola suelta su permiso`() = runTest {
+        drive.file(Ids.root, "foto.jpg")
+        val e = opened()
+        val s = source(10)
+        // Se cancela en la pregunta.
+        e.uploads.add(Ids.root) { kept(s) }
+        pass(1)
+        assertEquals(setOf(s.ref), host.held)
+        e.uploads.answer(e.uploadsUi.value.question!!.id, null)
+        pass(1)
+        assertEquals(emptySet<String>(), host.held)
+        // Falla la lectura, o la comprobación de la carpeta, y se descarta.
+        for (broken in listOf(true, false)) {
+            val gone = drive.folder(Ids.root, "x")
+            drive.purge(gone)
+            e.uploads.add(gone) { kept(s).also { if (broken) throw SourceError("source_gone") } }
+            pass(60)
+            assertNotNull(e.uploadsUi.value.prepareError)
+            assertEquals(setOf(s.ref), host.held)
+            e.uploads.dropPrepare()
+            pass(1)
+            assertEquals(emptySet<String>(), host.held)
+        }
+    }
+
+    @Test fun `quitar una subida suelta su permiso y el de las demas no`() = runTest {
+        val e = opened()
+        drive.onPut = {
+            e.uploads.pauseAll("stopped")
+            null
+        }
+        val a = source(10, "a")
+        val b = source(10, "b")
+        e.uploads.add(Ids.root) { kept(a) }
+        e.uploads.add(Ids.root) { kept(b) }
+        pass(5)
+        assertEquals(setOf(a.ref, b.ref), host.held)
+        e.uploads.cancel(e.uploadsUi.value.items.first { it.name == "a" }.id)
+        pass(5)
+        assertEquals(setOf(b.ref), host.held)
+    }
+
+    @Test fun `una app que no responde no deja la subida colgada`() = runTest {
+        val e = opened(files = Dispatchers.IO)
+        val closed = CountDownLatch(1)
+        val stuck = object : UploadSource {
+            override val ref: String? = null
+            override fun info(w: Watch) = SourceInfo("x", 10, 1)
+            override fun open(w: Watch): SourceReader {
+                w.hold(AutoCloseable { closed.countDown() })
+                closed.await()
+                throw SourceError("source_gone")
+            }
+        }
+        e.uploads.add(Ids.root) { Gathered(listOf(Picked(stuck, SourceInfo("x", 10, 1), null))) }
+        // Los hilos de lectura son de verdad: se les deja un momento entre tramos.
+        repeat(200) {
+            Thread.sleep(5)
+            pass(10)
+        }
+        assertEquals("source_stalled", e.item().error)
+        assertTrue(closed.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test fun `sin servicio pausa y volver a la app continua`() = runTest {
+        val e = opened()
+        var once = false
+        drive.onPut = {
+            if (!once) {
+                once = true
+                e.halt(Explorer.NO_SERVICE)
+            }
+            null
+        }
+        e.upload(source(MIB))
+        pass(5)
+        assertEquals("no_service", e.item().error)
+        e.resumed()
+        pass(5)
+        assertEquals(1, drive.completed)
     }
 
     private fun emptySetOf(): Set<Id> = emptySet()

@@ -39,6 +39,7 @@ class UploadService : Service() {
         private const val EXTRA_PERCENT = "percent"
         private const val WATCHDOG_MS = 30_000L
         val gate = UploadGate()
+        private val cover = ServiceCover()
         @Volatile private var running = false
 
         /** Android lo rechazó: no se insiste en cada aviso. */
@@ -61,8 +62,24 @@ class UploadService : Service() {
             try {
                 if (running) context.startService(intent) else ContextCompat.startForegroundService(context, intent)
             } catch (_: Exception) {
-                // Android 12+ no deja iniciarlo desde segundo plano: la subida sigue sin notificación.
+                // Android 12+ no deja iniciarlo desde segundo plano.
+                refused(context)
             }
+        }
+
+        private fun refused(context: Context) {
+            retryAt = SystemClock.elapsedRealtime() + RETRY_MS
+            if (cover.onRefused()) context.controller.explorers.halt(Explorer.NO_SERVICE)
+        }
+
+        /** La app se ve: se puede volver a intentar ya. */
+        fun visible() {
+            cover.onVisible()
+            retryAt = 0
+        }
+
+        fun hidden(context: Context) {
+            if (cover.onHidden()) context.controller.explorers.halt(Explorer.NO_SERVICE)
         }
 
         /** Siempre entrega la parada (aunque el servicio crea que no está en marcha). */
@@ -135,10 +152,11 @@ class UploadService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
         )
         running = true
+        cover.onStarted()
         true
     } catch (_: IllegalStateException) {
-        // ForegroundServiceStartNotAllowedException: se transfiere sin servicio mientras el proceso viva.
-        retryAt = SystemClock.elapsedRealtime() + RETRY_MS
+        // ForegroundServiceStartNotAllowedException.
+        refused(this)
         false
     }
 

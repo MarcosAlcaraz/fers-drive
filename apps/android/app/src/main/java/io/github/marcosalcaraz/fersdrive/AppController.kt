@@ -24,6 +24,9 @@ import io.github.marcosalcaraz.fersdrive.explorer.Activity
 import io.github.marcosalcaraz.fersdrive.explorer.Explorer
 import io.github.marcosalcaraz.fersdrive.explorer.Explorers
 import io.github.marcosalcaraz.fersdrive.explorer.Gathered
+import io.github.marcosalcaraz.fersdrive.explorer.SourceError
+import io.github.marcosalcaraz.fersdrive.explorer.Watch
+import io.github.marcosalcaraz.fersdrive.explorer.watched
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
 import io.github.marcosalcaraz.fersdrive.files.PendingOpens
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
@@ -669,7 +672,14 @@ class AppController(val app: Application) {
         switchTo(accountId)
         scope.launch {
             val explorer = explorers.ready(accountId)
-            val files = if (explorer == null) emptyList() else withContext(Dispatchers.IO) { explorers.phone.shared(batch) }
+            val files = if (explorer == null) emptyList() else Watch().let { w ->
+                try {
+                    watched(scope, explorers.files, Dispatchers.IO, w, Explorer.SHARE_MS) { explorers.phone.shared(batch, w) }
+                } catch (_: SourceError) {
+                    // La otra app no responde: que lo intente la web.
+                    emptyList()
+                }
+            }
             batch.routing = false
             // La cuenta pudo quitarse, o la sesión cambiar, mientras tanto.
             if (incoming.pendingFor(accountId).none { it === batch }) return@launch
@@ -686,11 +696,11 @@ class AppController(val app: Application) {
 
     // --- Subidas del explorador nativo -----------------------------------------------------
 
-    private class Pick(val accountId: String, val explorer: Explorer, val folder: Boolean, val add: (() -> Gathered) -> Unit)
+    private class Pick(val accountId: String, val explorer: Explorer, val folder: Boolean, val add: ((Watch) -> Gathered) -> Unit)
     private var pick: Pick? = null
 
     /** Elige con el selector del sistema lo que recibirá [add], si para entonces sigue el mismo explorador. */
-    fun pickUploads(accountId: String, explorer: Explorer, folder: Boolean, multiple: Boolean, add: (() -> Gathered) -> Unit) {
+    fun pickUploads(accountId: String, explorer: Explorer, folder: Boolean, multiple: Boolean, add: ((Watch) -> Gathered) -> Unit) {
         pick = Pick(accountId, explorer, folder, add)
         if (host?.get()?.pickUploads(folder, multiple) == true) return
         pick = null
@@ -708,7 +718,7 @@ class AppController(val app: Application) {
             if (p == null || explorers.open.value[p.accountId] !== p.explorer) {
                 return@launch toast(app.getString(R.string.explorer_pick_lost))
             }
-            p.add { if (p.folder) explorers.phone.folder(uris[0]) else explorers.phone.documents(uris) }
+            p.add { w -> if (p.folder) explorers.phone.folder(uris[0], w) else explorers.phone.documents(uris, w) }
         }
     }
 

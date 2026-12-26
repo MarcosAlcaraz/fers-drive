@@ -1,6 +1,36 @@
 package io.github.marcosalcaraz.fersdrive.upload
 
 /**
+ * Android puede no dejar arrancar el servicio. Con la app a la vista se sigue sin él; en segundo plano lo
+ * nativo se pausa, con su motivo, en vez de morir a medias, y continúa al volver.
+ */
+class ServiceCover {
+    private var refused = false
+    private var visible = false
+
+    /** true: hay que pausar. */
+    fun onRefused(): Boolean {
+        refused = true
+        return !visible
+    }
+
+    fun onStarted() {
+        refused = false
+    }
+
+    /** true: hay que pausar. */
+    fun onHidden(): Boolean {
+        visible = false
+        return refused
+    }
+
+    fun onVisible() {
+        visible = true
+        refused = false
+    }
+}
+
+/**
  * Estado del servicio de subida, sin Android (probado en la JVM). `wanted` dice si debe seguir en
  * primer plano; `userStopped` recuerda que el usuario pulsó «Detener» hasta que acaben las subidas;
  * sin avisos de progreso durante [stallMs], el servicio se para solo.

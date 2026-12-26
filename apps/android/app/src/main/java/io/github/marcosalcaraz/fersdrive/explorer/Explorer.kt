@@ -68,17 +68,17 @@ interface ExplorerHost {
 
     // --- Subidas ---------------------------------------------------------------------------
 
-    /** Registro cifrado de la cola, o null si no hay. */
+    /** Registro cifrado de la cola, o null si no hay. Lanza [IOException] si lo hay y no se puede leer. */
     suspend fun loadUploads(): ByteArray?
 
-    /** null lo borra. Escribe en orden. */
-    suspend fun saveUploads(sealed: ByteArray?)
+    /** null lo borra. Escribe en orden; true cuando ya está en disco. */
+    suspend fun saveUploads(sealed: ByteArray?): Boolean
 
     /** El archivo de una subida anterior; sus métodos dicen si aún se puede leer. */
     fun source(ref: String): UploadSource
 
-    /** Ya no hace falta leer [ref]; [inUse] son las que sí. */
-    fun release(ref: String, inUse: Set<String>)
+    /** Quizá haya permisos de lectura que ya no usa ninguna cola. */
+    fun sweep()
 }
 
 enum class Step {
@@ -148,6 +148,8 @@ class Explorer(
     private val io: CoroutineDispatcher,
     private val work: CoroutineDispatcher,
     sort: Sort = Sort(),
+    /** Lecturas de archivos de otras apps, que pueden dejar bloqueado su hilo. */
+    private val files: CoroutineDispatcher = io,
 ) {
     private val api = DriveApi(transport)
     private val scope = CoroutineScope(outer.coroutineContext + SupervisorJob(outer.coroutineContext.job))
@@ -188,8 +190,9 @@ class Explorer(
         override val tree get() = checkNotNull(self.tree)
         override val io get() = self.io
         override val work get() = self.work
+        override val files get() = self.files
         override suspend fun resync() = self.resync()
-        override suspend fun freshen() = self.freshen()
+        override suspend fun freshen(force: Boolean) = self.freshen(force)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
         override fun changed() = self.changed()
         override fun errorOf(e: Exception) = self.errorOf(e)
@@ -248,10 +251,10 @@ class Explorer(
 
     private var pendingAt = 0L
 
-    private suspend fun freshen() {
+    private suspend fun freshen(force: Boolean) {
         val t = checkNotNull(tree)
         val now = System.nanoTime()
-        val old = pendingAt == 0L || now - pendingAt > FRESH_NANOS
+        val old = force || pendingAt == 0L || now - pendingAt > FRESH_NANOS
         if (old || keyringStale) resync()
         _ui.value.keyringError?.let { throw LoginError(it) }
         // Sin llavero no se conocen los suelos.
@@ -295,7 +298,11 @@ class Explorer(
     }
 
     /** De nuevo a la vista: sigue lo que paró el límite de Android. */
-    fun resumed() = uploads.resumeAll(TIME_LIMIT)
+    fun resumed() {
+        uploads.resumeAll(TIME_LIMIT)
+        uploads.resumeAll(NO_SERVICE)
+        if (changes.unchecked) refresh()
+    }
 
     // --- Abrir y desbloquear ---------------------------------------------------------------
 
@@ -392,8 +399,6 @@ class Explorer(
     private var syncing: Job? = null
     private var synced = false
 
-    /** La cola de antes de cerrarse la app ya se recuperó. */
-    private var restored = false
     private var keyringVersion = -1L
 
     /** Alguna página anunció otro llavero y aún no se ha releído. */
@@ -433,11 +438,9 @@ class Explorer(
                 failedMetas.clear()
                 _ui.value = _ui.value.copy(refreshing = false, error = null)
                 if (unlisted || _ui.value.state != FolderState.READY) list()
-                if (!restored) {
-                    restored = true
-                    uploads.restore()
-                }
+                uploads.restore()
                 uploads.resumeAll("network")
+                changes.recheck()
             } catch (e: Exception) {
                 val error = errorOf(e)
                 when {
@@ -806,6 +809,12 @@ class Explorer(
     internal companion object {
         private const val BATCH = 200
         const val TIME_LIMIT = "time_limit"
+
+        /** Android no deja arrancar el servicio que mantiene viva la app en segundo plano. */
+        const val NO_SERVICE = "no_service"
+
+        /** Lo que se espera a la app que comparte sin que avance. */
+        const val SHARE_MS = 30_000L
 
         /** Las menores acaban enseguida: no arrancan el servicio. */
         const val BIG_DOWNLOAD = 8L shl 20

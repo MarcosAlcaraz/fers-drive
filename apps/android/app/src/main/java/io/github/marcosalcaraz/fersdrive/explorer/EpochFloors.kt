@@ -95,10 +95,15 @@ class AccountFiles(private val dir: File) {
     /** null si no hay o no se puede leer. */
     @Synchronized
     fun load(accountId: String): ByteArray? = try {
-        file(accountId).readBytes()
+        read(accountId)
     } catch (_: IOException) {
         null
     }
+
+    /** null si no hay; lanza [IOException] si no se puede leer. */
+    @Synchronized
+    @Throws(IOException::class)
+    fun read(accountId: String): ByteArray? = file(accountId).let { if (it.exists()) it.readBytes() else null }
 
     /** false si no se pudo (sin espacio): queda lo que hubiera. */
     @Synchronized
@@ -123,7 +128,7 @@ class AccountFiles(private val dir: File) {
         File(dir, "$accountId.tmp").delete()
     }
 
-    fun isEmpty(): Boolean = dir.list().isNullOrEmpty()
+    fun ids(): Set<String> = dir.list()?.filterTo(HashSet()) { ACCOUNT.matches(it) } ?: emptySet()
 
     /** Solo las cuentas de [accountIds]; vacío = olvidarlo todo. */
     fun retain(accountIds: Set<String>) {

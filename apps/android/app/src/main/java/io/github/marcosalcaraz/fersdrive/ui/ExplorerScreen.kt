@@ -101,6 +101,7 @@ import io.github.marcosalcaraz.fersdrive.explorer.Row as FileRow
 import io.github.marcosalcaraz.fersdrive.explorer.SortKey
 import io.github.marcosalcaraz.fersdrive.explorer.Step
 import io.github.marcosalcaraz.fersdrive.explorer.Transfer
+import io.github.marcosalcaraz.fersdrive.explorer.Watch
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -134,7 +135,7 @@ internal class Actions(val controller: AppController, val accountId: String, val
 
     fun trash(rows: List<FileRow>) = explorer.changes.trash(rows.map { it.id }, (rows.singleOrNull()?.name as? NodeName.Known)?.name)
 
-    fun pick(folder: Boolean, multiple: Boolean, add: (() -> Gathered) -> Unit) = controller.pickUploads(accountId, explorer, folder, multiple, add)
+    fun pick(folder: Boolean, multiple: Boolean, add: ((Watch) -> Gathered) -> Unit) = controller.pickUploads(accountId, explorer, folder, multiple, add)
 
     fun save(row: FileRow, mode: SaveMode) {
         (row.name as? NodeName.Known)?.let { explorer.save(row.id, it.name, mode) }
@@ -729,6 +730,7 @@ private fun transferError(code: String) = stringResource(
         "write_failed" -> R.string.explorer_transfer_write
         "stopped" -> R.string.explorer_error_stopped
         "time_limit" -> R.string.explorer_error_time_limit
+        "no_service" -> R.string.explorer_error_no_service
         else -> R.string.login_error_generic
     },
 )

@@ -239,6 +239,8 @@ class DriveApi(private val transport: DriveTransport) {
         return read { version(current) }
     }
 
+    fun versions(node: Id): List<DriveVersion> = list("/api/nodes/$node/versions").map { read { version(it) } }
+
     /** Versiones completas de un archivo. */
     fun versionIds(node: Id): List<Id> = list("/api/nodes/$node/versions").map { read { Id.parse(it.getString("id")) } }
 
@@ -275,10 +277,21 @@ class DriveApi(private val transport: DriveTransport) {
     fun move(id: Id, r: Rewrapped): DriveNode =
         change("PATCH", "/api/nodes/$id", JSONObject().put(r).put("expectedParentId", r.from.toString()))
 
-    fun copy(source: Id, n: NewNode, version: Id, wrappedCvk: ByteArray): DriveNode = change(
+    /**
+     * [from] es la versión cuya clave va envuelta: si ya no es la vigente, `version_changed`. Un servidor
+     * que no conoce ese campo lo rechaza, y sin él podría copiar otra: entonces no se copia.
+     */
+    fun copy(source: Id, n: NewNode, version: Id, wrappedCvk: ByteArray, from: Id): DriveNode = try {
+        copyFrom(source, n, version, wrappedCvk, from)
+    } catch (e: LoginError) {
+        throw if (e.status == 400 && e.code == "invalid_request") LoginError("server_outdated", status = 400) else e
+    }
+
+    private fun copyFrom(source: Id, n: NewNode, version: Id, wrappedCvk: ByteArray, from: Id): DriveNode = change(
         "POST",
         "/api/nodes/$source/copy",
-        JSONObject().put(n).put("versionId", version.toString()).put("wrappedCvk", encodeB64Url(wrappedCvk)),
+        JSONObject().put(n).put("versionId", version.toString()).put("wrappedCvk", encodeB64Url(wrappedCvk))
+            .put("sourceVersionId", from.toString()),
     )
 
     fun star(id: Id, on: Boolean) =

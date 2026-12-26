@@ -312,6 +312,13 @@
     <string name="explorer_error_no_key_path">This folder’s keys could not be verified: nothing was sent.</string>
     <string name="explorer_error_source_changed">The file keeps changing while uploading. Try again when it is finished.</string>
     <string name="explorer_error_time_limit">Android stopped long transfers for today. Uploads continue when you open the app again.</string>
+    <string name="explorer_error_no_service">Android did not allow this to continue in the background. Uploads continue when you open the app again.</string>
+    <string name="explorer_error_source_stalled">The app that holds the file is not responding. Try again.</string>
+    <string name="explorer_error_queue_unsaved">The upload queue could not be saved on the phone. Free up space and try again.</string>
+    <string name="explorer_error_server_outdated">The server must be updated to copy from here. You can make the copy on the web.</string>
+    <string name="explorer_error_version_changed">The file changed while it was being copied. Try again.</string>
+    <string name="explorer_error_copy_mismatch">The copy does not match the original and cannot be opened, so it was discarded. Try again.</string>
+    <string name="explorer_change_rotation_unknown">Could not check whether the keys of the moved items must be updated. It will be checked on the next sync.</string>
     <string name="explorer_error_too_many_files">The folder has more than 10,000 files. Upload its subfolders separately.</string>
     <string name="explorer_uploads_progress">Uploading %1$d of %2$d</string>
     <string name="explorer_uploads_preparing">Preparing the upload…</string>
@@ -371,6 +378,10 @@
     <plurals name="explorer_trashed_many">
         <item quantity="one">%d item moved to trash</item>
         <item quantity="other">%d items moved to trash</item>
+    </plurals>
+    <plurals name="explorer_trash_gone">
+        <item quantity="one">%d item had already been deleted on another device</item>
+        <item quantity="other">%d items had already been deleted on another device</item>
     </plurals>
     <plurals name="explorer_starred_many">
         <item quantity="one">Added to Starred</item>

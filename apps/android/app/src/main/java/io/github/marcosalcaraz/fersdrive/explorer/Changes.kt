@@ -1,5 +1,6 @@
 package io.github.marcosalcaraz.fersdrive.explorer
 
+import io.github.marcosalcaraz.fersdrive.crypto.CryptoError
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import kotlinx.coroutines.CancellationException
@@ -21,11 +22,17 @@ internal interface DriveLink {
     val io: CoroutineDispatcher
     val work: CoroutineDispatcher
 
+    /** Para lo que puede quedarse bloqueado en otra app. */
+    val files: CoroutineDispatcher
+
     /** Una sincronización empezada después de llamar; lanza su error. */
     suspend fun resync()
 
-    /** Árbol, llavero y rotaciones pendientes al día para escribir; lanza si no se puede. */
-    suspend fun freshen()
+    /**
+     * Árbol, llavero y rotaciones pendientes al día para escribir; lanza si no se puede. Vale lo de hace
+     * unos segundos, salvo con [force].
+     */
+    suspend fun freshen(force: Boolean = false)
 
     /** Versión vigente de un archivo, que es la del árbol. */
     suspend fun freshVersion(node: Id): DriveVersion
@@ -36,6 +43,17 @@ internal interface DriveLink {
 
     /** La sesión ya no vale: cierra el explorador. */
     fun lost()
+}
+
+/** ¿Pide el servidor actualizar las claves de algo que se movió? */
+enum class Rotation {
+    NO,
+
+    /** Se hace en la web. */
+    YES,
+
+    /** No se pudo preguntar; se vuelve a mirar en cada sincronización. */
+    UNKNOWN,
 }
 
 enum class ChangeKind { CREATE, RENAME, MOVE, COPY, TRASH, STAR, UNSTAR, UNDO }
@@ -52,13 +70,14 @@ data class ChangeUi(
     /** Carpeta de destino al mover; null es «Mi unidad». */
     val target: String? = null,
     val error: String? = null,
-    /** El elemento que falló, para abrirlo en la web. */
+    /** El elemento que falló o al que hay que actualizar las claves, para abrirlo en la web. */
     val item: Id? = null,
     val canUndo: Boolean = false,
     /** Al deshacer, algo volvió a «Mi unidad» porque su carpeta ya no está. */
     val toRoot: Boolean = false,
-    /** El servidor pide actualizar las claves de algo que se movió: se hace en la web. */
-    val rotation: Boolean = false,
+    val rotation: Rotation = Rotation.NO,
+    /** Al tirar: los que ya se habían eliminado del todo en otro sitio. */
+    val gone: Int = 0,
 )
 
 /**
@@ -90,18 +109,35 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         val copies = HashMap<Pair<Id, Id>, Id>()
         val copyNames = HashMap<Id, String>()
         val copied = HashSet<Id>()
+
+        /** Versiones que se pidieron para cada copia, y copias que ya están en el servidor. */
+        val versions = HashMap<Id, HashSet<Id>>()
+        val landed = HashSet<Id>()
+
+        /** Los que ya no existen: no se pueden sacar de la papelera. */
+        val gone = HashSet<Id>()
         var toRoot = false
-        var rotation = false
+
+        /** Uno de los movidos que tiene una rotación pendiente. */
+        var rotated: Id? = null
         var failed: Id? = null
         @Volatile var stopped = false
         var undone = false
 
         fun ui(running: Boolean, error: String? = null) = ChangeUi(
-            id, kind, items.size, done.size, running, name, targetName, error, failed,
-            canUndo = !running && !undone && done.isNotEmpty() && (kind == ChangeKind.MOVE || kind == ChangeKind.TRASH),
-            toRoot, rotation,
+            id, kind, items.size, done.size, running, name, targetName, error, failed ?: rotated,
+            canUndo = !running && !undone && done.size > gone.size && (kind == ChangeKind.MOVE || kind == ChangeKind.TRASH),
+            toRoot,
+            if (rotated != null) Rotation.YES else if (moved.values.any { it.by === this }) Rotation.UNKNOWN else Rotation.NO,
+            gone.size,
         )
     }
+
+    private class Moved(val by: Change)
+
+    /** Lo que se intentó mover y aún no se sabe si el servidor marcó para rotar. */
+    private val moved = LinkedHashMap<Id, Moved>()
+    val unchecked get() = moved.isNotEmpty()
 
     private var last = 0
     private var shown: Change? = null
@@ -125,7 +161,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     fun undo(id: Int) {
         val c = shown?.takeIf { it.id == id && _ui.value?.canUndo == true } ?: return
         c.undone = true
-        start(Change(ChangeKind.UNDO, c.done.toList(), undoes = c))
+        start(Change(ChangeKind.UNDO, c.done.filter { it !in c.gone }, undoes = c))
     }
 
     fun retry(id: Int) {
@@ -159,7 +195,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                     link.errorOf(e)
                 }
                 if (error?.status == 401) return@launch link.lost()
-                // Lo hecho ya está hecho: si no se puede sincronizar, lo dice la propia lista.
+                // Lo hecho ya está hecho: si no se puede sincronizar, lo dice la propia lista. También tras un
+                // fallo: con la sincronización se mira si lo que sí se movió necesita claves nuevas.
                 try {
                     link.resync()
                 } catch (e: Exception) {
@@ -183,7 +220,6 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             c.done += id
             _ui.value = c.ui(running = true)
         }
-        if (c.kind == ChangeKind.MOVE || c.kind == ChangeKind.UNDO) c.rotation = marked(c)
     }
 
     /** Lo que se sabe de antemano que no se puede hacer no deja un lote a medias. */
@@ -202,14 +238,38 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         c.failed = null
     }
 
-    /** ¿Marcó el servidor una rotación en algo de lo movido, aunque el llavero no la pida? */
-    private suspend fun marked(c: Change): Boolean = try {
-        val pending = withContext(link.io) { link.api.pendingRotations() }
-        withContext(link.work) { link.tree.pendingRotations = pending }
-        c.done.any { it in pending }
-    } catch (e: Exception) {
-        if (link.errorOf(e).status == 401) throw e
-        false
+    /**
+     * ¿Marcó el servidor una rotación en algo de lo movido, aunque el llavero no la pida? Si no responde no
+     * se da por que no: queda para la próxima vez. Va en cada sincronización, y cada movimiento lleva una
+     * antes y el lote otra al acabar. Solo lanza si la sesión ya no vale.
+     */
+    suspend fun recheck() {
+        if (moved.isEmpty()) return
+        val asked = moved.toMap()
+        val pending = try {
+            io { link.api.pendingRotations() }.also { work { pendingRotations = it } }
+        } catch (e: Exception) {
+            if (link.errorOf(e).status == 401) throw e
+            return
+        }
+        for ((id, m) in asked) {
+            moved.remove(id, m)
+            if (id in pending) m.by.rotated = id
+        }
+        val now = _ui.value
+        if (now?.running == true) return
+        val c = shown
+        when {
+            now != null && c != null -> {
+                // Con otro aviso a la vista, lo dice ese.
+                if (c.rotated == null) c.rotated = asked.values.firstNotNullOfOrNull { it.by.rotated }
+                _ui.value = c.ui(running = false, now.error)
+            }
+            else -> asked.values.firstOrNull { it.by.rotated != null }?.let {
+                shown = it.by
+                _ui.value = it.by.ui(running = false)
+            }
+        }
     }
 
     private suspend fun step(c: Change, id: Id) {
@@ -235,7 +295,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                 }.also { c.copyNames[id] = it }
                 copy(c, id, parent, name)
             }
-            ChangeKind.TRASH -> settle(c, id, { t -> t.node(id)?.trashed != false }) { put(id, io { api.trash(id) }) }
+            ChangeKind.TRASH -> trash(c, id)
             ChangeKind.STAR, ChangeKind.UNSTAR -> {
                 val on = c.kind == ChangeKind.STAR
                 settle(c, id, { t -> t.node(id)?.starred == on }) { io { api.star(id, on) } }
@@ -246,11 +306,33 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     }
 
     private suspend fun move(c: Change, id: Id, to: Id) {
-        if (work { node(id)?.parent } == to) return
         settle(c, id, { t -> t.node(id)?.parent == to }) {
+            // Mover puede quitar acceso a alguien: siempre con lo último que sabe el servidor. Si se comparte
+            // justo entre esto y la petición, la rotación la marca el servidor y la hace la web.
+            link.freshen(force = true)
+            val at = work { node(id)?.parent }
+            if (at == to) return@settle
+            if (at != null) c.from[id] = at
             val keys = work { rewrap(id, to) }
+            moved[id] = Moved(c)
             put(id, io { link.api.move(id, keys) })
         }
+    }
+
+    private suspend fun trash(c: Change, id: Id) {
+        try {
+            settle(c, id, { t -> t.node(id)?.trashed != false }) {
+                val n = io { link.api.trash(id) }
+                if (!n.trashed) throw LoginError("bad_response")
+                put(id, n)
+            }
+        } catch (e: LoginError) {
+            if (e.code != "not_found") throw e
+            link.resync()
+            if (work { node(id) } != null) throw e
+        }
+        // Lo que ya no está no está en la papelera: se eliminó del todo.
+        if (work { node(id) } == null) c.gone += id
     }
 
     /** A su carpeta o, si ya no está, a «Mi unidad». */
@@ -260,8 +342,9 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             put(id, io { link.api.restore(id, n.epoch) })
         } catch (e: LoginError) {
             if (e.code != "parent_unavailable") throw e
-            link.freshen()
+            link.freshen(force = true)
             val keys = work { rewrap(id, rootId) }
+            moved[id] = Moved(c)
             put(id, io { link.api.restore(id, keys) })
             c.toRoot = true
         }
@@ -289,14 +372,21 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         if (c.stopped) throw LoginError("stopped")
         val folder = (work { node(source) } ?: throw LoginError("not_found")).folder
         val id = c.copies.getOrPut(source to parent) { Id.random() }
+        val versions = c.versions.getOrPut(id) { HashSet() }
         if (id !in c.copied) {
             if (folder) folder(c, parent, id, name)
             else {
-                settle(c, id, { t -> t.node(id)?.version != null }) {
+                if (id !in c.landed) settle(c, id, { t -> t.node(id)?.version != null }) {
                     val v = link.freshVersion(source)
-                    val version = Id.random()
+                    val version = Id.random().also { versions += it }
                     val (n, cvk) = work { copyOf(source, v, parent, id, version, name) }
-                    put(id, io { link.api.copy(source, n, version, cvk) }, parent)
+                    put(id, io { link.api.copy(source, n, version, cvk, v.id) }, parent)
+                }
+                c.landed += id
+                if (!opens(id, versions)) {
+                    // La siguiente vez, otra copia.
+                    c.copies.remove(source to parent)
+                    throw LoginError("copy_mismatch")
                 }
             }
             c.copied += id
@@ -308,6 +398,45 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             all.map { it.id to nameOf(it) }
         }
         for ((child, childName) in children) copy(c, child, id, childName)
+    }
+
+    /**
+     * ¿Se abre la copia con la clave que se envolvió? Los metadatos van ligados a esa clave y a su blob: si
+     * el servidor copió otra versión, no. Una copia ilegible va a la papelera.
+     */
+    private suspend fun opens(id: Id, versions: Set<Id>): Boolean {
+        val all = patiently { link.api.versions(id) }
+        val made = all.firstOrNull { it.id in versions } ?: return false
+        try {
+            work { openVersion(id, made) { _, _ -> } }
+            return true
+        } catch (_: CryptoError) {
+        }
+        if (all.size == 1) try {
+            put(id, io { link.api.trash(id) })
+        } catch (e: Exception) {
+            // Se queda a la vista, sin poder abrirse.
+            if (link.errorOf(e).status == 401) throw e
+        }
+        return false
+    }
+
+    /** Una lectura, con la misma paciencia que las escrituras. */
+    private suspend fun <T> patiently(block: () -> T): T {
+        var cuts = 0
+        var waits = 0
+        while (true) {
+            try {
+                return io(block)
+            } catch (e: IOException) {
+                if (++cuts >= MAX_CUTS) throw e
+                delay(500L shl cuts)
+            } catch (e: LoginError) {
+                val wait = e.retryAfter
+                if (e.status != 429 || wait == null || ++waits > MAX_WAITS) throw e
+                delay(minOf(wait, 60) * 1000L)
+            }
+        }
     }
 
     // --- Peticiones ------------------------------------------------------------------------
@@ -330,6 +459,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         var cuts = 0
         var waits = 0
         var refreshed = false
+        var reopened = false
         var refused: Exception? = null
         while (true) {
             if (id in c.maybe) {
@@ -363,8 +493,12 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                     // El árbol o el llavero cambiaron mientras tanto: una vez más, con lo nuevo.
                     !refreshed && (error?.code == "stale_key" || (e as? TreeError)?.code == "keyring_stale") -> {
                         refreshed = true
-                        link.resync()
-                        link.freshen()
+                        link.freshen(force = true)
+                    }
+                    // El original tiene otra versión: una vez más, con la clave de esa.
+                    !reopened && error?.code == "version_changed" -> {
+                        reopened = true
+                        c.maybe += id
                     }
                     // Un rechazo tras un corte puede ser el primer intento, que sí llegó.
                     cuts > 0 && error?.status == 409 -> {

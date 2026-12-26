@@ -311,6 +311,13 @@
     <string name="explorer_error_no_key_path">No se pueden comprobar las claves de esta carpeta: no se ha enviado nada.</string>
     <string name="explorer_error_source_changed">El archivo cambia mientras se sube. Vuelve a intentarlo cuando esté terminado.</string>
     <string name="explorer_error_time_limit">Android detuvo las transferencias largas por hoy. Las subidas siguen al volver a abrir la app.</string>
+    <string name="explorer_error_no_service">Android no permitió seguir en segundo plano. Las subidas continúan al volver a abrir la app.</string>
+    <string name="explorer_error_source_stalled">La app donde está el archivo no responde. Inténtalo de nuevo.</string>
+    <string name="explorer_error_queue_unsaved">No se pudo guardar la cola de subidas en el teléfono. Libera espacio y vuelve a intentarlo.</string>
+    <string name="explorer_error_server_outdated">El servidor necesita actualizarse para copiar desde aquí. Puedes hacer la copia en la web.</string>
+    <string name="explorer_error_version_changed">El archivo cambió mientras se copiaba. Inténtalo de nuevo.</string>
+    <string name="explorer_error_copy_mismatch">La copia no corresponde al original y no se puede abrir, así que se descartó. Inténtalo de nuevo.</string>
+    <string name="explorer_change_rotation_unknown">No se pudo comprobar si hay que actualizar las claves de lo que se movió. Se comprobará al sincronizar.</string>
     <string name="explorer_error_too_many_files">La carpeta tiene más de 10 000 archivos. Sube sus subcarpetas por separado.</string>
     <string name="explorer_uploads_progress">Subiendo %1$d de %2$d</string>
     <string name="explorer_uploads_preparing">Preparando la subida…</string>
@@ -374,6 +381,11 @@
         <item quantity="one">%d elemento movido a la papelera</item>
         <item quantity="many">%d elementos movidos a la papelera</item>
         <item quantity="other">%d elementos movidos a la papelera</item>
+    </plurals>
+    <plurals name="explorer_trash_gone">
+        <item quantity="one">%d elemento ya se había eliminado en otro dispositivo</item>
+        <item quantity="many">%d elementos ya se habían eliminado en otro dispositivo</item>
+        <item quantity="other">%d elementos ya se habían eliminado en otro dispositivo</item>
     </plurals>
     <plurals name="explorer_starred_many">
         <item quantity="one">Añadido a Destacados</item>

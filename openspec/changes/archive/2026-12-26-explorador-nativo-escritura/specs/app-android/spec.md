@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Subidas largas
-Mientras haya subidas de la web, subidas nativas o descargas nativas de 8 MiB o más, la app SHALL mantener un único servicio en primer plano de tipo dataSync con una sola notificación de progreso, sin nombres de archivos, y MUST pararlo cuando no quede ninguna. En Android 13+ SHALL pedir el permiso de notificaciones. Si el sistema agota el tiempo del servicio o el usuario pulsa «Detener», las transferencias nativas SHALL quedar en pausa o detenidas, sin perder lo subido.
+Mientras haya subidas de la web, subidas nativas o descargas nativas de 8 MiB o más, la app SHALL mantener un único servicio en primer plano de tipo dataSync con una sola notificación de progreso, sin nombres de archivos, y MUST pararlo cuando no quede ninguna. En Android 13+ SHALL pedir el permiso de notificaciones. Si el sistema agota su tiempo o no lo deja arrancar en segundo plano, o el usuario pulsa «Detener», lo nativo SHALL quedar en pausa con su motivo.
 
 #### Scenario: Pantalla apagada
 - **WHEN** el usuario sube un archivo grande y apaga la pantalla
@@ -98,3 +98,36 @@ La app SHALL reanudar las subidas nativas sin terminar cuando se vuelva a abrir 
 #### Scenario: Archivo sin permiso
 - **WHEN** el archivo venía de otra app y la app se cerró
 - **THEN** la subida aparece interrumpida y pide elegir el archivo de nuevo
+
+### Requirement: Copias y movimientos con lo vigente
+Justo antes de cada movimiento la app MUST sincronizar el árbol, el llavero y las rotaciones pendientes. Tras cada uno SHALL mirar si el servidor marcó una rotación y avisar, también si el lote falla; si no puede preguntarlo SHALL decirlo y repetirlo al sincronizar. Al copiar MUST indicar la versión cuya clave envolvió, y MUST NOT dar por buena una copia que esa clave no abre. Lo que ya no existe MUST NOT contarse como enviado a la papelera ni ofrecer «Deshacer».
+
+#### Scenario: El original cambia al copiar
+- **WHEN** otro dispositivo sube una versión nueva justo antes de la copia
+- **THEN** la app sincroniza y copia la versión nueva con su clave
+
+#### Scenario: Servidor anterior
+- **WHEN** el servidor no reconoce la versión de origen en la petición de copia
+- **THEN** no se copia nada y la app ofrece hacerlo en la web
+
+#### Scenario: Compartido durante un lote
+- **WHEN** la carpeta de origen se comparte después de mover el primero de dos archivos
+- **THEN** el segundo no se mueve
+
+### Requirement: Registro y permisos de las subidas
+La app MUST guardar los identificadores de cada intento de subida antes de pedir al servidor que la cree o la complete; si no puede guardarlos MUST NOT pedirlo. También SHALL guardar lo que no conserva permiso. Un guardado tardío MUST NOT recrear un registro borrado. Un permiso de lectura SHALL soltarse solo cuando ninguna cola de ninguna cuenta lo usa; si una no se puede leer, no se suelta ninguno.
+
+#### Scenario: Teléfono sin espacio
+- **WHEN** la cola no se puede guardar
+- **THEN** no se crea nada en el servidor y la fila lo dice
+
+#### Scenario: Selección cancelada
+- **WHEN** el usuario elige archivos y cancela en la pregunta de duplicados
+- **THEN** la app no conserva el permiso sobre ellos
+
+### Requirement: Archivos de apps que no responden
+Leer un archivo de otra app SHALL poder cortarse en cualquier momento y MUST fallar si pasa un plazo sin ningún avance. Una lectura lenta que avanza MUST NOT cortarse.
+
+#### Scenario: Archivo en la nube
+- **WHEN** la app que guarda el archivo lo entrega despacio pero sin pararse
+- **THEN** la subida continúa hasta terminar

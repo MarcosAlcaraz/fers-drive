@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -16,14 +17,56 @@ import io.github.marcosalcaraz.fersdrive.explorer.SourceError
 import io.github.marcosalcaraz.fersdrive.explorer.SourceInfo
 import io.github.marcosalcaraz.fersdrive.explorer.SourceReader
 import io.github.marcosalcaraz.fersdrive.explorer.UploadSource
+import io.github.marcosalcaraz.fersdrive.explorer.Watch
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 
-/** Archivos del teléfono que sube el explorador nativo. Todo bloquea: fuera del hilo principal. */
+/** Archivos del teléfono que sube el explorador nativo. Todo bloquea: fuera del hilo principal y con [Watch]. */
 class PhoneFiles(private val context: Context) {
     private val resolver: ContentResolver get() = context.contentResolver
+
+    val grants = Grants(
+        object : GrantStore {
+            override fun held() = resolver.persistedUriPermissions.filter { it.isReadPermission }.mapTo(HashSet()) { it.uri.toString() }
+            override fun take(uri: String) = change { resolver.takePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            override fun drop(uri: String) {
+                change { resolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+        },
+        ::grantOf,
+    )
+
+    private fun change(block: () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (_: SecurityException) {
+        false
+    }
+
+    /** Con lo que cortar una petición a otra app. */
+    private fun <T> cancellable(w: Watch, block: (CancellationSignal) -> T): T {
+        val signal = CancellationSignal()
+        val stop = w.hold(AutoCloseable { signal.cancel() })
+        try {
+            val result = block(signal)
+            try {
+                w.tick()
+            } catch (e: SourceError) {
+                (result as? AutoCloseable)?.close()
+                throw e
+            }
+            return result
+        } finally {
+            w.drop(stop)
+        }
+    }
+
+    private fun stream(uri: Uri, w: Watch): InputStream = cancellable(w) { signal ->
+        resolver.openAssetFileDescriptor(uri, "r", signal)?.createInputStream() ?: throw SourceError("source_gone")
+    }
 
     /** Una URI de otra app; con [lasting], el permiso sobrevive a que se cierre esta. */
     inner class UriSource(private val uri: Uri, private val lasting: Boolean) : UploadSource {
@@ -32,12 +75,12 @@ class PhoneFiles(private val context: Context) {
         /** Tamaño contado a mano: solo hace falta una vez. */
         private var counted = -1L
 
-        override fun info(): SourceInfo = guarded {
+        override fun info(w: Watch): SourceInfo = guarded {
             var name: String? = null
             var size = -1L
             var mtime: Long? = null
             // Sin proyección: un proveedor puede no conocer alguna columna y fallar.
-            (resolver.query(uri, null, null, null, null) ?: throw SourceError("source_gone")).use { c ->
+            (cancellable(w) { resolver.query(uri, null, null, null, null, it) } ?: throw SourceError("source_gone")).use { c ->
                 if (!c.moveToFirst()) throw SourceError("source_gone")
                 fun column(key: String) = c.getColumnIndex(key).takeIf { it >= 0 && !c.isNull(it) }
                 name = column(OpenableColumns.DISPLAY_NAME)?.let(c::getString)
@@ -45,37 +88,26 @@ class PhoneFiles(private val context: Context) {
                 mtime = column(Document.COLUMN_LAST_MODIFIED)?.let(c::getLong)
                     ?: column(MediaStore.MediaColumns.DATE_MODIFIED)?.let { c.getLong(it) * 1000 }
             }
-            if (size < 0) size = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: throw SourceError("source_gone")
             if (size < 0) {
-                if (counted < 0) counted = count()
+                size = cancellable(w) { resolver.openAssetFileDescriptor(uri, "r", it) }?.use { it.length } ?: throw SourceError("source_gone")
+            }
+            if (size < 0) {
+                if (counted < 0) counted = StreamReader(w) { stream(uri, w) }.use { it.count(IncomingShares.MAX_COUNT_BYTES) }
                 size = counted
             }
             SourceInfo(cleanName(name ?: uri.lastPathSegment), size, mtime?.takeIf { it > 0 })
         }
 
-        private fun count(): Long = (resolver.openInputStream(uri) ?: throw SourceError("source_gone")).use { input ->
-            val buf = ByteArray(64 * 1024)
-            val deadline = System.nanoTime() + IncomingShares.MAX_COUNT_MS * 1_000_000
-            var total = 0L
-            var n = input.read(buf)
-            while (n >= 0) {
-                total += n
-                if (total > IncomingShares.MAX_COUNT_BYTES || System.nanoTime() > deadline) throw SourceError("source_gone")
-                n = input.read(buf)
-            }
-            total
-        }
-
-        override fun open(): SourceReader = guarded {
+        override fun open(w: Watch): SourceReader = guarded {
             val file = try {
-                resolver.openFileDescriptor(uri, "r")
+                cancellable(w) { resolver.openFileDescriptor(uri, "r", it) }
             } catch (_: IOException) {
                 null
             }
-            if (file != null && file.statSize >= 0) FileReader(file)
+            if (file != null && file.statSize >= 0) FileReader(ParcelFileDescriptor.AutoCloseInputStream(file).channel, w)
             else {
                 file?.close()
-                StreamReader { resolver.openInputStream(uri) ?: throw SourceError("source_gone") }
+                StreamReader(w) { stream(uri, w) }
             }
         }
     }
@@ -84,42 +116,43 @@ class PhoneFiles(private val context: Context) {
     class BytesSource(private val name: String, private val bytes: ByteArray) : UploadSource {
         private val created = System.currentTimeMillis()
         override val ref: String? get() = null
-        override fun info() = SourceInfo(name, bytes.size.toLong(), created)
-        override fun open() = StreamReader { bytes.inputStream() }
+        override fun info(w: Watch) = SourceInfo(name, bytes.size.toLong(), created)
+        override fun open(w: Watch) = StreamReader(w) { bytes.inputStream() }
     }
 
     fun source(ref: String): UploadSource = UriSource(Uri.parse(ref), lasting = true)
 
-    private fun picked(uri: Uri, lasting: Boolean): Picked? = try {
+    private fun picked(uri: Uri, lasting: Boolean, w: Watch): Picked? = try {
         val source = UriSource(uri, lasting)
-        Picked(source, source.info(), mimeOf(guarded { resolver.getType(uri) }))
-    } catch (_: SourceError) {
+        Picked(source, source.info(w), mimeOf(guarded { resolver.getType(uri) }))
+    } catch (e: SourceError) {
+        if (e.code == "source_stalled") throw e
         null
     }
 
     /** Lo elegido con el selector de archivos. */
-    fun documents(uris: List<Uri>): Gathered {
-        val all = uris.distinct()
-        val out = all.mapNotNull { picked(it, keep(it)) }
-        return Gathered(out, all.size - out.size)
+    fun documents(uris: List<Uri>, w: Watch): Gathered = gather(uris) {
+        w.tick()
+        picked(it, grants.keep(it.toString()), w)
     }
 
-    fun shared(batch: IncomingShares.Batch): List<Picked> = batch.files.mapNotNull { f ->
-        if (f.uri != null) picked(f.uri, false)
-        else f.bytes?.let { BytesSource(f.name, it) }?.let { Picked(it, it.info(), f.mime) }
+    fun shared(batch: IncomingShares.Batch, w: Watch): List<Picked> = batch.files.mapNotNull { f ->
+        w.tick()
+        if (f.uri != null) picked(f.uri, false, w)
+        else f.bytes?.let { BytesSource(f.name, it) }?.let { Picked(it, it.info(w), f.mime) }
     }
 
     /** Todos los archivos de una carpeta elegida, con su ruta desde ella (incluida). */
-    fun folder(tree: Uri): Gathered {
-        val lasting = keep(tree)
+    fun folder(tree: Uri, w: Watch): Gathered {
+        w.tick()
+        val lasting = grants.keep(tree.toString())
         val out = ArrayList<Picked>()
         var skipped = 0
         val seen = HashSet<String>()
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val rootName = guarded {
-            resolver.query(
-                DocumentsContract.buildDocumentUriUsingTree(tree, rootId), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null,
-            )?.use { if (it.moveToFirst()) it.getString(0) else null }
+            val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+            cancellable(w) { resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null, it) }?.use { if (it.moveToFirst()) it.getString(0) else null }
         }
         val pending = ArrayDeque(listOf(rootId to listOf(cleanName(rootName))))
         while (pending.isNotEmpty()) {
@@ -128,8 +161,9 @@ class PhoneFiles(private val context: Context) {
             if (dirs.size > MAX_DEPTH) throw LoginError("too_deep")
             guarded {
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
-                (resolver.query(children, COLUMNS, null, null, null) ?: throw SourceError("source_gone")).use { c ->
+                (cancellable(w) { resolver.query(children, COLUMNS, null, null, null, it) } ?: throw SourceError("source_gone")).use { c ->
                     while (c.moveToNext()) {
+                        w.tick()
                         val child = c.getString(0)
                         val name = cleanName(c.getString(1))
                         if (c.getString(2) == Document.MIME_TYPE_DIR) pending += child to dirs + name
@@ -141,7 +175,7 @@ class PhoneFiles(private val context: Context) {
                             val source = UriSource(DocumentsContract.buildDocumentUriUsingTree(tree, child), lasting)
                             val size = if (c.isNull(3)) -1 else c.getLong(3)
                             val mtime = if (c.isNull(4)) null else c.getLong(4).takeIf { it > 0 }
-                            val info = if (size >= 0) SourceInfo(name, size, mtime) else source.info()
+                            val info = if (size >= 0) SourceInfo(name, size, mtime) else source.info(w)
                             out += Picked(source, info, mimeOf(c.getString(2)), dirs)
                         }
                         if (out.size > MAX_FILES || pending.size > MAX_FILES) throw LoginError("too_many_files")
@@ -152,50 +186,38 @@ class PhoneFiles(private val context: Context) {
         return Gathered(out, skipped)
     }
 
-    // --- Permisos que sobreviven a la app --------------------------------------------------
-
-    /** Guarda el permiso de lectura. Android retira los más antiguos si hay demasiados: se deja margen. */
-    private fun keep(uri: Uri): Boolean {
-        val held = resolver.persistedUriPermissions
-        if (held.any { it.uri == uri && it.isReadPermission }) return true
-        if (held.size >= MAX_PERMISSIONS) return false
-        return try {
-            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            true
-        } catch (_: SecurityException) {
-            false
-        }
-    }
-
-    /** Suelta el permiso de [ref] si ninguna de [inUse] lo necesita. */
-    fun release(ref: String, inUse: Set<String>) {
-        val grant = grantOf(ref)
-        if (inUse.any { grantOf(it) == grant }) return
-        drop(grant)
-    }
-
-    fun releaseAll() = resolver.persistedUriPermissions.forEach { drop(it.uri) }
-
-    private fun drop(uri: Uri) = try {
-        resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    } catch (_: SecurityException) {
-        // Ya no estaba.
-    }
-
     /** De un archivo dentro de una carpeta elegida, el permiso es el de la carpeta. */
-    private fun grantOf(ref: String): Uri {
+    private fun grantOf(ref: String): String {
         val uri = Uri.parse(ref)
         return if (DocumentsContract.isTreeUri(uri)) {
-            DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
-        } else uri
+            DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri)).toString()
+        } else ref
     }
 
     companion object {
         const val MAX_FILES = 10_000
         const val MAX_DEPTH = 64
 
-        /** Android 8-10 guarda 128 por app. */
-        const val MAX_PERMISSIONS = 100
+        /** Un lector que devuelve nada tantas veces seguidas no va a dar más. */
+        const val MAX_EMPTY = 1000
+        private const val SKIP = 256L * 1024
+
+        /** El tope, antes de pedir un permiso o consultar nada. */
+        fun <U> gather(uris: List<U>, read: (U) -> Picked?): Gathered {
+            val all = uris.distinct()
+            if (all.size > MAX_FILES) throw LoginError("too_many_files")
+            val out = all.mapNotNull(read)
+            return Gathered(out, all.size - out.size)
+        }
+
+        /** Repite [read] hasta que dé algo; -1 al acabar el archivo. */
+        private fun some(w: Watch, read: () -> Int): Int {
+            repeat(MAX_EMPTY) {
+                val n = read()
+                if (n != 0) return n.also { w.tick() }
+            }
+            throw SourceError("source_stalled")
+        }
         private val COLUMNS = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
             Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS,
@@ -218,22 +240,27 @@ class PhoneFiles(private val context: Context) {
         }
     }
 
-    private class FileReader(private val file: ParcelFileDescriptor) : SourceReader {
-        private val channel = ParcelFileDescriptor.AutoCloseInputStream(file).channel
+    class FileReader(private val channel: FileChannel, private val w: Watch) : SourceReader {
+        init {
+            w.hold(this)
+        }
 
         override fun read(at: Long, into: ByteArray, length: Int) = guarded {
             val buf = ByteBuffer.wrap(into, 0, length)
             while (buf.hasRemaining()) {
-                if (channel.read(buf, at + buf.position()) < 0) throw SourceError("source_changed")
+                if (some(w) { channel.read(buf, at + buf.position()) } < 0) throw SourceError("source_changed")
             }
         }
 
         override fun endsAt(size: Long) = guarded { channel.size() == size }
-        override fun close() = channel.close()
+        override fun close() {
+            w.drop(this)
+            channel.close()
+        }
     }
 
     /** Sin acceso aleatorio: se avanza, y para volver atrás se abre de nuevo. */
-    class StreamReader(private val open: () -> InputStream) : SourceReader {
+    class StreamReader(private val w: Watch, private val open: () -> InputStream) : SourceReader {
         private var input: InputStream? = null
         private var position = 0L
 
@@ -241,7 +268,7 @@ class PhoneFiles(private val context: Context) {
             val s = seek(at)
             var done = 0
             while (done < length) {
-                val n = s.read(into, done, length - done)
+                val n = some(w) { s.read(into, done, length - done) }
                 if (n < 0) throw SourceError("source_changed")
                 done += n
             }
@@ -250,28 +277,46 @@ class PhoneFiles(private val context: Context) {
 
         override fun endsAt(size: Long) = guarded { seek(size).read() < 0 }
 
+        /** Bytes hasta el final. */
+        fun count(max: Long): Long {
+            val s = seek(0)
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = some(w) { s.read(buf) }
+                if (n < 0) return total
+                total += n
+                if (total > max) throw SourceError("source_gone")
+            }
+        }
+
         private fun seek(at: Long): InputStream {
             var s = input
             if (s == null || at < position) {
                 close()
-                s = open().also { input = it }
+                s = w.hold(open())
+                input = s
                 position = 0
             }
             while (position < at) {
-                val n = s.skip(at - position)
+                // A tramos: saltar en una app en la nube puede ser bajarlo.
+                val n = s.skip(minOf(at - position, SKIP))
                 if (n > 0) position += n
                 else if (s.read() >= 0) position++
                 else throw SourceError("source_changed")
+                w.tick()
             }
             return s
         }
 
         override fun close() {
+            val s = input ?: return
+            input = null
+            w.drop(s)
             try {
-                input?.close()
+                s.close()
             } catch (_: IOException) {
             }
-            input = null
         }
     }
 }

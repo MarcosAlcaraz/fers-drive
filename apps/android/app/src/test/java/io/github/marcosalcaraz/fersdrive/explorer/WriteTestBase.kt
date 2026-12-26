@@ -2,6 +2,7 @@ package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.crypto.CryptoTestBase
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -19,10 +20,11 @@ abstract class WriteTestBase : CryptoTestBase() {
         settle()
     }
 
-    internal fun TestScope.opened(): Explorer {
+    internal fun TestScope.opened(files: CoroutineDispatcher? = null): Explorer {
         host.remember()
         val d = StandardTestDispatcher(testScheduler)
-        return Explorer(host, "full", drive, backgroundScope, d, d).also {
+        return Explorer(host, "full", drive, backgroundScope, d, d, files = files ?: d).also {
+            host.refs = { it.uploads.refs }
             it.open()
             settle()
         }

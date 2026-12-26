@@ -64,6 +64,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.explorer.Browsed
 import io.github.marcosalcaraz.fersdrive.explorer.ChangeKind
 import io.github.marcosalcaraz.fersdrive.explorer.ChangeUi
+import io.github.marcosalcaraz.fersdrive.explorer.Rotation
 import io.github.marcosalcaraz.fersdrive.explorer.Duplicate
 import io.github.marcosalcaraz.fersdrive.explorer.ExplorerUi
 import io.github.marcosalcaraz.fersdrive.explorer.FileKind
@@ -355,7 +356,7 @@ private fun DuplicateDialog(q: Duplicate, onAnswer: (Boolean?, Boolean) -> Unit)
 // --- Aviso de cambios ----------------------------------------------------------------------
 
 /** Lo que solo la web puede terminar. */
-private val IN_WEB = setOf("access_lost", "rotation_pending", "rotation_pending_owner", "rotation_required", "contact_unknown", "request_pending", "import_pending")
+private val IN_WEB = setOf("access_lost", "rotation_pending", "rotation_pending_owner", "rotation_required", "contact_unknown", "request_pending", "import_pending", "server_outdated")
 
 @Composable
 internal fun ChangeBar(actions: Actions) {
@@ -364,7 +365,7 @@ internal fun ChangeBar(actions: Actions) {
     val changes = actions.explorer.changes
     val item = c.item
     LaunchedEffect(c) {
-        if (!c.running && c.error == null && !c.rotation) {
+        if (!c.running && c.error == null && c.rotation == Rotation.NO) {
             delay(NOTICE_MS)
             changes.dismiss(c.id)
         }
@@ -383,8 +384,12 @@ internal fun ChangeBar(actions: Actions) {
                 fun button(text: Int, run: () -> Unit) = TextButton(onClick = run) { Text(stringResource(text)) }
                 when {
                     c.running -> if (c.total > 1 || c.kind == ChangeKind.COPY) button(R.string.explorer_change_stop) { changes.stop(c.id) }
-                    c.rotation || c.error in IN_WEB -> button(R.string.explorer_open_web) { actions.webChange(item.takeIf { c.kind != ChangeKind.CREATE }) }
-                    c.error != null -> button(R.string.retry) { changes.retry(c.id) }
+                    else -> {
+                        if (c.rotation == Rotation.YES || c.error in IN_WEB) {
+                            button(R.string.explorer_open_web) { actions.webChange(item.takeIf { c.kind != ChangeKind.CREATE }) }
+                        }
+                        if (c.error != null && c.error !in IN_WEB) button(R.string.retry) { changes.retry(c.id) }
+                    }
                 }
                 if (c.canUndo) button(R.string.explorer_undo) { changes.undo(c.id) }
                 if (!c.running) IconAction(R.drawable.ic_x, R.string.explorer_transfer_dismiss) { changes.dismiss(c.id) }
@@ -398,11 +403,17 @@ private fun changeText(c: ChangeUi): String {
     if (c.running) {
         return if (c.total > 1) stringResource(R.string.explorer_change_progress, c.done, c.total) else stringResource(R.string.explorer_change_running)
     }
+    val rotation = when (c.rotation) {
+        Rotation.NO -> null
+        Rotation.YES -> stringResource(R.string.explorer_change_rotation)
+        Rotation.UNKNOWN -> stringResource(R.string.explorer_change_rotation_unknown)
+    }
     if (c.error != null) {
         val why = workError(c.error)
-        return if (c.total > 1) stringResource(R.string.explorer_change_partial, c.done, c.total, why) else why
+        val text = if (c.total > 1) stringResource(R.string.explorer_change_partial, c.done, c.total, why) else why
+        return listOfNotNull(text, rotation).joinToString(" ")
     }
-    if (c.rotation) return stringResource(R.string.explorer_change_rotation)
+    if (rotation != null) return rotation
     val target = c.target ?: stringResource(R.string.root_name)
     return when (c.kind) {
         ChangeKind.CREATE -> stringResource(R.string.explorer_created)
@@ -411,9 +422,15 @@ private fun changeText(c: ChangeUi): String {
             if (c.name != null) stringResource(R.string.explorer_moved_one, c.name, target)
             else pluralStringResource(R.plurals.explorer_moved_many, c.total, c.total, target)
         ChangeKind.COPY -> pluralStringResource(R.plurals.explorer_copied_many, c.total, c.total)
-        ChangeKind.TRASH ->
-            if (c.name != null) stringResource(R.string.explorer_trashed_one, c.name)
-            else pluralStringResource(R.plurals.explorer_trashed_many, c.total, c.total)
+        ChangeKind.TRASH -> {
+            val left = c.total - c.gone
+            listOfNotNull(
+                if (left == 0) null
+                else if (c.name != null) stringResource(R.string.explorer_trashed_one, c.name)
+                else pluralStringResource(R.plurals.explorer_trashed_many, left, left),
+                if (c.gone > 0) pluralStringResource(R.plurals.explorer_trash_gone, c.gone, c.gone) else null,
+            ).joinToString(". ")
+        }
         ChangeKind.STAR -> pluralStringResource(R.plurals.explorer_starred_many, c.total, c.total)
         ChangeKind.UNSTAR -> stringResource(R.string.explorer_unstarred_done)
         ChangeKind.UNDO -> stringResource(if (c.toRoot) R.string.explorer_restored_root else R.string.explorer_undone)
@@ -426,6 +443,12 @@ private fun workError(code: String): String = stringResource(
     when (code) {
         "stopped" -> R.string.explorer_error_stopped
         "time_limit" -> R.string.explorer_error_time_limit
+        "no_service" -> R.string.explorer_error_no_service
+        "source_stalled" -> R.string.explorer_error_source_stalled
+        "queue_unsaved" -> R.string.explorer_error_queue_unsaved
+        "server_outdated" -> R.string.explorer_error_server_outdated
+        "version_changed", "version_mismatch" -> R.string.explorer_error_version_changed
+        "copy_mismatch" -> R.string.explorer_error_copy_mismatch
         "access_lost" -> R.string.explorer_error_access_lost
         "rotation_pending" -> R.string.explorer_error_rotation_pending
         "no_key_path" -> R.string.explorer_error_no_key_path

@@ -22,6 +22,8 @@ import io.github.marcosalcaraz.fersdrive.crypto.unwrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapRootNodeKey
+import io.github.marcosalcaraz.fersdrive.files.GrantStore
+import io.github.marcosalcaraz.fersdrive.files.Grants
 import io.github.marcosalcaraz.fersdrive.login.AccountKeys
 import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
@@ -154,6 +156,12 @@ class FakeDrive : DriveTransport {
     /** true: el servidor lo hizo, pero la respuesta se pierde. */
     var lose: (String) -> Boolean = { false }
     var pending: Set<Id> = emptySet()
+
+    /** Servidor anterior: no conoce `sourceVersionId`. */
+    var strictCopy = false
+
+    /** Servidor que copia la vigente aunque se le pida otra. */
+    var blindCopy = false
 
     override fun send(method: String, path: String, json: String?): LoginResponse {
         val call = "$method $path"
@@ -302,6 +310,9 @@ class FakeDrive : DriveTransport {
             }
             "versions" -> return JSONObject().put("upload", begin(id, o)).toString()
             "copy" -> {
+                if (strictCopy) fail("invalid_request", 400)
+                val from = o.getString("sourceVersionId")
+                if (!blindCopy && versions.getValue(id).getString("id") != from) fail("version_changed")
                 val copy = insert(o, folder = false)
                 val source = versions.getValue(id)
                 val version = o.id("versionId")
@@ -488,30 +499,45 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     /** Cola guardada en el teléfono. */
     var queue: ByteArray? = null
     val sources = HashMap<String, FakeSource>()
-    val released = ArrayList<String>()
+
+    /** Permisos de Android que se conservan. */
+    val held = HashSet<String>()
+    val grants = Grants(
+        object : GrantStore {
+            override fun held() = held.toSet()
+            override fun take(uri: String) = held.add(uri)
+            override fun drop(uri: String) {
+                held -= uri
+            }
+        },
+    ) { it }
+    var refs: () -> Set<String>? = { null }
     var loadMs = 0L
+    var unreadable = false
+    var queueFull = false
     override suspend fun loadUploads(): ByteArray? {
         delay(loadMs)
+        if (unreadable) throw IOException("EIO")
         return queue
     }
-    override suspend fun saveUploads(sealed: ByteArray?) {
-        queue = sealed
+    override suspend fun saveUploads(sealed: ByteArray?): Boolean {
+        if (!queueFull) queue = sealed
+        return !queueFull
     }
     override fun source(ref: String): UploadSource = sources[ref] ?: FakeSource(ByteArray(0), ref = ref).apply { gone = true }
-    override fun release(ref: String, inUse: Set<String>) {
-        if (ref !in inUse) released += ref
-    }
+    override fun sweep() = grants.sweep(grants.epoch, listOf(refs()))
 }
 
 /** Archivo del teléfono que puede cambiar o desaparecer. */
 class FakeSource(var bytes: ByteArray, val name: String = "foto.jpg", override val ref: String? = null, var mtime: Long? = 1000) : UploadSource {
     var gone = false
     var open = 0
-    override fun info(): SourceInfo {
+    override fun info(w: Watch): SourceInfo = info()
+    private fun info(): SourceInfo {
         if (gone) throw SourceError("source_gone")
         return SourceInfo(name, bytes.size.toLong(), mtime)
     }
-    override fun open(): SourceReader {
+    override fun open(w: Watch): SourceReader {
         info()
         open++
         return object : SourceReader {

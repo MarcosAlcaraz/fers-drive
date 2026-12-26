@@ -36,21 +36,21 @@ class TransfersTest {
         val files = AccountFiles(dir)
         val a = "a".repeat(16)
         val b = "b".repeat(16)
-        assertTrue(files.isEmpty())
+        assertEquals(emptySet<String>(), files.ids())
         files.save(a, byteArrayOf(1))
         files.save(b, byteArrayOf(2))
         assertArrayEquals(byteArrayOf(2), files.load(b))
         files.retain(setOf(b))
         assertNull(files.load(a))
         files.delete(b)
-        assertTrue(files.isEmpty())
+        assertEquals(emptySet<String>(), files.ids())
         assertThrows(IllegalArgumentException::class.java) { files.save("../x", byteArrayOf(1)) }
     }
 
     @Test fun `un proveedor sin acceso aleatorio se lee igual`() {
         val data = ByteArray(1000) { it.toByte() }
         var opened = 0
-        val r = PhoneFiles.StreamReader {
+        val r = PhoneFiles.StreamReader(Watch()) {
             opened++
             data.inputStream()
         }

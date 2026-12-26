@@ -24,6 +24,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.github.marcosalcaraz.fersdrive.files.SaveTargets
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
 import io.github.marcosalcaraz.fersdrive.login.LoginMode
+import io.github.marcosalcaraz.fersdrive.upload.UploadService
 import io.github.marcosalcaraz.fersdrive.ui.FersDriveTheme
 import io.github.marcosalcaraz.fersdrive.ui.MainScreen
 import kotlinx.coroutines.CompletableDeferred
@@ -110,7 +111,14 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         app.checkForUpdate()
         // En segundo plano pudo cambiar la sesión.
         app.explorers.ensure()
+        UploadService.visible()
         app.explorers.resumed()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Al girar la pantalla vuelve enseguida.
+        if (!isChangingConfigurations) UploadService.hidden(this)
     }
 
     override fun onResume() {
