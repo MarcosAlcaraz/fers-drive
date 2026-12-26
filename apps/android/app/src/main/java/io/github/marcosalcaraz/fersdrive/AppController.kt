@@ -142,10 +142,13 @@ class AppController(val app: Application) {
         }
         // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
         scope.launch {
-            lock.locked.collect { if (it) stopMedia(null) }
+            lock.locked.collect { holdMedia() }
         }
         scope.launch {
-            activeId.collect { stopMedia(it) }
+            activeId.collect {
+                fullscreen.exit()
+                holdMedia()
+            }
         }
     }
 
@@ -160,9 +163,10 @@ class AppController(val app: Application) {
         fullscreen.exit()
     }
 
-    private fun stopMedia(except: String?) {
-        fullscreen.exit()
-        pool.all().forEach { if (it.account.id != except) it.pauseMedia() }
+    private fun holdMedia() {
+        val locked = lock.locked.value
+        if (locked) fullscreen.exit()
+        pool.all().forEach { it.holdMedia(locked || it.account.id != _activeId.value) }
     }
 
     fun enterFullscreen(id: String, view: View, onHidden: () -> Unit) {

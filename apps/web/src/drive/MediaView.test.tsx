@@ -132,6 +132,51 @@ describe('reproductor del visor', () => {
     expect(late.close).toHaveBeenCalledTimes(1);
   });
 
+  it('saltar no cuenta como avance: un stream que falla tras cada salto no se reabre sin fin', async () => {
+    readable(false);
+    const { reopen, onFail } = setup(source());
+    for (let i = 0; i <= MAX_REOPENS; i++) {
+      fireEvent.loadedMetadata(media());
+      media().currentTime = 100 * (i + 1);
+      fireEvent.seeking(media());
+      fireEvent.timeUpdate(media());
+      await failOnce();
+    }
+    expect(reopen).toHaveBeenCalledTimes(MAX_REOPENS);
+    expect(onFail).toHaveBeenCalledTimes(1);
+  });
+
+  it('al reabrir se cierra el stream anterior, también el primero', async () => {
+    readable(false);
+    const first = source();
+    setup(first);
+    await failOnce();
+    expect(first.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('si la app se bloquea mientras reabre o carga, no arranca al terminar', async () => {
+    const w = window as unknown as { fdMediaHold?: boolean };
+    try {
+      readable(false);
+      setup(source());
+      fireEvent.loadedMetadata(media());
+      await failOnce();
+      w.fdMediaHold = true;
+      window.dispatchEvent(new Event('fdMediaHold'));
+      // Desbloquear no lo reanuda solo.
+      w.fdMediaHold = false;
+      fireEvent.loadedMetadata(media());
+      expect(plays).toHaveBeenCalledTimes(1);
+      cleanup();
+      w.fdMediaHold = true;
+      setup(source());
+      fireEvent.loadedMetadata(media());
+      expect(plays).toHaveBeenCalledTimes(1);
+    } finally {
+      delete w.fdMediaHold;
+    }
+  });
+
   it('avisa si solo hay sonido', () => {
     setup(source());
     fireEvent.loadedMetadata(media());

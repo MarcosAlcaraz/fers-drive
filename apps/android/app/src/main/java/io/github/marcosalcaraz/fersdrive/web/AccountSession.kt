@@ -93,7 +93,9 @@ class AccountSession(
     companion object {
         const val JS_OBJECT = "fersDriveNative"
         private val EMPTY = ByteArray(0)
-        private const val PAUSE_MEDIA = "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})"
+        private const val HOLD_MEDIA = "window.fdMediaHold=true;window.dispatchEvent(new Event('fdMediaHold'));" +
+            "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})"
+        private const val RELEASE_MEDIA = "window.fdMediaHold=false"
 
         fun forbidden() =
             WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(EMPTY))
@@ -192,8 +194,9 @@ class AccountSession(
 
     private var destroyed = false
 
-    fun pauseMedia() {
-        if (!destroyed) webView.evaluateJavascript(PAUSE_MEDIA, null)
+    /** Pausa lo que suene y, hasta soltarlo, nada arranca solo (ver `MediaView.tsx`). */
+    fun holdMedia(hold: Boolean) {
+        if (!destroyed) webView.evaluateJavascript(if (hold) HOLD_MEDIA else RELEASE_MEDIA, null)
     }
 
     fun destroy() {

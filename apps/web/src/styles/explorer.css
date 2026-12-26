@@ -1743,9 +1743,17 @@
 }
 
 .fd-preview__notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fd-space-3);
+  justify-content: center;
   max-width: 560px;
-  margin: 0;
   text-align: center;
+}
+
+.fd-preview__notice p {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 .fd-preview__waiting {

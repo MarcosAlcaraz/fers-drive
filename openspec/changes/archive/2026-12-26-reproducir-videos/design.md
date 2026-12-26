@@ -21,7 +21,7 @@ Además, el navegador puede detener un Service Worker inactivo y con él se pier
 - **Reanudar registrando otra vez.** Si el elemento falla, la página pide un byte del stream: si llega y nunca se abrió, es el formato; si no, abre otro stream y restaura posición, velocidad y pausa (el volumen lo conserva el elemento). No se alargan los 10 minutos ni se guardan claves fuera de memoria. Como mucho dos intentos seguidos sin avanzar, para no entrar en bucle con un blob dañado o un acceso revocado.
 - **La versión no cambia a mitad.** Al reanudar se pide al servidor la misma versión que se estaba viendo, aunque ya haya otra; si se ha borrado o se ha perdido el acceso, se muestra el error.
 - **Sin caer a `Blob` en silencio.** El límite actual de 256 MiB sin Service Worker se mantiene, con un mensaje claro por encima.
-- **Pantalla completa en la ventana de la actividad**, para conservar `FLAG_SECURE` y el bloqueo. Al bloquear, cambiar de cuenta o cerrarse el proceso web se sale y se retira la vista. Al bloquear y al cambiar de cuenta se pausa además todo lo que suene, también fuera de pantalla completa.
+- **Pantalla completa en la ventana de la actividad**, para conservar `FLAG_SECURE` y el bloqueo. Al bloquear, cambiar de cuenta o cerrarse el proceso web se sale y se retira la vista. Al bloquear y al cambiar de cuenta se pausa además todo lo que suene, también fuera de pantalla completa, y la página no arranca nada por sí sola hasta volver, ni un stream que se estaba reabriendo.
 
 ## Risks
 

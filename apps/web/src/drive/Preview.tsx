@@ -190,6 +190,8 @@ export function Preview({
     return () => {
       cancelled = true;
       cleanup?.();
+      // Lo cargado ya está cerrado: al volver a este archivo antes de que cargue el otro no sirve.
+      setLoaded((l) => (l?.id === id ? null : l));
     };
     // errorMessage/t cambian con el idioma; no hace falta volver a descifrar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -213,6 +215,25 @@ export function Preview({
       return ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (i < 0 ? 0 : i) + dir))]!;
     });
   const shownPlaceholder = state.kind === 'loading' && placeholder?.id === id ? placeholder : null;
+  const playback = state.kind === 'media' || (state.kind === 'none' && state.reason === 'playback');
+  const actions = (
+    <>
+      <button type="button" className="fd-button" onClick={() => onDownload(id)}>
+        <Download size={18} aria-hidden="true" />
+        {t('drive.download')}
+      </button>
+      {onOpenWith && playback && (
+        <button
+          type="button"
+          className="fd-button fd-button--tonal"
+          onClick={() => onOpenWith(id)}
+          data-testid="preview-open-with"
+        >
+          {t('native.openWith')}
+        </button>
+      )}
+    </>
+  );
   return (
     <div
       ref={ref}
@@ -343,6 +364,7 @@ export function Preview({
             key={state.source.url}
             source={state.source}
             poster={placeholder?.id === id ? placeholder.url : undefined}
+            actions={actions}
             reopen={(versionId) => openMedia(store, id, versionId)}
             onFail={(failure) => {
               state.source.close();
@@ -376,20 +398,7 @@ export function Preview({
                   : t('explorer.preview.unavailable')}
             </p>
             {node && <p className="fd-hint">{formatBytes(node.cipherBytes, i18n.language)}</p>}
-            <button type="button" className="fd-button" onClick={() => onDownload(id)}>
-              <Download size={18} aria-hidden="true" />
-              {t('drive.download')}
-            </button>
-            {onOpenWith && state.reason === 'playback' && (
-              <button
-                type="button"
-                className="fd-button fd-button--tonal"
-                onClick={() => onOpenWith(id)}
-                data-testid="preview-open-with"
-              >
-                {t('native.openWith')}
-              </button>
-            )}
+            {actions}
           </div>
         )}
         {next && (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type MediaSource_, mediaReadable } from '../transfer/sw-bridge';
 
@@ -6,6 +6,13 @@ import { type MediaSource_, mediaReadable } from '../transfer/sw-bridge';
 export const MAX_REOPENS = 2;
 /** Avance (s) que demuestra que la reapertura funcionó. */
 const PROGRESS = 1;
+
+/**
+ * La app nativa la activa mientras está bloqueada o se ve otra cuenta, y avisa con el evento del
+ * mismo nombre: nada arranca solo hasta que se quite, ni lo que estaba a medio abrir.
+ */
+const HOLD = 'fdMediaHold';
+const held = () => (window as unknown as Record<string, unknown>)[HOLD] === true;
 
 /** `unsupported`: el contenido llega, pero no se puede decodificar. `error`: no llega. */
 export type MediaFailure = { reason: 'unsupported' } | { reason: 'error'; error: unknown };
@@ -18,11 +25,14 @@ export type MediaFailure = { reason: 'unsupported' } | { reason: 'error'; error:
 export function MediaView({
   source,
   poster,
+  actions,
   reopen,
   onFail,
 }: {
   source: MediaSource_;
   poster?: string;
+  /** Descargar y abrir con otra app, junto al aviso de que solo hay sonido. */
+  actions?: ReactNode;
   /** Abre otra vez la misma versión del archivo. */
   reopen: (versionId: string) => Promise<MediaSource_>;
   onFail: (failure: MediaFailure) => void;
@@ -55,6 +65,14 @@ export function MediaView({
     };
   }, []);
 
+  useEffect(() => {
+    const hold = () => {
+      play.current.wanted = false;
+    };
+    window.addEventListener(HOLD, hold);
+    return () => window.removeEventListener(HOLD, hold);
+  }, []);
+
   const recover = useCallback(async () => {
     const p = play.current;
     if (p.recovering) return;
@@ -75,7 +93,7 @@ export function MediaView({
       p.from = p.position;
       const next = await reopen(current.versionId);
       if (!alive.current) return next.close();
-      reopened.current?.close();
+      current.close();
       reopened.current = next;
       p.restoring = true;
       setReady(false);
@@ -97,6 +115,7 @@ export function MediaView({
       p.restoring = false;
       setReady(true);
       // Sin `autoPlay`: al reabrir arrancaría un vídeo que estaba en pausa.
+      if (held()) p.wanted = false;
       if (p.wanted) {
         el.play()?.catch((error: unknown) => {
           // El navegador exige un gesto: queda en pausa con sus controles.
@@ -115,7 +134,10 @@ export function MediaView({
     },
     onSeeking: (e: React.SyntheticEvent<HTMLMediaElement>) => {
       const p = play.current;
-      if (!p.restoring) p.position = e.currentTarget.currentTime;
+      if (p.restoring) return;
+      // Saltar no es avanzar: el límite de reintentos cuenta desde aquí.
+      p.position = e.currentTarget.currentTime;
+      p.from = p.position;
     },
     onRateChange: (e: React.SyntheticEvent<HTMLMediaElement>) => {
       if (!play.current.restoring) play.current.rate = e.currentTarget.playbackRate;
@@ -144,9 +166,10 @@ export function MediaView({
   return (
     <div className="fd-preview__video">
       {soundOnly && (
-        <p className="fd-preview__notice" role="status" data-testid="media-sound-only">
-          {t('explorer.preview.soundOnly')}
-        </p>
+        <div className="fd-preview__notice" role="status" data-testid="media-sound-only">
+          <p>{t('explorer.preview.soundOnly')}</p>
+          {actions}
+        </div>
       )}
       <video
         className={soundOnly ? 'fd-preview__audio fd-preview__sound' : 'fd-preview__media'}
