@@ -428,6 +428,24 @@ test('cuadrícula, detalles con versiones y búsqueda', async () => {
   await expect(item(page, 'notas.txt')).toBeVisible({ timeout: 30_000 });
   await shot(page, 'search');
   await expectTouchFriendly(page, 'búsqueda');
+  // Cambiar un filtro sustituye la entrada del historial: la vista previa abierta sigue ahí. Volver
+  // atrás sí la cierra.
+  await item(page, 'notas.txt').tap();
+  await expect(page.getByTestId('preview')).toContainText('Hola desde el móvil');
+  const entry = () => page.evaluate(() => (history.state as { key: string }).key);
+  const before = await entry();
+  // Desde el código: la vista previa tapa los filtros.
+  const press = (e: HTMLElement) => e.click();
+  await page.getByTestId('chip-modified').evaluate(press);
+  await page
+    .getByRole('button', { name: 'Hoy', includeHidden: true })
+    .evaluate(press as (e: HTMLElement | SVGElement) => void);
+  await expect.poll(entry).not.toBe(before);
+  await expect(page.getByTestId('preview')).toContainText('Hola desde el móvil');
+  await page.goBack();
+  await expect(page.getByTestId('preview')).toBeHidden();
+  await page.goForward();
+  await expect(item(page, 'notas.txt')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Abrir menú' }).tap();
   await page.getByTestId('nav-drive').tap();
 });

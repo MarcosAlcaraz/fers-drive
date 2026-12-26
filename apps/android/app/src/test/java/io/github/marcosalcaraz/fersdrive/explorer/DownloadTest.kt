@@ -10,6 +10,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -18,12 +19,15 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.CyclicBarrier
+import kotlin.concurrent.thread
 
 class DownloadTest : CryptoTestBase() {
     private val plain = pattern(30_000)
     private val keys = ContentKeys(randomBytes(32), Ids.blob, 12)
     private val blob = ByteArrayOutputStream().also { encryptStream(keys, ByteArrayInputStream(plain), it) }.toByteArray()
     private val sink = FakeSink(SaveMode.DOWNLOAD, "f", "")
+    private val publication = Publication()
     private val froms = ArrayList<Long>()
     private val pauses = ArrayList<Long>()
 
@@ -38,7 +42,7 @@ class DownloadTest : CryptoTestBase() {
         }
     }
 
-    private fun run(s: BlobStream) = download(keys, s, blob.size.toLong(), plain.size.toLong(), sink) {}
+    private fun run(s: BlobStream) = download(keys, s, blob.size.toLong(), plain.size.toLong(), sink, publication) {}
 
     @Test fun `sigue desde el ultimo byte tras cada corte`() {
         run(stream { if (it < 4) 7001 else null })
@@ -73,7 +77,7 @@ class DownloadTest : CryptoTestBase() {
         lateinit var s: BlobStream
         s = stream { 7001 }
         assertThrows(Cancelled::class.java) {
-            download(keys, s, blob.size.toLong(), plain.size.toLong(), sink) { if (it > 8000) s.cancel() }
+            download(keys, s, blob.size.toLong(), plain.size.toLong(), sink, publication) { if (it > 8000) s.cancel() }
         }
         assertTrue(sink.aborted)
     }
@@ -86,8 +90,45 @@ class DownloadTest : CryptoTestBase() {
                 override fun close() = Unit
             }
         }
-        download(keys, s, empty.size.toLong(), 0, sink) {}
+        download(keys, s, empty.size.toLong(), 0, sink, publication) {}
         assertEquals(0, sink.out!!.size())
         assertTrue(sink.committed)
+    }
+
+    @Test fun `cancelar con todo escrito no publica`() {
+        sink.onClose = { assertTrue(publication.cancel()) }
+        assertThrows(Cancelled::class.java) { run(stream { null }) }
+        assertFalse(sink.committed)
+        assertTrue(sink.aborted)
+        assertFalse(publication.published)
+    }
+
+    @Test fun `publicandose ya no se cancela`() {
+        sink.onCommit = { assertFalse(publication.cancel()) }
+        run(stream { null })
+        assertTrue(sink.committed)
+        assertFalse(sink.aborted)
+        assertTrue(publication.published)
+        assertFalse(publication.cancel())
+    }
+
+    @Test fun `cancelar y publicar a la vez, gana uno`() {
+        repeat(500) {
+            val p = Publication()
+            val start = CyclicBarrier(2)
+            var accepted = false
+            var committed = false
+            val other = thread {
+                start.await()
+                accepted = p.cancel()
+            }
+            start.await()
+            try {
+                p.publish { committed = true }
+            } catch (_: Cancelled) {
+            }
+            other.join()
+            assertTrue(accepted != committed)
+        }
     }
 }

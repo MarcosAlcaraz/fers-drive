@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,8 +42,8 @@ interface ExplorerHost {
     /** Bloquea: fuera del hilo principal. */
     fun loadFloors(userId: String): FloorMarks
 
-    /** Se escribe en orden y sin esperar; desde cualquier hilo. */
-    fun saveFloors(text: String)
+    /** Escribe en orden, en su propio hilo; false si no se pudo. */
+    suspend fun saveFloors(text: String): Boolean
 
     /** Clave de ordenación de un nombre en el idioma de la app; desde el hilo de trabajo. */
     fun sortKey(name: String): Comparable<Any>
@@ -125,9 +126,9 @@ class Explorer(
 
     private val _ui = MutableStateFlow(ExplorerUi(sort = sort))
     val ui = _ui.asStateFlow()
-    private val _metas = MutableStateFlow<Map<Id, FileMeta>>(emptyMap())
+    private val _metas = MutableStateFlow<Map<MetaKey, FileMeta>>(emptyMap())
 
-    /** Tamaño y tipo exactos por versión, de lo que se ha ido viendo. */
+    /** Tamaño y tipo exactos de lo que se ha ido viendo. */
     val metas = _metas.asStateFlow()
     private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
     val transfers = _transfers.asStateFlow()
@@ -245,6 +246,12 @@ class Explorer(
     private var synced = false
     private var keyringVersion = -1L
 
+    /** Alguna página anunció otro llavero y aún no se ha releído. */
+    private var keyringStale = true
+
+    /** El árbol ha cambiado desde la última lista; también si la sincronización falló a mitad. */
+    private var unlisted = true
+
     fun refresh() {
         if (_ui.value.step == Step.FAILED) return open()
         val t = tree ?: return
@@ -252,18 +259,25 @@ class Explorer(
         _ui.value = _ui.value.copy(refreshing = true)
         syncing = scope.launch {
             try {
-                var changed = !synced
                 var page: SyncPage
-                do {
-                    val since = withContext(work) { t.since }
-                    page = withContext(io) { api.sync(since) }
-                    changed = withContext(work) { t.apply(page) } || changed
-                } while (page.hasMore)
-                if (page.prefsVersion != keyringVersion) changed = loadKeyring(t, page.prefsVersion) || changed
+                var pages = 0
+                try {
+                    do {
+                        if (++pages > DriveTree.MAX_PAGES) throw LoginError("bad_response")
+                        val since = withContext(work) { t.since }
+                        page = withContext(io) { api.sync(since) }
+                        if (withContext(work) { t.apply(page) }) unlisted = true
+                        // Cada página, no solo la última: basta un anuncio para releerlo.
+                        if (page.prefsVersion != keyringVersion) keyringStale = true
+                    } while (page.hasMore)
+                } finally {
+                    withContext(NonCancellable + work) { t.prune() }
+                }
+                if (keyringStale && loadKeyring(t, page.prefsVersion)) unlisted = true
                 synced = true
                 failedMetas.clear()
                 _ui.value = _ui.value.copy(refreshing = false, error = null)
-                if (changed || _ui.value.state != FolderState.READY) list()
+                if (unlisted || _ui.value.state != FolderState.READY) list()
             } catch (e: Exception) {
                 val error = errorOf(e)
                 when {
@@ -287,6 +301,7 @@ class Explorer(
                 t.loadKeyring(blob)
             }
             keyringVersion = version
+            keyringStale = false
             _ui.value = _ui.value.copy(keyringError = null)
             return true
         } catch (e: KeyringError) {
@@ -314,6 +329,7 @@ class Explorer(
         val t = tree ?: return
         val folder = stack.lastOrNull() ?: return
         if (!synced) return
+        unlisted = false
         val sort = _ui.value.sort
         listing?.cancel()
         listing = scope.launch {
@@ -332,8 +348,14 @@ class Explorer(
                 }
             }
             show(folder, withContext(work) { read(t, folder, sort) })
-            withContext(work) { t.floors.pendingSave() }?.let(host::saveFloors)
+            saveFloors(t)
         }
+    }
+
+    /** Las marcas siguen pendientes, para el próximo guardado, hasta que se confirma su escritura. */
+    private suspend fun saveFloors(t: DriveTree) {
+        val pending = withContext(work) { t.floors.pendingSave() } ?: return
+        if (host.saveFloors(pending.text)) withContext(work) { t.floors.saved(pending) }
     }
 
     /** null si la carpeta se puede enseñar. */
@@ -369,6 +391,7 @@ class Explorer(
                 shared = n.shared,
                 version = n.version,
                 sortKey = text?.let(host::sortKey),
+                path = t.pathOf(n),
             )
         }
         return Listing(FolderState.READY, crumbs, rows.sortedWith(sort.comparator()))
@@ -416,37 +439,40 @@ class Explorer(
 
     // --- Tamaño y tipo exactos -------------------------------------------------------------
 
-    private val metaJobs = HashMap<Id, Job>()
-    private val failedMetas = HashSet<Id>()
+    private val metaJobs = HashMap<MetaKey, Job>()
+    private val failedMetas = HashSet<MetaKey>()
     private val metaSlots = Semaphore(4)
 
     /** Archivos a la vista: se piden sus metadatos y se deja de pedir los que ya no se ven. */
     fun visible(rows: List<Row>) {
         val t = tree ?: return
-        val wanted = rows.filter { it.version != null && it.name is NodeName.Known }.associateBy { it.version!! }
-        metaJobs.filterKeys { it !in wanted }.forEach { (id, job) ->
+        val wanted = rows.filter { it.metaKey != null }.associateBy { it.metaKey!! }
+        metaJobs.filterKeys { it !in wanted }.forEach { (key, job) ->
             job.cancel()
-            metaJobs.remove(id)
+            metaJobs.remove(key)
         }
-        for ((version, row) in wanted) {
-            if (version in metaJobs || version in failedMetas || version in _metas.value) continue
-            metaJobs[version] = scope.launch {
+        for ((key, row) in wanted) {
+            if (key in metaJobs || key in failedMetas || key in _metas.value) continue
+            metaJobs[key] = scope.launch {
                 try {
                     val meta = metaSlots.withPermit {
                         val v = withContext(io) { api.currentVersion(row.id) }
-                        if (v.id == version) withContext(work) { t.openVersion(row.id, v) { _, m -> metaOf(m.size, m.fields["mime"]) } }
-                        else null
+                        withContext(work) {
+                            // El camino pudo cambiar desde que se hizo la lista.
+                            if (t.node(row.id)?.let(t::pathOf) !== row.path || v.id != row.version) null
+                            else t.openVersion(row.id, v) { _, m -> metaOf(m.size, m.fields["mime"]) }
+                        }
                     }
-                    if (meta == null) failedMetas += version
-                    else _metas.update { old -> (if (old.size >= MAX_METAS) emptyMap() else old) + (version to meta) }
+                    if (meta == null) failedMetas += key
+                    else _metas.update { old -> (if (old.size >= MAX_METAS) emptyMap() else old) + (key to meta) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // Queda el tamaño aproximado hasta la próxima sincronización.
-                    failedMetas += version
+                    failedMetas += key
                     if ((e as? LoginError)?.status == 401) lost()
                 } finally {
-                    if (metaJobs[version] === coroutineContext.job) metaJobs.remove(version)
+                    if (metaJobs[key] === coroutineContext.job) metaJobs.remove(key)
                 }
             }
         }
@@ -457,6 +483,7 @@ class Explorer(
     // --- Descargar -------------------------------------------------------------------------
 
     private class Running(val job: Job) {
+        val publication = Publication()
         @Volatile var stream: BlobStream? = null
     }
 
@@ -470,12 +497,13 @@ class Explorer(
         if (!host.canSave(mode)) return
         val id = nextTransfer++
         _transfers.update { it + Transfer(id, node, name, mode) }
+        lateinit var me: Running
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var keys: ContentKeys? = null
             var target: FileSink? = null
             try {
                 val sink = downloadSlots.withPermit {
-                    val v = withContext(io) { api.currentVersion(node) }
+                    val v = freshVersion(t, node)
                     // `keys` se asigna dentro: si se cancela al volver, el `finally` las borra igual.
                     val meta = withContext(work) {
                         t.openVersion(node, v) { cvk, m ->
@@ -486,15 +514,16 @@ class Explorer(
                     change(id) { it.copy(size = meta.size) }
                     val sink = host.sink(mode, name, meta.mime.orEmpty(), meta.size).also { target = it }
                     val stream = BlobStream(v.cipherSize) { from -> api.blob(v.id, from, v.cipherSize) }
-                    running[id]?.stream = stream
-                    withContext(io) { download(keys!!, stream, v.cipherSize, meta.size, sink, progress(id, meta.size)) }
+                    me.stream = stream
+                    withContext(io) { download(keys!!, stream, v.cipherSize, meta.size, sink, me.publication, progress(id, meta.size)) }
                     sink
                 }
                 _transfers.update { list -> list.filter { it.id != id } }
                 host.saved(sink)
             } catch (e: CancellationException) {
-                // También si se canceló justo antes de empezar o justo al terminar: no queda nada.
-                target?.let { outer.launch(io) { it.abort() } }
+                // También si se canceló antes de empezar a bajar. Lo ya publicado en Descargas se queda;
+                // lo que esperaba a otra app, no.
+                if (!me.publication.published || mode != SaveMode.DOWNLOAD) target?.let { outer.launch(io) { it.abort() } }
                 throw e
             } catch (_: Cancelled) {
                 _transfers.update { list -> list.filter { it.id != id } }
@@ -506,8 +535,27 @@ class Explorer(
                 running.remove(id)
             }
         }
-        running[id] = Running(job)
+        me = Running(job)
+        running[id] = me
         job.start()
+    }
+
+    /**
+     * Versión actual según el servidor, que debe ser la del árbol. Si no coincide, puede ser una
+     * edición recién hecha desde otro dispositivo: se sincroniza una vez y se vuelve a mirar.
+     */
+    private suspend fun freshVersion(t: DriveTree, node: Id): DriveVersion {
+        suspend fun ask(): DriveVersion? {
+            val v = withContext(io) { api.currentVersion(node) }
+            return v.takeIf { withContext(work) { (t.node(node) ?: throw LoginError("not_found")).version } == v.id }
+        }
+        ask()?.let { return it }
+        // Una en curso pudo empezar antes del cambio.
+        syncing?.join()
+        refresh()
+        syncing?.join()
+        ask()?.let { return it }
+        throw _ui.value.error ?: LoginError("version_mismatch")
     }
 
     private fun change(id: Int, block: (Transfer) -> Transfer) =
@@ -525,16 +573,19 @@ class Explorer(
         }
     }
 
-    /** Cancela una descarga o quita una que falló. */
+    /** Cancela una descarga o quita una que falló. Si ya se está publicando, la deja terminar. */
     fun cancel(id: Int) {
-        running[id]?.let(::stop)
+        running[id]?.let { if (!stop(it)) return }
         _transfers.update { list -> list.filter { it.id != id } }
     }
 
-    private fun stop(r: Running) {
+    /** false si ya es tarde para cancelarla. */
+    private fun stop(r: Running): Boolean {
+        if (!r.publication.cancel()) return false
         // Primero el trabajo: si aún no hay flujo, ya no llega a crearlo.
         r.job.cancel()
         r.stream?.let { s -> outer.launch(io) { s.cancel() } }
+        return true
     }
 
     fun retry(id: Int) {
@@ -569,8 +620,9 @@ class Explorer(
         // Detrás de lo que el hilo de trabajo tenga entre manos.
         outer.launch(work) {
             val t = tree ?: return@launch
-            if (keepFloors) t.floors.pendingSave()?.let(host::saveFloors)
+            val pending = if (keepFloors) t.floors.pendingSave() else null
             t.wipe()
+            pending?.let { host.saveFloors(it.text) }
         }
     }
 

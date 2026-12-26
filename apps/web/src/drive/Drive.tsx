@@ -42,7 +42,7 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { useErrorMessage } from '../components/Form';
 import { type DuplicateQuestion, DuplicateDialog, UploadTray } from '../transfer/components';
@@ -709,11 +709,13 @@ function Explorer({
     }
   };
 
-  // La vista previa es de la página en la que se abrió: ir a otra, o volver atrás, la cierra.
-  const [previewKey, setPreviewKey] = useState(location.key);
-  if (previewKey !== location.key) {
-    setPreviewKey(location.key);
-    setPreview(null);
+  // La vista previa es de la página en la que se abrió: ir a otra, o volver atrás, la cierra. Sustituir
+  // la entrada actual (p. ej. los filtros de la búsqueda) no es irse.
+  const navigation = useNavigationType();
+  const [previewAt, setPreviewAt] = useState(location);
+  if (previewAt.key !== location.key) {
+    setPreviewAt(location);
+    if (navigation !== 'REPLACE' || previewAt.pathname !== location.pathname) setPreview(null);
   }
 
   // Abrir un archivo desde una sugerencia del buscador: llega a su carpeta con `state.reveal`.

@@ -49,6 +49,8 @@ enum class FileKind(extensions: String = "") {
 }
 
 /** Una fila ya lista para pintar; inmutable. */
+data class MetaKey(private val path: Any, private val version: Id)
+
 class Row(
     val id: Id,
     val folder: Boolean,
@@ -61,7 +63,12 @@ class Row(
     val shared: Boolean,
     internal val version: Id?,
     internal val sortKey: Comparable<Any>?,
+    /** Ver `DriveTree.pathOf`. */
+    internal val path: Any?,
 ) {
+    /** De qué son sus metadatos exactos: nodo, camino de claves y versión. */
+    val metaKey: MetaKey? = if (path != null && version != null) MetaKey(path, version) else null
+
     /** Clave de la fila en la lista (se guarda en un Bundle). */
     val key = id.toString()
 }

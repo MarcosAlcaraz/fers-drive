@@ -508,13 +508,13 @@ private fun Items(actions: Actions, ui: ExplorerUi) {
         verticalArrangement = Arrangement.spacedBy(if (grid) 12.dp else 0.dp),
     ) {
         if (!grid) {
-            items(ui.rows, key = { it.key }, contentType = { 0 }) { row -> ListRow(actions, row, metas[row.version], dates) }
+            items(ui.rows, key = { it.key }, contentType = { 0 }) { row -> ListRow(actions, row, metas[row.metaKey], dates) }
         } else {
             val (folders, files) = ui.rows.partition { it.folder }
             if (folders.isNotEmpty()) item("folders", { GridItemSpan(maxLineSpan) }) { SectionTitle(R.string.explorer_folders) }
             items(folders, key = { it.key }, contentType = { 1 }) { row -> Card(actions, row, null, dates) }
             if (files.isNotEmpty()) item("files", { GridItemSpan(maxLineSpan) }) { SectionTitle(R.string.explorer_files) }
-            items(files, key = { it.key }, contentType = { 2 }) { row -> Card(actions, row, metas[row.version], dates) }
+            items(files, key = { it.key }, contentType = { 2 }) { row -> Card(actions, row, metas[row.metaKey], dates) }
         }
     }
 }
@@ -709,6 +709,7 @@ private fun transferError(code: String) = stringResource(
         "damaged", "no_key_path" -> R.string.explorer_transfer_damaged
         "key_rollback" -> R.string.explorer_rollback
         "not_found" -> R.string.explorer_transfer_missing
+        "version_mismatch" -> R.string.explorer_transfer_changed
         "insufficient_storage" -> R.string.explorer_transfer_space
         "write_failed" -> R.string.explorer_transfer_write
         else -> R.string.login_error_generic

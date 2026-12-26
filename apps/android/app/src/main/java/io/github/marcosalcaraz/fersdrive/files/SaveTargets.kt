@@ -45,6 +45,22 @@ object SaveTargets {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStoreDownload(context, name, mime)
         else LegacyDownload(context, name, mime)
 
+    /**
+     * Crea un archivo nuevo en [dir] con ese nombre o, si ya existe, con «(1)» a «(999)». La creación
+     * es exclusiva: dos guardados a la vez no acaban en el mismo archivo ni pisan uno que ya estaba.
+     */
+    @Throws(IOException::class)
+    internal fun createNew(dir: File, name: String): File {
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        for (n in 0..999) {
+            val candidate = File(dir, if (n == 0) name else "$base ($n)$ext")
+            if (candidate.createNewFile()) return candidate
+        }
+        throw IOException("names")
+    }
+
     /** Borra los archivos temporales (todos, o los más antiguos que `olderThanMs`). */
     fun purgeShared(context: Context, olderThanMs: Long = 0) {
         val dir = sharedDir(context)
@@ -129,18 +145,10 @@ object SaveTargets {
         override fun open(): OutputStream {
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             if (!dir.mkdirs() && !dir.isDirectory) throw IOException("mkdir")
-            val dot = displayName.lastIndexOf('.')
-            val base = if (dot > 0) displayName.substring(0, dot) else displayName
-            val ext = if (dot > 0) displayName.substring(dot) else ""
-            var candidate = File(dir, displayName)
-            var n = 1
-            while (candidate.exists() && n < 1000) {
-                candidate = File(dir, "$base ($n)$ext")
-                n++
-            }
-            displayName = candidate.name
-            file = candidate
-            return FileOutputStream(candidate)
+            val created = createNew(dir, displayName)
+            displayName = created.name
+            file = created
+            return FileOutputStream(created)
         }
 
         override fun commit(): Uri {

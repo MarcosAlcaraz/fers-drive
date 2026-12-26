@@ -10,6 +10,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.unwrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapRootNodeKey
 import io.github.marcosalcaraz.fersdrive.login.LoginError
+import java.util.IdentityHashMap
 
 /** Por qué no se abre un nodo. */
 class TreeError(val code: String) : Exception(code)
@@ -46,7 +47,10 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
     private class OpenKey(val node: DriveNode, val parent: OpenKey?, val nk: ByteArray)
     private val keys = HashMap<Id, OpenKey>()
 
-    private class OpenName(val node: DriveNode, val parent: OpenKey?, val name: String?)
+    private class OpenName(val node: DriveNode, val parent: OpenKey?, val name: String?) {
+        /** Identifica el nodo y su camino de claves, sin retener las claves. */
+        val path = Any()
+    }
     private val names = HashMap<Id, OpenName>()
 
     // --- Sincronización --------------------------------------------------------------------
@@ -54,7 +58,9 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
     /** Aplica una página; false si no cambió nada. */
     fun apply(page: SyncPage): Boolean {
         // Un cursor que no avanza dejaría la app pidiendo páginas sin fin.
-        if (page.nextSince < since || page.hasMore && page.nextSince == since) throw LoginError("bad_response")
+        // Una página incompleta siempre trae algo: el servidor solo corta al llenarla.
+        val empty = page.nodes.isEmpty() && page.tombstones.isEmpty()
+        if (page.nextSince < since || page.hasMore && (empty || page.nextSince == since)) throw LoginError("bad_response")
         for (n in page.nodes) {
             nodes.put(n.id, n)?.let(::unlink)
             n.parent?.let { children.getOrPut(it) { LinkedHashMap() }[n.id] = n }
@@ -69,8 +75,46 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
             names.remove(id)
         }
         since = page.nextSince
-        return page.nodes.isNotEmpty() || page.tombstones.isNotEmpty()
+        if (!empty) stale = true
+        // El explorador poda al acabar; esto solo acota una sincronización larga.
+        if (cached > 2 * nodes.size + MAX_NODES) prune()
+        return !empty
     }
+
+    /** Claves y nombres en memoria. */
+    internal val cached get() = keys.size + names.size
+
+    /** Hay cambios desde la última poda. */
+    private var stale = false
+
+    /**
+     * Borra las claves y los nombres cuyo camino ya no es el vigente. Cada clave se mira una vez,
+     * aunque cuelguen muchas de la misma.
+     */
+    fun prune() {
+        if (!stale) return
+        stale = false
+        val live = IdentityHashMap<OpenKey, Boolean>()
+        val pending = ArrayList<OpenKey>()
+        for (key in keys.values) {
+            // Hacia arriba hasta algo ya decidido, y de vuelta. Sin recursión: puede ser muy hondo.
+            var at: OpenKey? = key
+            while (at != null && at !in live) {
+                pending += at
+                at = at.parent
+            }
+            while (pending.isNotEmpty()) {
+                val k = pending.removeAt(pending.lastIndex)
+                live[k] = keys[k.node.id] === k && nodes[k.node.id]?.sameKeyPath(k.node) == true &&
+                    (k.parent == null || live[k.parent] == true)
+            }
+        }
+        keys.values.removeAll { k -> (live[k] != true).also { if (it) memzero(k.nk) } }
+        names.values.removeAll { o -> nodes[o.node.id]?.let { valid(o, it) } != true }
+    }
+
+    private fun valid(o: OpenName, n: DriveNode) =
+        o.parent === n.parent?.let { keys[it] } && o.node.sameKeyPath(n) && o.node.encMeta.contentEquals(n.encMeta)
 
     private fun unlink(n: DriveNode) {
         val parent = n.parent ?: return
@@ -108,7 +152,7 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
     private fun folderKey(id: Id): OpenKey {
         check(!wiped)
         val chain = chain(id) ?: throw TreeError("no_key_path")
-        if (chain.any { it.epoch < floors.floor(it.id) }) throw TreeError("key_rollback")
+        if (chain.any(::belowFloor)) throw TreeError("key_rollback")
         var parent: OpenKey? = null
         for (n in chain.asReversed()) {
             // Un archivo no tiene hijos: nada se abre con su NK.
@@ -124,15 +168,18 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
         return parent!!
     }
 
+    private fun belowFloor(n: DriveNode) =
+        n.epoch < if (n.id == rootId && n.parent == null) floors.rootFloor(n.id) else floors.floor(n.id)
+
     /** Solo dos formas: mi raíz con la MK y el resto con la NK de su carpeta. */
     private fun unwrap(n: DriveNode, parent: OpenKey?): ByteArray {
-        val nk = if (parent == null) {
+        if (parent == null) {
             if (n.id != rootId || n.parent != null || n.wrapKind != WrapKind.MASTER) throw TreeError("no_key_path")
-            unwrapRootNodeKey(mk, n.wrappedKey, userId, n.id)
-        } else {
-            if (n.wrapKind != WrapKind.PARENT || n.parent != parent.node.id) throw TreeError("no_key_path")
-            unwrapNodeKey(parent.nk, n.wrappedKey, n.id, parent.node.id, n.epoch)
+            return unwrapRootNodeKey(mk, n.wrappedKey, userId, n.id)
         }
+        if (n.wrapKind != WrapKind.PARENT || n.parent != parent.node.id) throw TreeError("no_key_path")
+        val nk = unwrapNodeKey(parent.nk, n.wrappedKey, n.id, parent.node.id, n.epoch)
+        // Solo aquí: la epoch va en el AAD de este sobre.
         floors.opened(n.id, n.epoch)
         return nk
     }
@@ -141,7 +188,7 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
     private fun <T> withKey(n: DriveNode, block: (ByteArray) -> T): T {
         if (n.folder) return block(folderKey(n.id).nk)
         val parent = folderKey(n.parent ?: throw TreeError("no_key_path"))
-        if (n.epoch < floors.floor(n.id)) throw TreeError("key_rollback")
+        if (belowFloor(n)) throw TreeError("key_rollback")
         val nk = unwrap(n, parent)
         try {
             return block(nk)
@@ -155,14 +202,13 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
     /** Nombre ya descifrado por el camino de claves actual, sin descifrar nada. */
     fun peekName(n: DriveNode): NodeName {
         if (n.wrapKind == WrapKind.SEALED) return NodeName.Sealed
-        if (n.epoch < floors.floor(n.id)) return NodeName.Rollback
-        val known = names[n.id] ?: return NodeName.Pending
-        val parent = n.parent?.let { keys[it] }
-        if (known.parent !== parent || !known.node.sameKeyPath(n) || !known.node.encMeta.contentEquals(n.encMeta)) {
-            return NodeName.Pending
-        }
+        if (belowFloor(n)) return NodeName.Rollback
+        val known = names[n.id]?.takeIf { valid(it, n) } ?: return NodeName.Pending
         return known.name?.let(NodeName::Known) ?: NodeName.Unreadable
     }
+
+    /** Identidad del nodo con su camino de claves actual; null si su nombre no está abierto. */
+    fun pathOf(n: DriveNode): Any? = if (peekName(n) is NodeName.Known) names[n.id]?.path else null
 
     /** Descifra el nombre de los hijos de una carpeta ya comprobada con [assertOpen]. */
     fun decryptNames(batch: List<DriveNode>) {
@@ -184,9 +230,11 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
         folderKey(folder)
     }
 
-    /** Metadatos de una versión; con [cvk], también su clave, que borra quien la recibe. */
+    /** Metadatos de la versión vigente ([TreeError] `version_mismatch` si [v] es otra); con [cvk], también su clave, que borra quien la recibe. */
     fun <T> openVersion(node: Id, v: DriveVersion, block: (cvk: ByteArray, meta: VersionMeta) -> T): T {
         val n = nodes[node]?.takeIf { !it.folder } ?: throw LoginError("not_found")
+        // Una versión anterior del archivo es auténtica: solo el árbol dice cuál es la de ahora.
+        if (v.id != n.version) throw TreeError("version_mismatch")
         return withKey(n) { nk ->
             val cvk = unwrapContentKey(nk, v.wrappedCvk, v.id, n.id, n.epoch)
             try {
@@ -217,6 +265,12 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
     companion object {
         /** Tope en memoria del teléfono; por encima se usa la web. */
         const val MAX_NODES = 100_000
+
+        /**
+         * Páginas por sincronización: un millón de cambios, lápidas incluidas. Quien tenga más sigue en
+         * la siguiente, porque el cursor no se pierde.
+         */
+        const val MAX_PAGES = 1000
 
         /** Como `MAX_WALK` de la web. */
         const val MAX_DEPTH = 4096

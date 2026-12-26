@@ -42,8 +42,8 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     private val _open = MutableStateFlow<Map<String, Explorer>>(emptyMap())
     val open = _open.asStateFlow()
 
-    /** Cuentas que ahora enseñan la web, con la posición del historial al entrar. */
-    private val visits = HashMap<String, Int>()
+    /** De las cuentas que ahora enseñan la web, cómo se vuelve. */
+    private val visits = HashMap<String, WebReturn>()
     private val _visiting = MutableStateFlow<Set<String>>(emptySet())
     val visiting = _visiting.asStateFlow()
 
@@ -74,6 +74,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         val current = live[id]?.explorer
         if (current != null && current.session == session && !(retry && current.ui.value.step == Step.ENDED)) return
         close(id)
+        controller.pendingOpens.check(id)
         if (session != null) start(account, session, cookies)
     }
 
@@ -81,7 +82,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     private fun start(account: Account, session: String, cookies: String) {
         val id = account.id
         val explorer = Explorer(
-            Host(account),
+            Host(account, session),
             session,
             DriveHttp(account.origin, controller.userAgent, cookies),
             controller.scope,
@@ -148,40 +149,55 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     /** Enseña la web donde esté (p. ej. para subir algo compartido desde otra app). */
     fun showWeb(id: String) {
         if (!enabled) return
-        visits[id] = controller.pool.get(id)?.historyIndex() ?: -1
+        val session = controller.pool.get(id)
+        session?.cancelVisit()
+        visits[id] = WebReturn(session?.historyIndex() ?: -1)
         setVisiting(id, true)
     }
 
     /** Abre una ruta de la web; atrás vuelve al explorador. */
     fun openInWeb(id: String, path: String) {
         val session = controller.account(id)?.let(controller.pool::obtain) ?: return
-        visits[id] = session.visit(path)
+        // Si la web aún no está lista, la posición de entrada es la de cuando por fin navega.
+        val back = WebReturn(session.historyIndex())
+        visits[id] = back
+        session.visit(path) { back.entry = it }
         setVisiting(id, true)
     }
 
     fun backToExplorer(id: String) = setVisiting(id, false)
 
+    private fun canReturn(id: String) =
+        id in _visiting.value && _open.value[id]?.ui?.value?.step.let { it != null && it != Step.ENDED }
+
     /** Atrás en la web: true si con esto se ha vuelto al explorador. */
     fun backFromWeb(id: String): Boolean {
-        if (id !in _visiting.value || _open.value[id]?.ui?.value?.step.let { it == null || it == Step.ENDED }) return false
-        val entry = visits[id] ?: -1
+        if (!canReturn(id)) return false
+        val back = visits[id] ?: WebReturn(-1)
         val session = controller.pool.get(id)
         val at = session?.historyIndex() ?: -1
-        if (at > entry + 1) return false
+        if (!back.onBack(at)) return false
         // También se deshace la página que se abrió, para que no quede su vista previa debajo.
-        if (at == entry + 1 && session?.webView?.canGoBack() == true) session.webView.goBack()
+        if (at == back.entry + 1 && session?.webView?.canGoBack() == true) session.webView.goBack()
         setVisiting(id, false)
         return true
     }
 
+    /** El historial de la web cambió: quizá un «atrás» se saltó la entrada. */
+    fun onWebHistory(id: String) {
+        val at = controller.pool.get(id)?.historyIndex() ?: return
+        if (visits[id]?.onMoved(at) == true && canReturn(id)) setVisiting(id, false)
+    }
+
     private fun setVisiting(id: String, web: Boolean) {
+        if (!web) controller.pool.get(id)?.cancelVisit()
         _visiting.value = if (web) _visiting.value + id else _visiting.value - id
         controller.pool.get(id)?.let(controller::applyMediaHold)
     }
 
     // --- Lo que cada explorador pide a la app ----------------------------------------------
 
-    private inner class Host(private val account: Account) : ExplorerHost {
+    private inner class Host(private val account: Account, private val session: String) : ExplorerHost {
         override val locked get() = controller.lock.locked.value
 
         override fun openKeys(userId: Id, sessionSecret: ByteArray) = vault.open(account.id, account.origin, userId, sessionSecret)
@@ -189,9 +205,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         override fun storeKeys(sealed: ByteArray) = controller.storeKeys(account.id, sealed)
 
         override fun loadFloors(userId: String) = floors.load(account.id, userId)
-        override fun saveFloors(text: String) {
-            controller.scope.launch(vaultIo) { floors.save(account.id, text) }
-        }
+        override suspend fun saveFloors(text: String) = withContext(vaultIo) { floors.save(account.id, text) }
 
         /** Como `Intl.Collator(idioma, { numeric: true, sensitivity: 'base' })`. */
         private val collator by lazy {
@@ -226,7 +240,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
 
         override fun saved(sink: FileSink) {
             val s = sink as Sink
-            controller.onSaved(s.mode, s.uri ?: return, s.target.displayName, s.mime)
+            controller.onSaved(account.id, session, s.mode, s.uri ?: return, s.target.displayName, s.mime, s.target::abort)
         }
 
         override fun sessionLost() = controller.onExplorerSessionLost(account)

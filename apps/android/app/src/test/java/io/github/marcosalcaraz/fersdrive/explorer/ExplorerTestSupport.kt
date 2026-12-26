@@ -12,6 +12,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.encryptPrefs
 import io.github.marcosalcaraz.fersdrive.crypto.encryptStream
 import io.github.marcosalcaraz.fersdrive.crypto.encryptVersionMeta
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
+import io.github.marcosalcaraz.fersdrive.crypto.unwrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapRootNodeKey
@@ -31,6 +32,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.Collator
+import java.util.Base64
 
 /** Servidor con un árbol cifrado de verdad; las pruebas cambian [nodes] para portarse mal. */
 class FakeDrive : DriveTransport {
@@ -106,6 +108,19 @@ class FakeDrive : DriveTransport {
         return id
     }
 
+    /** Otra versión del mismo archivo; devuelve la respuesta de la anterior. */
+    fun edit(file: Id, content: ByteArray): JSONObject {
+        val before = versions.getValue(file)
+        val temp = file(Ids.root, "tmp", content)
+        val now = JSONObject(versions.getValue(temp).toString())
+        val version = Id.parse(now.getString("id"))
+        val cvk = unwrapContentKey(nk.getValue(temp), Base64.getUrlDecoder().decode(now.getString("wrappedCvk")), version, temp, 0)
+        versions[file] = now.put("wrappedCvk", encodeB64Url(wrapContentKey(nk.getValue(file), cvk, version, file, 0)))
+        nodes.remove(temp)
+        touch(file).put("currentVersionId", version.toString())
+        return before
+    }
+
     fun versionOf(file: Id): Id = Id.parse(versions.getValue(file).getString("id"))
 
     fun keyring(counter: Long, epochs: Map<Id, Long>) {
@@ -163,9 +178,16 @@ class FakeSink(val mode: SaveMode, val name: String, val mime: String) : FileSin
     var broken = false
     override fun open(): OutputStream {
         if (broken) throw IOException("ENOSPC")
-        return ByteArrayOutputStream().also { out = it }
+        val o = object : ByteArrayOutputStream() {
+            override fun close() = onClose()
+        }
+        out = o
+        return o
     }
+    var onClose: () -> Unit = {}
+    var onCommit: () -> Unit = {}
     override fun commit() {
+        onCommit()
         committed = true
     }
     override fun abort() {
@@ -185,6 +207,8 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     var lost = 0
     var allowed = true
     var broken = false
+    var onClose: () -> Unit = {}
+    var onCommit: () -> Unit = {}
 
     fun remember() {
         stored = AccountKeys(drive.server.mk.copyOf(), drive.server.identity.enc.secretKey.copyOf(), drive.server.identity.signSeed.copyOf())
@@ -200,8 +224,10 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
         storedBytes = sealed
     }
     override fun loadFloors(userId: String) = floors?.let { FloorMarks.parse(userId, it) } ?: FloorMarks(userId)
-    override fun saveFloors(text: String) {
-        floors = text
+    var diskFull = false
+    override suspend fun saveFloors(text: String): Boolean {
+        if (!diskFull) floors = text
+        return !diskFull
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -210,6 +236,8 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     override fun sink(mode: SaveMode, name: String, mime: String, size: Long) =
         FakeSink(mode, name, mime).also {
             it.broken = broken
+            it.onClose = onClose
+            it.onCommit = onCommit
             sinks += it
         }
     override fun saved(sink: FileSink) {

@@ -251,6 +251,7 @@
     <string name="explorer_transfer_dismiss">Dismiss</string>
     <string name="explorer_transfer_damaged">The file is damaged or altered. Nothing was saved.</string>
     <string name="explorer_transfer_missing">The file no longer exists.</string>
+    <string name="explorer_transfer_changed">The file is changing on the server. Try again.</string>
     <string name="explorer_transfer_space">There isn’t enough space on the phone.</string>
     <string name="explorer_transfer_write">It could not be saved on the phone.</string>
     <string name="explorer_kind_folder">Folder</string>

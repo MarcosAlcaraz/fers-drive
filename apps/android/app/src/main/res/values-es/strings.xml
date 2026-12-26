@@ -250,6 +250,7 @@
     <string name="explorer_transfer_dismiss">Descartar</string>
     <string name="explorer_transfer_damaged">El archivo está dañado o alterado. No se ha guardado nada.</string>
     <string name="explorer_transfer_missing">El archivo ya no existe.</string>
+    <string name="explorer_transfer_changed">El archivo está cambiando en el servidor. Vuelve a intentarlo.</string>
     <string name="explorer_transfer_space">No hay espacio suficiente en el teléfono.</string>
     <string name="explorer_transfer_write">No se pudo guardar en el teléfono.</string>
     <string name="explorer_kind_folder">Carpeta</string>

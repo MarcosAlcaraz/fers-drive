@@ -6,6 +6,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -207,7 +208,7 @@ class DriveTreeTest : CryptoTestBase() {
     }
 
     @Test fun `cursor que no avanza o retrocede y paginas imposibles`() {
-        fun page(next: Long, more: Boolean) = SyncPage(emptyList(), emptyList(), next, more, 0)
+        fun page(next: Long, more: Boolean) = SyncPage(emptyList(), listOf(Id.random() to next), next, more, 0)
         tree.apply(page(5, true))
         assertThrows(LoginError::class.java) { tree.apply(page(5, true)) }
         assertThrows(LoginError::class.java) { tree.apply(page(4, false)) }
@@ -261,7 +262,7 @@ class DriveTreeTest : CryptoTestBase() {
         marks.raise(Ids.folder, 3)
         marks.raise(Ids.file, 0)
         assertTrue(marks.dirty)
-        store.save(id, marks.serialize())
+        assertTrue(store.save(id, marks.serialize()))
         assertEquals(mapOf(Ids.folder to 4L), store.load(id, marks.userId).epochs)
         assertTrue(store.load(id, Ids.user2.toString()).epochs.isEmpty())
         store.save(id, "{roto")
@@ -269,5 +270,133 @@ class DriveTreeTest : CryptoTestBase() {
         store.retain(emptySet())
         assertEquals(0, dir.list()!!.size)
         dir.delete()
+    }
+
+    @Test fun `la epoch de la raiz no va autenticada y no deja marca`() {
+        drive.touch(Ids.root).put("keyEpoch", 9)
+        sync()
+        tree.assertOpen(Ids.root)
+        assertNull(marks.epochs[Ids.root])
+        drive.touch(Ids.root).put("keyEpoch", 0)
+        sync()
+        tree.assertOpen(Ids.root)
+        assertTrue(tree.peekName(tree.node(Ids.root)!!) != NodeName.Rollback)
+    }
+
+    @Test fun `una marca de la raiz ya guardada no bloquea, y su suelo del llavero si`() {
+        val a = drive.folder(Ids.root, "A")
+        marks.raise(Ids.root, 9)
+        sync()
+        tree.assertOpen(Ids.root)
+        assertEquals(listOf("A"), names(Ids.root))
+        tree.assertOpen(a)
+        drive.keyring(1, mapOf(Ids.root to 2))
+        tree.loadKeyring(api.prefs())
+        assertEquals("key_rollback", code { tree.assertOpen(Ids.root) })
+    }
+
+    @Test fun `declarar raiz una carpeta no borra su marca`() {
+        val a = drive.folder(Ids.root, "A")
+        marks.raise(a, 5)
+        val other = DriveTree(Ids.user, a, drive.server.mk, tree.floors)
+        drive.touch(a).put("parentId", null as Any?).put("wrapKind", "master")
+        other.apply(api.sync(0))
+        assertThrows(Exception::class.java) { other.assertOpen(a) }
+        assertEquals(5L, marks.epochs[a])
+    }
+
+    @Test fun `paginas vacias que dicen tener mas`() {
+        assertThrows(LoginError::class.java) { tree.apply(SyncPage(emptyList(), emptyList(), 5, true, 0)) }
+        assertEquals(0L, tree.since)
+        tree.apply(SyncPage(emptyList(), listOf(Id.random() to 5L), 5, true, 0))
+    }
+
+    @Test fun `poda claves y nombres sin camino vigente`() {
+        val a = drive.folder(Ids.root, "A")
+        val b = drive.folder(a, "B")
+        val c = drive.folder(b, "C")
+        drive.file(c, "f")
+        val z = drive.folder(Ids.root, "Z")
+        drive.file(z, "g")
+        sync()
+        for (id in listOf(Ids.root, a, b, c, z)) names(id)
+        // Claves: raíz, A, B, C y Z. Nombres: A, Z, B, C, f y g.
+        assertEquals(11, tree.cached)
+        drive.touch(z).put("starred", true)
+        sync()
+        tree.prune()
+        assertEquals(11, tree.cached)
+        // A cambia de sobre: cae todo lo de debajo, no lo de al lado.
+        drive.nk.remove(a)
+        drive.put(a, Ids.root, "A", true)
+        sync()
+        tree.prune()
+        assertEquals(4, tree.cached)
+        assertEquals(listOf("g"), names(z))
+    }
+
+    @Test fun `arboles sucesivos no acumulan claves`() {
+        repeat(5) {
+            val top = drive.folder(Ids.root, "top$it")
+            val inside = List(20) { n -> drive.folder(top, "d$n") }
+            sync()
+            names(Ids.root)
+            names(top)
+            inside.forEach(::names)
+            drive.purge(top)
+            // El servidor solo borra la de arriba: lo de dentro sigue contando como nodo suelto.
+            inside.forEach { id -> drive.nodes.remove(id) }
+            sync()
+            tree.prune()
+            assertEquals(1, tree.cached)
+        }
+    }
+
+    @Test fun `podar decenas de miles es lineal`() {
+        val top = drive.folder(Ids.root, "top")
+        var at = top
+        repeat(300) { at = drive.folder(at, "x") }
+        repeat(2000) { drive.file(at, "f$it", ByteArray(0)) }
+        sync()
+        var id = at
+        while (true) {
+            names(id)
+            id = tree.node(id)!!.parent ?: break
+        }
+        assertEquals(302 + 301 + 2000, tree.cached)
+        drive.touch(top).put("parentId", Id.random().toString())
+        sync()
+        val start = System.nanoTime()
+        tree.prune()
+        assertTrue(System.nanoTime() - start < 1_000_000_000)
+        assertEquals(1, tree.cached)
+    }
+
+    @Test fun `una version anterior autentica no pasa por la actual`() {
+        val f = drive.file(Ids.root, "f", pattern(100))
+        val old = drive.edit(f, pattern(200))
+        sync()
+        tree.openVersion(f, api.currentVersion(f)) { _, m -> assertEquals(200L, m.size) }
+        drive.onCall = { if (it.endsWith("/versions")) FakeServer.ok("[$old]") else null }
+        assertEquals("version_mismatch", code { tree.openVersion(f, api.currentVersion(f)) { _, _ -> } })
+    }
+
+    @Test fun `una marca sigue pendiente hasta confirmar su escritura`() {
+        val floors = EpochFloors(marks)
+        assertNull(floors.pendingSave())
+        floors.opened(Ids.folder, 3)
+        val first = floors.pendingSave()!!
+        assertNotNull(floors.pendingSave())
+        // Llega otra mientras se escribe la primera.
+        floors.opened(Ids.file, 4)
+        floors.saved(first)
+        val second = floors.pendingSave()!!
+        assertEquals(mapOf(Ids.folder to 3L, Ids.file to 4L), FloorMarks.parse(marks.userId, second.text).epochs)
+        floors.saved(second)
+        assertNull(floors.pendingSave())
+        // Donde no se puede escribir, lo dice.
+        val file = File.createTempFile("floors", "")
+        assertFalse(FloorStore(file).save("0123456789abcdef", "{}"))
+        file.delete()
     }
 }

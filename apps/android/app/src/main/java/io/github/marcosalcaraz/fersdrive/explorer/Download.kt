@@ -7,6 +7,7 @@ import io.github.marcosalcaraz.fersdrive.login.LoginError
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicReference
 
 /** Dónde acaba un archivo descifrado. */
 interface FileSink {
@@ -22,6 +23,26 @@ interface FileSink {
 }
 
 class Cancelled : IOException("cancelled")
+
+/**
+ * Quién gana entre cancelar y publicar, desde hilos distintos. Una cancelación aceptada impide
+ * publicar; empezada la publicación, ya no se acepta.
+ */
+class Publication {
+    private enum class State { OPEN, CANCELLED, PUBLISHING, PUBLISHED }
+
+    private val state = AtomicReference(State.OPEN)
+    val published get() = state.get() == State.PUBLISHED
+
+    /** false si ya es tarde: el archivo sale entero (o falla por su cuenta). */
+    fun cancel(): Boolean = state.compareAndSet(State.OPEN, State.CANCELLED) || state.get() == State.CANCELLED
+
+    fun publish(commit: () -> Unit) {
+        if (!state.compareAndSet(State.OPEN, State.PUBLISHING)) throw Cancelled()
+        commit()
+        state.set(State.PUBLISHED)
+    }
+}
 
 /**
  * Blob cifrado de una versión como un solo flujo: si la red se corta, sigue con `Range` desde el último
@@ -98,14 +119,21 @@ class BlobStream(
  * Descifra [input] en [sink]. El destino solo se crea con el primer trozo ya comprobado, y ante
  * cualquier fallo no queda nada escrito. Bloquea.
  */
-fun download(keys: ContentKeys, input: BlobStream, cipherSize: Long, realSize: Long, sink: FileSink, progress: (Long) -> Unit) {
+fun download(
+    keys: ContentKeys,
+    input: BlobStream,
+    cipherSize: Long,
+    realSize: Long,
+    sink: FileSink,
+    publication: Publication,
+    progress: (Long) -> Unit,
+) {
     val out = LazyOutput(sink, progress)
     try {
         val plain = plainSizeFromCipherSize(cipherSize, keys.chunkLog2)
         decryptStream(keys, input, out, plain, realSize)
         out.finish()
-        if (input.cancelled) throw Cancelled()
-        sink.commit()
+        publication.publish(sink::commit)
     } catch (e: Throwable) {
         out.closeQuietly()
         sink.abort()

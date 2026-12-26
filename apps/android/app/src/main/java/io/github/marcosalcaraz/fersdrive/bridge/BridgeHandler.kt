@@ -299,7 +299,7 @@ class BridgeHandler(
         }
         saves.remove(req.handle)
         val name = s.target.displayName
-        withContext(Dispatchers.Main) { controller.onSaved(s.mode, uri, name, s.mime) }
+        withContext(Dispatchers.Main) { controller.onSaved(accountId, controller.sessionOf(accountId), s.mode, uri, name, s.mime, s.target::abort) }
         return BridgeProtocol.ok(req.id, JSONObject().put("ok", true))
     }
 

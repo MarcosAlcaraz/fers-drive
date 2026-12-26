@@ -10,7 +10,7 @@ class RowsTest {
     @Suppress("UNCHECKED_CAST")
     private fun row(name: String?, folder: Boolean = false, size: Long = 0, at: Long = 0) = Row(
         Id.random(), folder, name?.let(NodeName::Known) ?: NodeName.Unreadable, FileKind.GENERIC, if (folder) null else size, at,
-        false, false, null, name as Comparable<Any>?,
+        false, false, null, name as Comparable<Any>?, path = null,
     )
 
     private fun order(rows: List<Row>, sort: Sort) = rows.sortedWith(sort.comparator()).map { (it.name as? NodeName.Known)?.name ?: "?" }

@@ -5,6 +5,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.Json
 import io.github.marcosalcaraz.fersdrive.crypto.MAX_SAFE_INTEGER
 import io.github.marcosalcaraz.fersdrive.crypto.decryptPrefs
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -16,34 +17,39 @@ class FloorMarks(
     var counter: Long = 0,
     var hash: String? = null,
 ) {
-    var dirty = false
+    /** Sube con cada cambio; [dirty] hasta que se confirma esa escritura con [saved]. */
+    var revision = 0L
         private set
+    private var savedRevision = 0L
+    val dirty get() = revision > savedRevision
 
     fun raise(id: Id, epoch: Long) {
         if (epoch <= 0 || epoch <= (epochs[id] ?: 0)) return
         if (id !in epochs && epochs.size >= MAX) return
         epochs[id] = epoch
-        dirty = true
+        revision++
     }
 
     fun rememberCounter(value: Long, sha: String) {
         if (value < counter || value == counter && hash != null) return
         counter = value
         hash = sha
-        dirty = true
+        revision++
     }
 
-    internal fun serialize(): String {
-        dirty = false
-        return Json.stringify(
-            linkedMapOf(
-                "user" to userId,
-                "counter" to counter,
-                "hash" to hash,
-                "epochs" to epochs.entries.associate { it.key.toString() to it.value },
-            ),
-        )
+    /** Ya está en disco lo que había en esa revisión. */
+    fun saved(at: Long) {
+        savedRevision = maxOf(savedRevision, at)
     }
+
+    internal fun serialize(): String = Json.stringify(
+        linkedMapOf(
+            "user" to userId,
+            "counter" to counter,
+            "hash" to hash,
+            "epochs" to epochs.entries.associate { it.key.toString() to it.value },
+        ),
+    )
 
     internal companion object {
         /** Como `epochMarks.ts`. */
@@ -96,15 +102,20 @@ class FloorStore(private val dir: File) {
         FloorMarks(userId)
     }
 
+    /** false si no se pudo (sin espacio): valen las de memoria y se reintenta en el próximo guardado. */
     @Synchronized
-    fun save(accountId: String, text: String) {
-        try {
+    fun save(accountId: String, text: String): Boolean {
+        val tmp = File(dir, "$accountId.tmp")
+        return try {
             dir.mkdirs()
-            val tmp = File(dir, "$accountId.tmp")
-            tmp.writeText(text)
-            if (!tmp.renameTo(file(accountId))) tmp.delete()
+            FileOutputStream(tmp).use {
+                it.write(text.toByteArray())
+                it.fd.sync()
+            }
+            tmp.renameTo(file(accountId)).also { ok -> if (!ok) tmp.delete() }
         } catch (_: IOException) {
-            // Sin espacio: valen las de memoria hasta la próxima vez.
+            tmp.delete()
+            false
         }
     }
 
@@ -134,11 +145,21 @@ class EpochFloors(private val marks: FloorMarks) {
 
     fun floor(id: Id): Long = maxOf(keyring[id] ?: 0, marks.epochs[id] ?: 0)
 
+    /**
+     * Suelo de mi raíz: solo el del llavero. Su sobre (con la MK) no lleva la epoch en el AAD, así que
+     * no se anota ni se mira una marca suya: el servidor podría haberla inflado.
+     */
+    fun rootFloor(id: Id): Long = keyring[id] ?: 0
+
     /** Se abrió de verdad con esta epoch (va en el AAD): una menor sería una reversión. */
     fun opened(id: Id, epoch: Long) = marks.raise(id, epoch)
 
-    /** Texto por guardar, o null si no hay nada nuevo. */
-    fun pendingSave(): String? = if (marks.dirty) marks.serialize() else null
+    class Pending(val revision: Long, val text: String)
+
+    /** Lo que falta por guardar, o null. Sigue pendiente hasta [saved]. */
+    fun pendingSave(): Pending? = if (marks.dirty) Pending(marks.revision, marks.serialize()) else null
+
+    fun saved(p: Pending) = marks.saved(p.revision)
 
     /** Lee el llavero; lanza [KeyringError] si es más antiguo que el visto o no coincide con él. */
     fun load(mk: ByteArray, userId: Id, encPrefs: ByteArray?) {

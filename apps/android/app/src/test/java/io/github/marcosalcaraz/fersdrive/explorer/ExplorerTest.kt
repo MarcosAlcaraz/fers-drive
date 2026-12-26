@@ -370,4 +370,162 @@ class ExplorerTest : CryptoTestBase() {
         settle()
         assertEquals(4, host.saved.size)
     }
+
+    @Test fun `cursor que avanza sin acabar nunca`() = runTest {
+        var n = 0
+        drive.onCall = {
+            if (it.startsWith("/api/sync")) {
+                n++
+                FakeServer.ok("""{"nodes":[],"tombstones":[{"id":"${Id.random()}","changeSeq":$n}],"nextSince":$n,"hasMore":true}""")
+            } else null
+        }
+        val e = opened()
+        assertEquals("bad_response", e.ui.value.error?.code)
+        assertFalse(e.ui.value.refreshing)
+        assertEquals(DriveTree.MAX_PAGES, n)
+        // Quien de verdad tenga tanto continúa donde iba.
+        drive.onCall = { null }
+        drive.calls.clear()
+        e.refresh()
+        settle()
+        assertTrue(drive.calls.any { it.startsWith("/api/sync?since=$n&") })
+    }
+
+    @Test fun `llavero anunciado solo en una pagina intermedia`() = runTest {
+        val a = drive.folder(Ids.root, "A", epoch = 1)
+        drive.keyring(1, emptyMap())
+        val e = opened()
+        assertEquals(listOf("A"), e.names())
+        val announced = drive.prefsVersion
+        drive.keyring(2, mapOf(a to 5))
+        drive.prefsVersion = announced
+        drive.pageSize = 1
+        drive.folder(Ids.root, "B")
+        drive.folder(Ids.root, "C")
+        var first = true
+        drive.onCall = {
+            if (it.startsWith("/api/sync")) {
+                drive.prefsVersion = if (first) announced + 1 else announced
+                first = false
+            }
+            null
+        }
+        e.refresh()
+        settle()
+        assertEquals(NodeName.Rollback, e.ui.value.rows.first { it.id == a }.name)
+    }
+
+    @Test fun `sincronizacion cortada a mitad se acaba viendo`() = runTest {
+        val f = drive.file(Ids.root, "antes")
+        val e = opened()
+        drive.pageSize = 1
+        drive.put(f, Ids.root, "despues", false)
+        // La segunda página no trae nada nuevo cuando por fin llega.
+        val ghost = Id.random()
+        drive.tombstones += org.json.JSONObject().put("id", ghost.toString()).put("changeSeq", 1_000_000)
+        var n = 0
+        drive.onCall = { if (it.startsWith("/api/sync") && ++n == 2) throw java.io.IOException("corte") else null }
+        e.refresh()
+        settle()
+        assertEquals("network", e.ui.value.error?.code)
+        assertEquals(listOf("antes"), e.names())
+        drive.tombstones.clear()
+        e.refresh()
+        settle()
+        assertEquals(listOf("despues"), e.names())
+    }
+
+    @Test fun `los metadatos no valen para otro camino de claves`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val f = drive.file(a, "f", ByteArray(100), "image/png")
+        val e = opened()
+        e.openFolder(a)
+        settle()
+        e.visible(e.ui.value.rows)
+        settle()
+        assertEquals(100L, e.metas.value[e.find("f").metaKey]?.size)
+        // Un cambio que no toca las claves los conserva.
+        drive.touch(f).put("starred", true)
+        e.refresh()
+        settle()
+        assertEquals(100L, e.metas.value[e.find("f").metaKey]?.size)
+        // Carpeta y archivo con otro sobre y el mismo id de versión.
+        drive.put(a, Ids.root, "A", true)
+        drive.put(f, a, "f", false)
+        e.refresh()
+        settle()
+        assertNull(e.metas.value[e.find("f").metaKey])
+        e.visible(e.ui.value.rows)
+        settle()
+        assertEquals(100L, e.metas.value[e.find("f").metaKey]?.size)
+    }
+
+    @Test fun `editado en otro dispositivo se sincroniza y baja lo nuevo`() = runTest {
+        val f = drive.file(Ids.root, "f", pattern(100))
+        val e = opened()
+        drive.edit(f, pattern(300))
+        e.save(f, "f", SaveMode.DOWNLOAD)
+        settle()
+        assertArrayEquals(pattern(300), host.saved.single().out!!.toByteArray())
+    }
+
+    @Test fun `una version antigua como actual se rechaza, y luego se puede reintentar`() = runTest {
+        val f = drive.file(Ids.root, "f", pattern(100))
+        val old = drive.edit(f, pattern(300))
+        val e = opened()
+        drive.onCall = { if (it.endsWith("/versions")) FakeServer.ok("[$old]") else null }
+        e.save(f, "f", SaveMode.DOWNLOAD)
+        settle()
+        assertEquals("version_mismatch", e.transfers.value.single().error)
+        assertTrue(host.sinks.isEmpty())
+        assertEquals(2, drive.calls.count { it.endsWith("/versions") })
+        drive.onCall = { null }
+        e.retry(e.transfers.value.single().id)
+        settle()
+        assertArrayEquals(pattern(300), host.saved.single().out!!.toByteArray())
+    }
+
+    @Test fun `las marcas que no se pudieron guardar se reintentan`() = runTest {
+        val a = drive.folder(Ids.root, "A", epoch = 3)
+        host.diskFull = true
+        val e = opened()
+        assertNull(host.floors)
+        host.diskFull = false
+        e.openFolder(a)
+        settle()
+        assertEquals(3L, FloorMarks.parse(Ids.user.toString(), host.floors!!).epochs[a])
+    }
+
+    @Test fun `cancelar con todo escrito no deja nada`() = runTest {
+        val f = drive.file(Ids.root, "f", pattern(5000))
+        val e = opened()
+        host.onClose = { e.transfers.value.firstOrNull()?.let { e.cancel(it.id) } }
+        e.save(f, "f", SaveMode.DOWNLOAD)
+        settle()
+        assertTrue(e.transfers.value.isEmpty())
+        assertTrue(host.saved.isEmpty())
+        assertFalse(host.sinks.single().committed)
+        assertTrue(host.sinks.single().aborted)
+    }
+
+    @Test fun `cancelar mientras se publica la deja terminar`() = runTest {
+        val f = drive.file(Ids.root, "f", pattern(5000))
+        val e = opened()
+        host.onCommit = { e.cancel(e.transfers.value.single().id) }
+        e.save(f, "f", SaveMode.DOWNLOAD)
+        settle()
+        assertEquals(1, host.saved.size)
+        assertFalse(host.sinks.single().aborted)
+        assertTrue(e.transfers.value.isEmpty())
+    }
+
+    @Test fun `cerrar la sesion mientras se publica para otra app borra el temporal`() = runTest {
+        val f = drive.file(Ids.root, "f", pattern(5000))
+        val e = opened()
+        host.onCommit = { e.close() }
+        e.save(f, "f", SaveMode.OPEN)
+        settle()
+        assertTrue(host.saved.isEmpty())
+        assertTrue(host.sinks.single().aborted)
+    }
 }

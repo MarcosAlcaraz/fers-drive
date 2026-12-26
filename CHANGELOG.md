@@ -15,6 +15,11 @@ All notable changes to this project are documented in this file. The format foll
 - Web app: `/folders/<id>#item=<id>` opens an item of a folder and `#select=<id>` selects it. Going back or to another page closes an open preview.
 - Android app: full-screen video. Videos stop when the app locks or you switch accounts.
 
+### Fixed
+
+- Android app: on Android 8 and 9, downloads with the same name can no longer overwrite each other or an existing file.
+- Android app: a file waiting for "Open with" or "Share" behind the app lock is deleted, not opened, if you sign out, the session changes or the account is removed.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
