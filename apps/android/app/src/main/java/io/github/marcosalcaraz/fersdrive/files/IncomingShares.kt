@@ -35,6 +35,9 @@ class IncomingShares(private val context: Context) {
     class Batch(val id: String, val files: List<SharedFile>, val truncated: Boolean) {
         @Volatile var accountId: String? = null
         @Volatile var delivered = false
+
+        /** Quizá lo suba el explorador nativo: a la web, todavía no. */
+        @Volatile var routing = false
         /** La web ya leyó algo de este lote (o lo liberó): no se le vuelve a mandar. */
         @Volatile var acknowledged = false
     }
@@ -170,7 +173,7 @@ class IncomingShares(private val context: Context) {
     /** Lotes de la cuenta que la web aún no ha empezado a leer. */
     @Synchronized
     fun unacknowledgedFor(accountId: String): List<Batch> =
-        batches.values.filter { it.accountId == accountId && !it.acknowledged }
+        batches.values.filter { it.accountId == accountId && !it.acknowledged && !it.routing }
 
     @Synchronized
     fun unassigned(): List<Batch> = batches.values.filter { it.accountId == null }

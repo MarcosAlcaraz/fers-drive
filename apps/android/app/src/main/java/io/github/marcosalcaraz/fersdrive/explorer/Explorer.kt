@@ -18,8 +18,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -59,6 +62,23 @@ interface ExplorerHost {
 
     /** El servidor ya no acepta la sesión con la que se abrió. */
     fun sessionLost()
+
+    /** «Copia de …» en el idioma de la app; desde cualquier hilo. */
+    fun copyName(name: String): String
+
+    // --- Subidas ---------------------------------------------------------------------------
+
+    /** Registro cifrado de la cola, o null si no hay. */
+    suspend fun loadUploads(): ByteArray?
+
+    /** null lo borra. Escribe en orden. */
+    suspend fun saveUploads(sealed: ByteArray?)
+
+    /** El archivo de una subida anterior; sus métodos dicen si aún se puede leer. */
+    fun source(ref: String): UploadSource
+
+    /** Ya no hace falta leer [ref]; [inUse] son las que sí. */
+    fun release(ref: String, inUse: Set<String>)
 }
 
 enum class Step {
@@ -94,6 +114,14 @@ data class ExplorerUi(
     /** `keyring_*`: el llavero no es de fiar; lo propio se sigue leyendo. */
     val keyringError: String? = null,
 )
+
+/** Una carpeta en el selector de destino. */
+class Browsed(val state: FolderState, val folder: Id, val crumbs: List<Crumb>, val folders: List<Row>)
+
+/** Lo que hay en marcha, para el servicio en primer plano. */
+data class Activity(val uploading: Boolean, val downloading: Boolean, val done: Long, val total: Long) {
+    val any get() = uploading || downloading
+}
 
 class FileMeta(val size: Long, val mime: String?)
 
@@ -135,7 +163,8 @@ class Explorer(
 
     @Volatile private var closed = false
     @Volatile private var tree: DriveTree? = null
-    private var rootId: Id? = null
+    var rootId: Id? = null
+        private set
     private val stack = ArrayList<Id>()
 
     private val scroll = HashMap<Id, Pair<Int, Int>>()
@@ -148,7 +177,125 @@ class Explorer(
         if (folder in stack) scroll[folder] = index to offset
     }
 
-    val downloading get() = running.isNotEmpty()
+    /** Tiene transferencias que cerrarlo cortaría. */
+    val busy get() = running.isNotEmpty() || uploads.busy || changes.ui.value?.running == true
+
+    // --- Cambios y subidas -----------------------------------------------------------------
+
+    private val link = object : DriveLink {
+        private val self = this@Explorer
+        override val api get() = self.api
+        override val tree get() = checkNotNull(self.tree)
+        override val io get() = self.io
+        override val work get() = self.work
+        override suspend fun resync() = self.resync()
+        override suspend fun freshen() = self.freshen()
+        override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
+        override fun changed() = self.changed()
+        override fun errorOf(e: Exception) = self.errorOf(e)
+        override fun lost() = self.lost()
+    }
+    internal val changes = Changes(link, scope, host::copyName)
+    internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
+    val change get() = changes.ui
+    val uploadsUi get() = uploads.ui
+
+    private val _selection = MutableStateFlow<Set<Id>>(emptySet())
+
+    /** Elementos marcados de la carpeta que se ve. */
+    val selection = _selection.asStateFlow()
+
+    fun select(ids: Set<Id>) {
+        _selection.value = ids
+    }
+
+    private val _shared = MutableStateFlow<List<Picked>?>(null)
+
+    /** Compartido desde otra app, a la espera de que se elija la carpeta. */
+    val shared = _shared.asStateFlow()
+
+    fun offer(files: List<Picked>) {
+        if (!closed) _shared.update { it.orEmpty() + files }
+    }
+
+    /** Sube lo compartido a [folder]; null lo descarta. */
+    fun takeShared(folder: Id?) {
+        val files = _shared.value ?: return
+        _shared.value = null
+        if (folder != null) uploads.add(folder) { Gathered(files) }
+    }
+
+    private var painting: Job? = null
+
+    /** Muchos cambios seguidos pintan una vez. */
+    private fun changed() {
+        unlisted = true
+        if (painting?.isActive == true) return
+        painting = scope.launch {
+            delay(300)
+            if (unlisted) list()
+        }
+    }
+
+    /** Lanza el error de una sincronización empezada después de llamar. */
+    private suspend fun resync() {
+        // Una en curso pudo empezar antes del cambio.
+        syncing?.join()
+        refresh()
+        syncing?.join()
+        _ui.value.error?.let { throw if (it.code == "network") IOException("network") else it }
+    }
+
+    private var pendingAt = 0L
+
+    private suspend fun freshen() {
+        val t = checkNotNull(tree)
+        val now = System.nanoTime()
+        val old = pendingAt == 0L || now - pendingAt > FRESH_NANOS
+        if (old || keyringStale) resync()
+        _ui.value.keyringError?.let { throw LoginError(it) }
+        // Sin llavero no se conocen los suelos.
+        if (keyringStale) throw IOException("keyring")
+        if (!old) return
+        val pending = withContext(io) { api.pendingRotations() }
+        withContext(work) { t.pendingRotations = pending }
+        pendingAt = now
+    }
+
+    /** Carpetas de [folder] para elegir destino, sin las de [hidden]. */
+    suspend fun browse(folder: Id?, hidden: Set<Id>): Browsed {
+        val t = checkNotNull(tree)
+        val at = folder ?: checkNotNull(rootId)
+        val l = withContext(work) {
+            val l = read(t, at, Sort())
+            Listing(l.state, l.crumbs, l.rows.filter { it.folder && it.id !in hidden && it.name is NodeName.Known })
+        }
+        return Browsed(l.state, at, l.crumbs, l.rows)
+    }
+
+    /** Transferencias en marcha: todas las subidas y las descargas grandes. */
+    val activity: Flow<Activity> = combine(uploads.ui, _transfers) { up, down ->
+        val big = down.filter { it.error == null && (it.size ?: 0) >= BIG_DOWNLOAD }
+        val sending = up.active || up.preparing
+        Activity(
+            sending,
+            big.isNotEmpty(),
+            (if (sending) up.sentBytes else 0) + big.sumOf { it.done },
+            (if (sending) up.totalBytes else 0) + big.sumOf { it.size ?: 0 },
+        )
+    }
+
+    /** «Detener» o el límite de Android: nada se pierde, y las subidas quedan en pausa. */
+    fun halt(reason: String) {
+        uploads.pauseAll(reason)
+        for ((id, r) in running.toMap()) {
+            if ((_transfers.value.firstOrNull { it.id == id }?.size ?: 0) < BIG_DOWNLOAD || !stop(r)) continue
+            change(id) { it.copy(error = reason) }
+        }
+    }
+
+    /** De nuevo a la vista: sigue lo que paró el límite de Android. */
+    fun resumed() = uploads.resumeAll(TIME_LIMIT)
 
     // --- Abrir y desbloquear ---------------------------------------------------------------
 
@@ -244,6 +391,9 @@ class Explorer(
 
     private var syncing: Job? = null
     private var synced = false
+
+    /** La cola de antes de cerrarse la app ya se recuperó. */
+    private var restored = false
     private var keyringVersion = -1L
 
     /** Alguna página anunció otro llavero y aún no se ha releído. */
@@ -266,9 +416,14 @@ class Explorer(
                         if (++pages > DriveTree.MAX_PAGES) throw LoginError("bad_response")
                         val since = withContext(work) { t.since }
                         page = withContext(io) { api.sync(since) }
-                        if (withContext(work) { t.apply(page) }) unlisted = true
                         // Cada página, no solo la última: basta un anuncio para releerlo.
                         if (page.prefsVersion != keyringVersion) keyringStale = true
+                        val outdated = keyringStale
+                        val news = withContext(work) {
+                            if (outdated) t.floors.outdated()
+                            t.apply(page)
+                        }
+                        if (news) unlisted = true
                     } while (page.hasMore)
                 } finally {
                     withContext(NonCancellable + work) { t.prune() }
@@ -278,6 +433,11 @@ class Explorer(
                 failedMetas.clear()
                 _ui.value = _ui.value.copy(refreshing = false, error = null)
                 if (unlisted || _ui.value.state != FolderState.READY) list()
+                if (!restored) {
+                    restored = true
+                    uploads.restore()
+                }
+                uploads.resumeAll("network")
             } catch (e: Exception) {
                 val error = errorOf(e)
                 when {
@@ -400,9 +560,12 @@ class Explorer(
     private fun show(folder: Id, l: Listing) {
         if (closed || stack.lastOrNull() != folder) return
         _ui.value = _ui.value.copy(folder = folder, state = l.state, crumbs = l.crumbs, rows = l.rows)
+        // Lo que ya no está no sigue marcado.
+        if (_selection.value.isNotEmpty()) _selection.update { old -> l.rows.mapNotNullTo(HashSet()) { r -> r.id.takeIf { it in old } } }
     }
 
     private fun changeFolder() {
+        _selection.value = emptySet()
         val folder = stack.last()
         _ui.value = _ui.value.copy(folder = folder, state = FolderState.LOADING, crumbs = emptyList(), rows = emptyList())
         list()
@@ -526,7 +689,8 @@ class Explorer(
                 if (!me.publication.published || mode != SaveMode.DOWNLOAD) target?.let { outer.launch(io) { it.abort() } }
                 throw e
             } catch (_: Cancelled) {
-                _transfers.update { list -> list.filter { it.id != id } }
+                // Una detenida se queda, para poder repetirla.
+                _transfers.update { list -> list.filter { it.id != id || it.error != null } }
             } catch (e: Exception) {
                 val error = errorOf(e)
                 if (error.status == 401) lost() else change(id) { it.copy(error = error.code) }
@@ -550,12 +714,9 @@ class Explorer(
             return v.takeIf { withContext(work) { (t.node(node) ?: throw LoginError("not_found")).version } == v.id }
         }
         ask()?.let { return it }
-        // Una en curso pudo empezar antes del cambio.
-        syncing?.join()
-        refresh()
-        syncing?.join()
+        resync()
         ask()?.let { return it }
-        throw _ui.value.error ?: LoginError("version_mismatch")
+        throw LoginError("version_mismatch")
     }
 
     private fun change(id: Int, block: (Transfer) -> Transfer) =
@@ -602,15 +763,21 @@ class Explorer(
         host.sessionLost()
     }
 
-    /** Para todo y borra claves y datos. [keepFloors]: guardar las marcas que falten. */
-    fun close(keepFloors: Boolean = true) {
+    /**
+     * Para todo y borra claves y datos. [keepFloors]: guardar las marcas que falten. [forget]: la cuenta
+     * sale de este teléfono y sus subidas no se reanudarán.
+     */
+    fun close(keepFloors: Boolean = true, forget: Boolean = false) {
         if (closed) return
-        dispose(keepFloors)
+        dispose(keepFloors, forget)
         _ui.value = ExplorerUi(Step.ENDED)
     }
 
-    private fun dispose(keepFloors: Boolean = true) {
+    private fun dispose(keepFloors: Boolean = true, forget: Boolean = false) {
         closed = true
+        uploads.close(forget)
+        _selection.value = emptySet()
+        _shared.value = null
         running.values.toList().forEach(::stop)
         scope.cancel()
         _transfers.value = emptyList()
@@ -636,9 +803,14 @@ class Explorer(
         else -> LoginError("internal")
     }
 
-    private companion object {
-        const val BATCH = 200
-        const val MAX_METAS = 2000
-        val MIME = Regex("^[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}$")
+    internal companion object {
+        private const val BATCH = 200
+        const val TIME_LIMIT = "time_limit"
+
+        /** Las menores acaban enseguida: no arrancan el servicio. */
+        const val BIG_DOWNLOAD = 8L shl 20
+        private const val FRESH_NANOS = 10_000_000_000L
+        private const val MAX_METAS = 2000
+        private val MIME = Regex("^[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}$")
     }
 }

@@ -50,6 +50,10 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
     }
 
+    private val uploadOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) { app.onUploadsPicked(listOfNotNull(it)) }
+    private val uploadMany = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { app.onUploadsPicked(it) }
+    private val uploadFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { app.onUploadsPicked(listOfNotNull(it)) }
+
     private val createKit = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
         app.onKitDestination(it)
     }
@@ -106,6 +110,7 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         app.checkForUpdate()
         // En segundo plano pudo cambiar la sesión.
         app.explorers.ensure()
+        app.explorers.resumed()
     }
 
     override fun onResume() {
@@ -187,6 +192,16 @@ class MainActivity : AppCompatActivity(), ActivityHost {
             fileCallback = null
             false
         }
+    }
+
+    override fun pickUploads(folder: Boolean, multiple: Boolean): Boolean = try {
+        if (folder) uploadFolder.launch(null)
+        else (if (multiple) uploadMany else uploadOne).launch(arrayOf("*/*"))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
     }
 
     override fun createTextDocument(name: String): Boolean = try {

@@ -9,6 +9,7 @@ import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.account.Account
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.files.PhoneFiles
 import io.github.marcosalcaraz.fersdrive.files.SaveTarget
 import io.github.marcosalcaraz.fersdrive.files.SaveTargets
 import io.github.marcosalcaraz.fersdrive.login.CookieJar
@@ -20,8 +21,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,6 +52,10 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     val visiting = _visiting.asStateFlow()
 
     private val floors = FloorStore(File(controller.app.filesDir, "floors"))
+
+    /** Cola de subidas de cada cuenta, cifrada con sus claves. */
+    private val queues = AccountFiles(File(controller.app.filesDir, "uploads"))
+    val phone = PhoneFiles(controller.app)
 
     /** Lo que aún falta por escribir de cada descarga, para no contar dos veces el mismo hueco. */
     private val reserved = ConcurrentHashMap<FileSink, Long>()
@@ -92,11 +100,15 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         )
         val watch = controller.scope.launch {
             // La web de debajo se calla cuando el explorador la tapa.
-            explorer.ui.map { it.step }.distinctUntilChanged().collect { controller.pool.get(id)?.let(controller::applyMediaHold) }
+            launch { explorer.ui.map { it.step }.distinctUntilChanged().collect { controller.pool.get(id)?.let(controller::applyMediaHold) } }
+            explorer.activity.distinctUntilChanged().conflate().collect {
+                controller.onNativeActivity(id, it)
+                delay(1000)
+            }
         }
         live[id] = Entry(explorer, watch)
         while (live.size > MAX_LIVE) {
-            val victim = live.entries.firstOrNull { it.key != id && !it.value.explorer.downloading } ?: break
+            val victim = live.entries.firstOrNull { it.key != id && !it.value.explorer.busy } ?: break
             close(victim.key)
         }
         publish()
@@ -108,10 +120,11 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     }
 
     /** Cierra y borra claves y datos de la memoria. */
-    fun close(id: String, keepFloors: Boolean = true) {
+    fun close(id: String, keepFloors: Boolean = true, forget: Boolean = false) {
         val e = live.remove(id) ?: return
         e.watch.cancel()
-        e.explorer.close(keepFloors)
+        e.explorer.close(keepFloors, forget)
+        controller.onNativeActivity(id, null)
         publish()
         visits.remove(id)
         _visiting.value -= id
@@ -119,8 +132,38 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     }
 
     fun remove(id: String) {
-        close(id, keepFloors = false)
+        close(id, keepFloors = false, forget = true)
         controller.scope.launch(vaultIo) { floors.delete(id) }
+        forget(id)
+    }
+
+    /** Sesión cerrada o cuenta quitada: tampoco se reanudará ninguna subida. */
+    fun forget(id: String) {
+        close(id, forget = true)
+        controller.scope.launch(vaultIo) {
+            queues.delete(id)
+            releaseUnused()
+        }
+    }
+
+    /** Sin ninguna cola guardada ni en marcha, no hay archivo que haga falta seguir leyendo. */
+    private suspend fun releaseUnused() {
+        if (!queues.isEmpty() || withContext(Dispatchers.Main) { live.values.any { it.explorer.busy } }) return
+        phone.releaseAll()
+    }
+
+    /** Para lo que está en marcha en todas las cuentas; se puede seguir después. */
+    fun halt(reason: String) = live.values.forEach { it.explorer.halt(reason) }
+
+    /** La app vuelve a verse. */
+    fun resumed() = live.values.forEach { it.explorer.resumed() }
+
+    /** El explorador de la cuenta, si se abre sin pedir nada; espera al desbloqueo. */
+    suspend fun ready(id: String): Explorer? {
+        controller.lock.locked.first { !it }
+        ensure()
+        val e = _open.value[id] ?: return null
+        return e.takeIf { e.ui.map { it.step }.first { it != Step.OPENING } == Step.READY }
     }
 
     fun keysStored(id: String) {
@@ -128,7 +171,11 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     }
 
     /** Restos de cuentas quitadas a medias. */
-    fun retain(ids: Set<String>) = floors.retain(ids)
+    suspend fun retain(ids: Set<String>) {
+        floors.retain(ids)
+        queues.retain(ids)
+        releaseUnused()
+    }
 
     /** Tras restaurar un respaldo del servidor: olvida suelos y contadores de todas las cuentas. */
     fun forgetFloors() {
@@ -244,6 +291,20 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         }
 
         override fun sessionLost() = controller.onExplorerSessionLost(account)
+
+        override fun copyName(name: String) = controller.app.getString(R.string.explorer_copy_name, name)
+
+        override suspend fun loadUploads() = withContext(vaultIo) { queues.load(account.id) }
+        override suspend fun saveUploads(sealed: ByteArray?) = withContext(vaultIo) {
+            if (sealed == null) queues.delete(account.id) else queues.save(account.id, sealed)
+            Unit
+        }
+        override fun source(ref: String) = phone.source(ref)
+        override fun release(ref: String, inUse: Set<String>) {
+            // Dos cuentas pueden estar subiendo el mismo archivo.
+            val all = live.values.flatMapTo(HashSet(inUse)) { it.explorer.uploads.refs }
+            controller.scope.launch(vaultIo) { phone.release(ref, all) }
+        }
     }
 
     private inner class Sink(val target: SaveTarget, val mode: SaveMode, val mime: String) : FileSink {

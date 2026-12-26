@@ -39,6 +39,7 @@ import linkJson from '../test-vectors/link.json' with { type: 'json' };
 import accountJson from '../test-vectors/account.json' with { type: 'json' };
 import treeJson from '../test-vectors/tree.json' with { type: 'json' };
 import handoffJson from '../test-vectors/handoff.json' with { type: 'json' };
+import androidJson from '../test-vectors/android-write.json' with { type: 'json' };
 import sealedJson from '../test-vectors/sealed.json' with { type: 'json' };
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
@@ -285,6 +286,70 @@ describe.skipIf(WRITE)('vectores propios (apertura)', () => {
     expect(await decryptVersionMeta(cvk, v.blobId, b(v.encVmeta))).toEqual(t.vmeta);
     const prefs = await decryptPrefs(mk, t.userId, b(t.prefs.enc));
     expect(prefs).toEqual({ counter: 1, prefs: { v: 3, epochs: t.prefs.epochs } });
+  });
+
+  it('app Android: abre lo que escribe sobre ese mismo árbol', async () => {
+    const t = treeJson;
+    const a = androidJson;
+    const b = (s: string) =>
+      Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+    const [root, folder, file] = t.sync.nodes as [
+      (typeof t.sync.nodes)[0],
+      (typeof t.sync.nodes)[0],
+      (typeof t.sync.nodes)[0],
+    ];
+    const rootNk = await unwrapRootNodeKey(h(t.mkHex), b(root.wrappedKey), {
+      userId: t.userId,
+      nodeId: root.id,
+    });
+    const open = (
+      parent: Uint8Array,
+      wrapped: string,
+      child: string,
+      parentId: string,
+      epoch = 0,
+    ) => unwrapNodeKey(parent, b(wrapped), { childId: child, parentId, epoch });
+    const folderNk = await open(rootNk, folder.wrappedKey, folder.id, root.id, folder.keyEpoch);
+    const fileNk = await open(folderNk, file.wrappedKey, file.id, folder.id, file.keyEpoch);
+    const nks: Record<string, [Uint8Array, number]> = { [file.id]: [fileNk, file.keyEpoch] };
+
+    for (const [n, parent, parentNode] of [
+      [a.folder, rootNk, root],
+      [a.file, folderNk, folder],
+      [a.copy, rootNk, root],
+    ] as const) {
+      expect([n.parentId, n.parentKeyEpoch]).toEqual([parentNode.id, parentNode.keyEpoch]);
+      const nk = await open(parent, n.wrappedKey, n.id, n.parentId);
+      expect((await decryptNodeMeta(nk, n.id, b(n.encMeta))).name).toBe(n.name);
+      nks[n.id] = [nk, 0];
+    }
+    expect(a.rename.keyEpoch).toBe(file.keyEpoch);
+    expect((await decryptNodeMeta(fileNk, file.id, b(a.rename.encMeta))).name).toBe(a.rename.name);
+    expect(a.move).toMatchObject({ expectedParentId: folder.id, parentId: root.id });
+    expect(toHex(await open(rootNk, a.move.wrappedKey, file.id, root.id, a.move.keyEpoch))).toBe(
+      toHex(fileNk),
+    );
+    const copied = await unwrapContentKey(nks[a.copy.id]![0], b(a.copy.wrappedCvk), {
+      versionId: a.copy.versionId,
+      nodeId: a.copy.id,
+      epoch: 0,
+    });
+    expect(toHex(copied)).toBe(t.cvkHex);
+
+    for (const v of a.versions) {
+      const [nk, epoch] = nks[v.nodeId]!;
+      expect(v.keyEpoch).toBe(epoch);
+      const ctx = { versionId: v.id, nodeId: v.nodeId, epoch };
+      const cvk = await unwrapContentKey(nk, b(v.wrappedCvk), ctx);
+      expect(await decryptVersionMeta(cvk, v.blobId, b(v.encVmeta))).toEqual(v.vmeta);
+      const blob = h(v.blobHex);
+      expect(blob.length).toBe(v.cipherSize);
+      const keys = await deriveContentKeys(cvk, v.blobId);
+      const plain = await collect(
+        streamOf(blob, 77).pipeThrough(createDecryptStream(keys, { realSize: v.vmeta.size })),
+      );
+      expect(toHex(plain)).toBe(v.plainHex);
+    }
   });
 
   it('descifra los blobs de archivo y recupera el claro', async () => {

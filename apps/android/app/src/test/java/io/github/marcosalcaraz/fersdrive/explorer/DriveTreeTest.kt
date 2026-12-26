@@ -399,4 +399,14 @@ class DriveTreeTest : CryptoTestBase() {
         assertFalse(FloorStore(file).save("0123456789abcdef", "{}"))
         file.delete()
     }
+
+    @Test fun `sin llavero al dia no se escribe`() {
+        val a = drive.folder(Ids.root, "A")
+        sync()
+        assertEquals("keyring_stale", code { tree.newFolder(a, Id.random(), "x") })
+        tree.loadKeyring(null)
+        tree.newFolder(a, Id.random(), "x")
+        tree.floors.outdated()
+        assertEquals("keyring_stale", code { tree.newFolder(a, Id.random(), "x") })
+    }
 }

@@ -297,7 +297,7 @@ class ExplorerTest : CryptoTestBase() {
         assertEquals("image/png", sink.mime)
         assertEquals(SaveMode.OPEN, sink.mode)
         assertTrue(e.transfers.value.isEmpty())
-        assertFalse(e.downloading)
+        assertFalse(e.busy)
     }
 
     @Test fun `bloqueada no empieza, y lo que ya bajaba termina`() = runTest {
@@ -358,7 +358,7 @@ class ExplorerTest : CryptoTestBase() {
         settle()
         assertTrue(e.transfers.value.isEmpty())
         assertTrue(host.saved.isEmpty())
-        assertFalse(e.downloading)
+        assertFalse(e.busy)
     }
 
     @Test fun `como mucho dos a la vez y sin repetir`() = runTest {
@@ -527,5 +527,29 @@ class ExplorerTest : CryptoTestBase() {
         settle()
         assertTrue(host.saved.isEmpty())
         assertTrue(host.sinks.single().aborted)
+    }
+
+    @Test fun `detener deja las descargas grandes para repetir y no toca las pequenas`() = runTest {
+        val big = drive.file(Ids.root, "grande.bin", ByteArray(9 shl 20))
+        val e = opened()
+        drive.onBlob = { e.halt("stopped") }
+        e.save(big, "grande.bin", SaveMode.DOWNLOAD)
+        settle()
+        val t = e.transfers.value.single()
+        assertEquals("stopped", t.error)
+        assertFalse(host.sinks.single().committed)
+        assertFalse(e.busy)
+        drive.onBlob = {}
+        e.retry(t.id)
+        settle()
+        assertTrue(host.sinks.last().committed)
+        assertEquals(0, e.transfers.value.size)
+        val small = drive.file(Ids.root, "chico.bin")
+        e.refresh()
+        settle()
+        drive.onBlob = { e.halt("stopped") }
+        e.save(small, "chico.bin", SaveMode.DOWNLOAD)
+        settle()
+        assertTrue(host.sinks.last().committed)
     }
 }
