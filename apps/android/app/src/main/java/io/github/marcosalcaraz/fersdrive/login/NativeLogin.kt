@@ -37,7 +37,9 @@ interface LoginHost {
     fun transport(): LoginTransport
     fun show(ui: LoginUi?)
     fun sendEvent(name: String, payload: JSONObject): Boolean
-    suspend fun installCookies(setCookies: List<String>)
+
+    /** Comprueba [current] antes de cada escritura: un intento anulado no pisa una sesión posterior. */
+    suspend fun installCookies(setCookies: List<String>, current: () -> Boolean)
 
     /**
      * Borra la cookie de sesión del perfil y las claves guardadas, solo si la sesión del perfil es
@@ -194,7 +196,7 @@ class NativeLogin(
         } finally {
             user.close()
         }
-        if (flow === f) host.installCookies(f.cookies)
+        if (flow === f) host.installCookies(f.cookies) { flow === f }
         if (flow !== f) {
             // La cuenta se cerró o la página cambió entretanto.
             memzero(mk)

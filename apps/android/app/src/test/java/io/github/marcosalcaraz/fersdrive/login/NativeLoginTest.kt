@@ -43,8 +43,9 @@ class NativeLoginTest : CryptoTestBase() {
             return bridge
         }
         var onInstall: suspend () -> Unit = {}
-        override suspend fun installCookies(setCookies: List<String>) {
+        override suspend fun installCookies(setCookies: List<String>, current: () -> Boolean) {
             onInstall()
+            if (!current()) return
             installed = setCookies
         }
         override fun clearSession(session: String) {
@@ -331,9 +332,12 @@ class NativeLoginTest : CryptoTestBase() {
         host.onInstall = { gate.await() }
         signIn()
         login.close()
+        // Otra sesión se abre antes de que siga la instalación pendiente: ni la pisa ni la borra.
+        host.installed = other
         gate.complete(Unit)
-        // La instalación pendiente se deshace al terminar.
-        assertClean()
+        run()
+        assertEquals(other, host.installed)
+        assertEquals("logout", server.calls.last())
 
         host.onInstall = {}
         signIn()

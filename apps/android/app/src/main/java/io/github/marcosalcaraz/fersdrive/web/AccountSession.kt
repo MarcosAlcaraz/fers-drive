@@ -141,9 +141,11 @@ class AccountSession(
 
     override fun sendEvent(name: String, payload: JSONObject) = bridge.sendEvent(name, payload)
 
-    override suspend fun installCookies(setCookies: List<String>) {
+    override suspend fun installCookies(setCookies: List<String>, current: () -> Boolean) {
         val manager = cookies
         for (c in setCookies) {
+            // Las escrituras se aplican en el orden en que se piden, siempre desde el hilo principal.
+            if (!current()) return
             suspendCancellableCoroutine { done -> manager.setCookie(account.origin, c) { done.resume(Unit) } }
         }
         withContext(Dispatchers.IO) { manager.flush() }
