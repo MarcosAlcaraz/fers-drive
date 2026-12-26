@@ -986,6 +986,31 @@ async function sweepExplorer(
   await p.getByRole('combobox').blur();
 }
 
+test('app nativa simulada: el botón de actualizar cabe sin sesión en teléfonos estrechos', async ({
+  browser,
+}) => {
+  const ctx = await phone(browser, { userAgent: NATIVE_UA });
+  await ctx.addInitScript(installFakeNative, {});
+  const p = await ctx.newPage();
+  for (const width of [320, 360, 393, 412]) {
+    await p.setViewportSize({ width, height: 800 });
+    await p.goto('/login');
+    await expect.poll(async () => (await sentOf(p)).map((m) => m.type)).toContain('hello');
+    await p.evaluate(() =>
+      (window as unknown as { __fakeEmit: (d: unknown) => void }).__fakeEmit({
+        v: 1,
+        type: 'event',
+        event: 'update.available',
+        version: '9.9.9',
+      }),
+    );
+    await expect(p.getByTestId('native-update')).toBeInViewport({ ratio: 1 });
+    await shot(p, `update-login-${width}`);
+    await expectNoHorizontalScroll(p, `actualizar sin sesión a ${width} px`);
+  }
+  await ctx.close();
+});
+
 test('sin scroll horizontal con nombres largos en anchos reales (es/en, lista y cuadrícula)', async ({
   browser,
 }) => {

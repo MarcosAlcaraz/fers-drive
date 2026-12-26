@@ -1850,6 +1850,27 @@
     display: none;
   }
 
+  /* La marca cede sitio (nombre con «…») antes que los botones; después, los selectores. */
+  .fd-header {
+    flex-wrap: nowrap;
+  }
+
+  .fd-brand {
+    flex: 0 1000 auto;
+    min-width: 52px;
+  }
+
+  .fd-header__actions,
+  .fd-header__actions .fd-field {
+    min-width: 0;
+  }
+
+  .fd-header__actions .fd-select {
+    width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+
   .fd-search {
     height: 44px;
   }

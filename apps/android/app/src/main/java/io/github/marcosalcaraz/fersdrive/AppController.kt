@@ -549,25 +549,32 @@ class AppController(val app: Application) {
         if (updateJob?.isActive == true) return
         updateJob = scope.launch {
             loaded.first { it }
-            if (!settings.snapshot().updateCheck) return@launch
-            val now = System.currentTimeMillis()
-            if (UpdateChecker.shouldCheck(settings.lastUpdateCheck(), now)) {
-                try {
-                    val found = withContext(Dispatchers.IO) {
-                        UpdateChecker.check(BuildConfig.UPDATE_REPO, BuildConfig.VERSION_NAME, userAgent)
-                    }
-                    settings.setUpdateResult(now, found?.tag, found?.url)
-                } catch (_: Http.Status) {
-                    // GitHub respondió (p. ej. 403/429): se espera a la siguiente ventana.
-                    settings.setLastUpdateCheck(now)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // Sin red: se reintenta la próxima vez que se abra la app.
-                }
+            try {
+                refreshUpdate()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Sin red o sin poder guardar: se reintenta la próxima vez que se abra la app.
             }
-            setUpdate(settings.cachedUpdate()?.takeIf { isNewer(it.first) })
         }
+    }
+
+    private suspend fun refreshUpdate() {
+        if (!settings.snapshot().updateCheck) return
+        setUpdate(settings.cachedUpdate()?.takeIf { isNewer(it.first) })
+        val now = System.currentTimeMillis()
+        if (!UpdateChecker.shouldCheck(settings.lastUpdateCheck(), now)) return
+        val found = try {
+            withContext(Dispatchers.IO) {
+                UpdateChecker.check(BuildConfig.UPDATE_REPO, BuildConfig.VERSION_NAME, userAgent)
+            }
+        } catch (_: Http.Status) {
+            // GitHub respondió (p. ej. 403/429): se espera a la siguiente ventana.
+            settings.setLastUpdateCheck(now)
+            return
+        }
+        settings.setUpdateResult(now, found?.tag, found?.url)
+        setUpdate(found?.let { it.tag to it.url })
     }
 
     fun setUpdateCheck(enabled: Boolean) {
