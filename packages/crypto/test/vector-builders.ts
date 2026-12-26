@@ -8,6 +8,7 @@ import { fromHex, toHex } from '../src/bytes.js';
 import { createEncryptStream, deriveContentKeys } from '../src/file.js';
 import {
   AAD,
+  deriveDerivativeKey,
   generateKey,
   wrapContentKey,
   wrapLinkSecret,
@@ -22,11 +23,25 @@ import { deriveRecoveryKeys, formatRecoveryKey, generateRecoveryKey } from '../s
 import {
   generateBoxKeyPair,
   generateIdentity,
+  identityFingerprint,
   signEncryptionKey,
   signGrant,
 } from '../src/identity.js';
-import { encryptNodeMeta, encryptVersionMeta } from '../src/metadata.js';
-import { deriveLinkKeys, wrapLinkNodeKey } from '../src/link.js';
+import {
+  encryptLocal,
+  encryptNodeMeta,
+  encryptPrefs,
+  encryptVersionMeta,
+  padme,
+} from '../src/metadata.js';
+import { deriveLinkKeys, wrapLinkNodeKey, wrapLinkOwnerCopy } from '../src/link.js';
+import {
+  encodeRequestFragment,
+  encryptRequestTitle,
+  requestAuth,
+  requestFragmentSecret,
+  wrapRequestOwnerKey,
+} from '../src/request.js';
 import { randomBytes } from '../src/rng.js';
 import { withDeterministicRandom } from '../src/testing.js';
 import { IDS, collect, pattern, sha256Hex, streamOf } from './helpers.js';
@@ -343,6 +358,83 @@ export async function buildLinkVectors() {
   });
 }
 
+/** Datos de la cuenta y copias del dueño: preferencias, datos locales, enlaces y solicitudes. */
+export async function buildAccountVectors() {
+  return withDeterministicRandom('fd-vectors/account', async () => {
+    const mk = generateKey();
+    const id = await generateIdentity();
+    const req = await generateBoxKeyPair();
+    const linkSecret = generateKey();
+    const kLink = generateKey();
+    const cvk = generateKey();
+    // Orden de claves, escapes, Unicode y números tal como los escribe JSON.stringify.
+    const prefs = {
+      z: 'a/b </c> "ñ" 😀 \\ \u0001\u2028',
+      a: [1, -2.5, 1e21, 1.5e-7, true, null, {}],
+      contacts: { '10': 'x' },
+    };
+    const recent = [{ id: IDS.file, at: 1766534400000 }];
+    const index = 'índice';
+    const title = 'Facturas de «diciembre»';
+    const prefsHex = toHex(await encryptPrefs(mk, IDS.user, prefs, 5));
+    const recentHex = toHex(await encryptLocal(mk, IDS.user, 'recent', recent));
+    const searchIndexHex = toHex(await encryptLocal(mk, IDS.user, 'search-index', index));
+    const linkOwnerHex = toHex(
+      await wrapLinkOwnerCopy(
+        mk,
+        { linkSecret, kLink },
+        { linkId: IDS.link, nodeId: IDS.file, epoch: 3 },
+      ),
+    );
+    const reqOwnerHex = toHex(
+      await wrapRequestOwnerKey(mk, req.secretKey, {
+        requestId: IDS.request,
+        folderId: IDS.folder,
+        epoch: 2,
+      }),
+    );
+    const reqSecret = await requestFragmentSecret(req.secretKey);
+    const reqTitleHex = toHex(await encryptRequestTitle(reqSecret, IDS.request, title));
+    return {
+      ids: IDS,
+      mkHex: toHex(mk),
+      fingerprint: await identityFingerprint(id.signPublicKey, id.encPublicKey),
+      signPublicKeyHex: toHex(id.signPublicKey),
+      encPublicKeyHex: toHex(id.encPublicKey),
+      prefs: { counter: 5, json: JSON.stringify(prefs), encHex: prefsHex },
+      local: {
+        recent: { json: JSON.stringify(recent), encHex: recentHex },
+        searchIndex: { json: JSON.stringify(index), encHex: searchIndexHex },
+      },
+      link: {
+        epoch: 3,
+        linkSecretHex: toHex(linkSecret),
+        kLinkHex: toHex(kLink),
+        ownerCopyHex: linkOwnerHex,
+      },
+      request: {
+        epoch: 2,
+        skReqHex: toHex(req.secretKey),
+        pkReqHex: toHex(req.publicKey),
+        ownerKeyHex: reqOwnerHex,
+        fragment: encodeRequestFragment(req.publicKey, reqSecret),
+        authHex: toHex(await requestAuth(reqSecret)),
+        title,
+        encTitleHex: reqTitleHex,
+      },
+      derivatives: {
+        cvkHex: toHex(cvk),
+        thumbHex: toHex(await deriveDerivativeKey(cvk, 'thumb')),
+        previewHex: toHex(await deriveDerivativeKey(cvk, 'preview')),
+      },
+      padme: [0, 1, 2, 9, 1000, 5000, 2621440, 2 ** 31 + 1, 2 ** 40 + 1, 2 ** 53 - 1].map((n) => [
+        n,
+        padme(n),
+      ]),
+    };
+  });
+}
+
 export const VECTOR_BUILDERS = {
   kdf: buildKdfVectors,
   recovery: buildRecoveryVectors,
@@ -350,4 +442,5 @@ export const VECTOR_BUILDERS = {
   identity: buildIdentityVectors,
   file: buildFileVectors,
   link: buildLinkVectors,
+  account: buildAccountVectors,
 } as const;

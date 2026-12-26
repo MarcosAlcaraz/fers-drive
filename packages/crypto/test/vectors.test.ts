@@ -34,6 +34,7 @@ import envelopesJson from '../test-vectors/envelopes.json' with { type: 'json' }
 import identityJson from '../test-vectors/identity.json' with { type: 'json' };
 import fileJson from '../test-vectors/file.json' with { type: 'json' };
 import linkJson from '../test-vectors/link.json' with { type: 'json' };
+import accountJson from '../test-vectors/account.json' with { type: 'json' };
 import sealedJson from '../test-vectors/sealed.json' with { type: 'json' };
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
@@ -46,6 +47,7 @@ const stored: Record<keyof typeof VECTOR_BUILDERS, unknown> = {
   identity: identityJson,
   file: fileJson,
   link: linkJson,
+  account: accountJson,
 };
 
 async function writeJson(name: string, value: unknown) {

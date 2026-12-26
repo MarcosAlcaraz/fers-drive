@@ -1,0 +1,69 @@
+# App Android nativa: plan
+
+La app Android es hoy una capa fina sobre la web ([android.md](android.md)). El objetivo es que sea **nativa por completo**, con la misma interfaz y las mismas funciones, en Kotlin y Compose sobre la app actual. Se hace por fases: lo que todavía no es nativo sigue abriéndose en la web, como ahora, y cada fase se puede publicar por separado.
+
+Solo Android. La web sigue siendo el cliente de escritorio y del resto de teléfonos.
+
+## Por qué
+
+- **Seguridad**: hoy el servidor entrega en cada visita el código que descifra. En la app nativa ese código va dentro de la APK firmada: un servidor manipulado ya no puede cambiarlo. El beneficio es completo solo cuando ninguna pantalla que maneje claves dependa de la web.
+- Funciones que un WebView no da bien: sin conexión, subidas en segundo plano fiables, copia automática de fotos.
+- Fluidez.
+
+Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual de la app y una segunda implementación del cifrado, que es la parte más delicada.
+
+## Fases
+
+| Fase | Contenido | Sigue en la web |
+| --- | --- | --- |
+| **1. Cifrado, inicio de sesión y desbloqueo** | 1a, 1b y 1c (abajo) | Todo lo demás |
+| **2. Explorador** | Carpetas, búsqueda, subidas y descargas: el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
+| **3. Vista previa** | Fotos, vídeo, PDF y texto | Compartir, papelera, versiones, ajustes, administración |
+| **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera, versiones y ajustes | Administración |
+| **5. Administración** | Panel de administración | Solo la comprobación de Turnstile |
+| **6. Extras** | Sin conexión y copia automática de fotos | Solo la comprobación de Turnstile |
+
+### 1a. Cifrado (hecho)
+
+Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mismos códigos de error y los mismos vectores de prueba. **Todavía no lo usa ninguna pantalla**: la app se comporta igual que antes.
+
+### 1b. Inicio de sesión, TOTP y desbloqueo
+
+- Pantallas nativas de usuario y contraseña, código TOTP y desbloqueo. La derivación de la contraseña ocurre en la app; al servidor solo llega `authKey`, como hoy.
+- La cookie de sesión se guarda en el perfil de WebView de la cuenta (`CookieManager` del perfil), así la web que aún se usa comparte la sesión.
+- **Entrega única de claves a la web**: el worker de la web genera un par X25519 efímero y la app le sella la MK y las claves de identidad, una sola vez por cada inicio de sesión nativo. El hilo principal de la web y el puente solo ven datos sellados. Hace falta porque la web cierra la sesión si no tiene claves en el dispositivo.
+- La entrega solo ocurre justo después de un inicio de sesión que el usuario acaba de hacer en la app, nunca a petición de la web en otro momento. Desaparece cuando ninguna pantalla con claves sea web.
+- En el teléfono, las claves quedan envueltas con una clave de Android Keystore.
+- Quien ya tenga la sesión abierta en la web la conserva; la app le pedirá la contraseña una vez cuando la fase 2 necesite claves nativas.
+
+### 1c. Registro, configuración y recuperación
+
+Alta con invitación, primera configuración, clave de recuperación (mostrar, confirmar y guardar), recuperación y cambio de contraseña.
+
+## Decisiones
+
+- **Kotlin y Compose sobre la app actual**, no una reescritura ni un marco multiplataforma: se conservan cuentas, perfiles, bloqueo, notificación y actualizaciones.
+- **libsodium** mediante lazysodium y JNA para Argon2id, XChaCha20-Poly1305, sealed box, Ed25519 y BLAKE2b; **AES-GCM y HMAC-SHA256** del sistema (`javax.crypto`), que usan la aceleración del procesador. HKDF y el formato de archivo se construyen sobre ellos, como en la web.
+- **Los vectores no se copian**: las pruebas de la app leen `packages/crypto/test-vectors/*.json`. Un cambio de formato en un lado rompe las pruebas del otro.
+- **JSON propio** para los metadatos cifrados: el de Android escapa `/`, no conserva el orden y acepta texto que no es JSON.
+- **Tamaños y contadores** hasta 2^53 − 1, el máximo entero exacto de JavaScript, aunque Kotlin admita más.
+- **Interfaz**: se replica la actual con los mismos textos en español e inglés; sin recursos de Google más allá de los componentes Material.
+
+## Excepción: Turnstile
+
+La comprobación contra robots de Cloudflare solo funciona dentro de una página web. En los servidores que la tengan activada quedará un recuadro web pequeño en el inicio de sesión y el registro, con el origen dedicado que ya existe. Ese recuadro no recibe la contraseña ni ninguna clave: solo devuelve el token. En los servidores sin Turnstile no aparece.
+
+## Riesgos
+
+| Riesgo | Medida |
+| --- | --- |
+| Que las dos implementaciones del cifrado diverjan y un archivo no se pueda abrir | Vectores compartidos byte a byte, pruebas negativas y CI de Android también cuando cambian los vectores |
+| Mientras convivan, un servidor manipulado puede seguir sirviendo una web que robe las claves entregadas | Es el riesgo que ya existe hoy; no empeora. Se reduce en cada fase y termina cuando no quede web con claves |
+| Secretos en memoria: el recolector de Java puede dejar copias y las contraseñas de los campos de texto son cadenas inmutables | Borrado de los buffers propios cuanto antes; se documenta como límite, no como garantía |
+| Argon2id necesita 64 MiB y es lento en teléfonos modestos | Siempre fuera del hilo principal; medir en teléfonos reales en 1b |
+| R8 puede quitar clases que el código nativo busca por su nombre | Reglas explícitas para JNA y lazysodium; probar la APK de release en un teléfono antes de publicar 1b |
+| Dos interfaces que mantener | Una función nueva se decide para ambas en su change; la web manda en textos y comportamiento |
+
+## Pendiente del cifrado para fases posteriores
+
+Se añade cuando lo necesite su pantalla: contenido de miniaturas y vistas previas (fase 2 o 3; la derivación de su clave ya está), aceptar archivos recibidos y rotación de claves (fase 4), y aceptar importaciones desde USB (fase 5; abrir su clave sellada ya está).

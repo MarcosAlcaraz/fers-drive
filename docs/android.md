@@ -65,6 +65,15 @@ La app valida todo de forma estricta (tipo conocido, solo los campos esperados, 
 
 Compartir hacia la app: `ACTION_SEND` y `ACTION_SEND_MULTIPLE` de cualquier tipo (hasta 200 archivos; un texto se sube como `.txt`). Si hay varias cuentas se pregunta a cuál (por defecto, la activa); la app cambia a ella y manda `incoming.files` cuando la web ha dicho `hello`. Tokens y lotes aleatorios, de un solo lote; el permiso sobre las URI dura lo que la actividad que recibió el intent. Un lote solo se vuelve a mandar (tras una recarga) si la web aún no ha leído nada de él. Si el tamaño que declara el proveedor no coincide con lo que hay, la lectura falla con `size_mismatch` en vez de truncar el archivo. Nunca se aceptan URI del propio `FileProvider` de la app.
 
+## Cifrado nativo
+
+`crypto/` es la versión Kotlin de `packages/crypto` (formato v1 de [criptografia.md](criptografia.md)): claves, sobres, identidad, metadatos, enlaces, solicitudes y formato de archivo. Es la base de la app nativa ([plan](app-nativa.md)). **Todavía no lo usa ninguna pantalla**: todo el cifrado sigue ocurriendo en la web.
+
+- libsodium 1.0.20 con lazysodium y JNA; AES-GCM y HMAC con `javax.crypto`. La APK lleva las bibliotecas nativas para `arm64-v8a`, `armeabi-v7a` y `x86_64`.
+- `proguard-rules.pro` conserva JNA y lazysodium: el código nativo busca sus clases por el nombre.
+- Las pruebas JVM usan la libsodium de escritorio y leen `packages/crypto/test-vectors/*.json` directamente. Si cambia el formato, se regeneran allí (`pnpm --filter @fers-drive/crypto vectors:generate`) y se adapta la app en el mismo cambio.
+- La primera llamada carga la biblioteca y Argon2id tarda: nunca en el hilo principal.
+
 ## Compilar
 
 Requisitos: JDK 17 o posterior (probado con 21) y el SDK de Android (plataforma `android-37.2`, build-tools 37). Con `ANDROID_HOME` definido o un `local.properties` con `sdk.dir=…`:
@@ -86,7 +95,7 @@ Quien distribuya su propia compilación debe usar su propia clave y su propio `a
 
 ## CI y publicación
 
-- `.github/workflows/android.yml`: en PR y push que toquen `apps/android/`, verifica el `gradle-wrapper.jar`, ejecuta las pruebas, la lint y construye debug y release sin firmar; sube la APK de depuración como artefacto.
+- `.github/workflows/android.yml`: en PR y push que toquen `apps/android/` o los vectores de `packages/crypto`, verifica el `gradle-wrapper.jar`, ejecuta las pruebas, la lint y construye debug y release sin firmar; sube la APK de depuración como artefacto.
 - `.github/workflows/android-release.yml`: con una etiqueta `android-v<x.y.z>` y solo si la variable del repositorio `FD_PUBLISH_ANDROID` es `true`, construye la release firmada con los secretos `ANDROID_KEYSTORE_B64` (el `.jks` en base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` y `ANDROID_KEY_PASSWORD`, y la adjunta (con su SHA-256) a una GitHub Release. `versionCode = mayor·100000 + menor·100 + parche`.
 
 El aviso de actualizaciones de la app consulta las releases `android-v*` del repositorio de referencia (`UPDATE_REPO` en `app/build.gradle.kts`); una distribución propia debe cambiarlo o dejarlo vacío para desactivarlo.
