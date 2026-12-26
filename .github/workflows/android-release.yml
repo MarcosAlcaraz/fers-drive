@@ -1,0 +1,107 @@
+name: Android release
+
+# Publica una APK firmada como GitHub Release al empujar una etiqueta `android-v<semver>`.
+# Solo corre si la variable del repositorio FD_PUBLISH_ANDROID vale 'true' y con los secretos
+# ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS y ANDROID_KEY_PASSWORD
+# (los añade el propietario; ver docs/android.md).
+
+on:
+  push:
+    tags: ['android-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Signed Android release
+    if: vars.FD_PUBLISH_ANDROID == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: apps/android
+    env:
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Use JDK 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+
+      - name: Version from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#android-v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag must be android-v<major>.<minor>.<patch>" >&2
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$version"
+          if (( minor > 999 || patch > 99 )); then echo "minor <= 999, patch <= 99" >&2; exit 1; fi
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$(( major * 100000 + minor * 100 + patch ))" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the Gradle wrapper
+        run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+
+      - name: Install SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" > /dev/null
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Missing signing secrets" >&2
+            exit 1
+          fi
+          umask 077
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$dir/release.jks"
+          {
+            echo "storeFile=$dir/release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > "$dir/keystore.properties"
+          echo "FD_ANDROID_KEYSTORE_PROPERTIES=$dir/keystore.properties" >> "$GITHUB_ENV"
+
+      - name: Test and build the signed release
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease \
+            -PfdVersionName="$VERSION_NAME" -PfdVersionCode="$VERSION_CODE"
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
+          cp "$apk" "$RUNNER_TEMP/fers-drive-$VERSION_NAME.apk"
+          (cd "$RUNNER_TEMP" && sha256sum "fers-drive-$VERSION_NAME.apk" > "fers-drive-$VERSION_NAME.apk.sha256")
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing"
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/fers-drive-$VERSION_NAME.apk" \
+            "$RUNNER_TEMP/fers-drive-$VERSION_NAME.apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Fer's Drive para Android $VERSION_NAME" \
+            --notes "APK firmada de Fer's Drive para Android $VERSION_NAME. Instálala en el teléfono (permite instalar desde esta fuente). SHA-256 en el archivo .sha256."

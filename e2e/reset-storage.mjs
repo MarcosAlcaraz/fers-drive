@@ -15,6 +15,11 @@ if (process.env.FD_E2E_POOL_DIR) {
   rmSync(process.env.FD_E2E_POOL_DIR, { recursive: true, force: true });
   mkdirSync(process.env.FD_E2E_POOL_DIR, { recursive: true });
 }
+// Raíz de discos (change 20): un disco «sin montar» (subdirectorio vacío del mismo sistema de archivos).
+if (process.env.FD_E2E_DISKS_DIR) {
+  rmSync(process.env.FD_E2E_DISKS_DIR, { recursive: true, force: true });
+  mkdirSync(`${process.env.FD_E2E_DISKS_DIR}/disco9`, { recursive: true });
+}
 const sql = postgres(process.env.FD_DATABASE_URL, { max: 1, onnotice: () => {} });
 try {
   const [row] = await sql`select to_regclass('storage_targets') as t`;

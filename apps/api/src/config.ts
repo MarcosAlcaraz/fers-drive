@@ -183,6 +183,14 @@ const envSchema = z.object({
     emptyToUndefined,
     z.coerce.number().int().min(1).max(3650).default(30),
   ),
+  /**
+   * Días que se conservan los registros técnicos de seguridad (`audit_log`) antes de purgarlos en
+   * el mantenimiento (D-038). Es el número que el admin declara en el aviso de privacidad.
+   */
+  FD_AUDIT_RETENTION_DAYS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(7).max(3650).default(90),
+  ),
   // --- Protección del servidor (change 14) ---
   /** Conexiones TCP abiertas a la vez; las siguientes se cierran al aceptarlas. */
   FD_MAX_CONNECTIONS: z.preprocess(
@@ -262,6 +270,11 @@ const envSchema = z.object({
    * (p. ej. `disco2=/storage/disco2`), ya montadas en el contenedor por el propietario.
    */
   FD_STORAGE_MOUNTS: z.preprocess(emptyToUndefined, z.string().max(4096).optional()),
+  /**
+   * Raíz de discos (change 20, D-039): cada subdirectorio inmediato que sea un punto de montaje es
+   * un disco candidato para el asistente. Vacía = sin raíz de discos (como antes).
+   */
+  FD_DISKS_ROOT: z.preprocess(emptyToUndefined, z.string().max(1024).optional()),
   /** Plazo de una llamada al disco de un destino antes de darlo por colgado (segundos). */
   FD_STORAGE_IO_TIMEOUT_SEC: z.preprocess(
     emptyToUndefined,
@@ -364,6 +377,8 @@ export interface Config {
   uploadOrphanMs: number;
   /** Política por defecto de cuotas y retención (change 07). */
   storagePolicy: StoragePolicy;
+  /** Días que se conservan las filas de `audit_log` (D-038); por defecto 90, mínimo 7. */
+  auditRetentionDays?: number;
   /** Protección del servidor (change 14); sin ella, los valores por defecto. */
   protection?: ServerProtection;
   /** Nodos máximos que puede exponer un enlace público (D-033); por defecto 20 000. */
@@ -377,6 +392,8 @@ export interface Config {
 export interface PoolConfig {
   /** Rutas candidatas para el asistente (nombre → ruta absoluta). */
   mounts: Record<string, string>;
+  /** Raíz de discos (`FD_DISKS_ROOT`, D-039) o null. */
+  disksRoot: string | null;
   ioTimeoutMs: number;
   /** Espera de turno de las descargas antes de `503 server_busy`. */
   ioInteractiveWaitMs: number;
@@ -502,6 +519,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       'FD_STORAGE_MOUNTS: must be name=/absolute/path pairs separated by commas (name: a-z, 0-9, _ or -)',
     ]);
   }
+  if (e.FD_DISKS_ROOT && (!e.FD_DISKS_ROOT.startsWith('/') || e.FD_DISKS_ROOT.includes('\0'))) {
+    throw new ConfigError(['FD_DISKS_ROOT: must be an absolute path']);
+  }
   if (importRoots === null) {
     throw new ConfigError([
       'FD_IMPORT_ROOTS: must be name=/absolute/path pairs separated by commas (name: a-z, 0-9, _ or -)',
@@ -557,6 +577,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       versionKeepDays: e.FD_VERSION_KEEP_DAYS,
       trashRetentionDays: e.FD_TRASH_RETENTION_DAYS,
     },
+    auditRetentionDays: e.FD_AUDIT_RETENTION_DAYS,
     protection: {
       maxConnections: e.FD_MAX_CONNECTIONS,
       requestTimeoutMs: e.FD_REQUEST_TIMEOUT_SEC * 1000,
@@ -578,6 +599,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     pool: {
       mounts: storageMounts,
+      disksRoot: e.FD_DISKS_ROOT ?? null,
       ioTimeoutMs: Math.round(e.FD_STORAGE_IO_TIMEOUT_SEC * 1000),
       ioInteractiveWaitMs: Math.round(e.FD_STORAGE_IO_INTERACTIVE_WAIT_SEC * 1000),
       bytesPerSec: Math.round(e.FD_STORAGE_MIGRATION_MBPS * 125_000),

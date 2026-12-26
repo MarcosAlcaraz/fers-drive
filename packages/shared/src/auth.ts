@@ -156,6 +156,20 @@ export type NoticeText = z.infer<typeof noticeSchema>;
 export const noticeResponseSchema = noticeSchema.extend({ version: z.number().int().min(1) });
 export type Notice = z.infer<typeof noticeResponseSchema>;
 
+/**
+ * Plazos de conservación que el admin declara en el aviso (D-038): `auditLogDays` sale de
+ * `FD_AUDIT_RETENTION_DAYS`; `backupDbDays` de la configuración de respaldos (null sin módulo de
+ * respaldos) y `backupConfigured` dice si hay algún destino de respaldo habilitado.
+ */
+export interface NoticeRetention {
+  auditLogDays: number;
+  backupDbDays: number | null;
+  backupConfigured: boolean;
+}
+
+/** `GET /api/admin/notice`: el aviso más los plazos de conservación configurados. */
+export type AdminNotice = Notice & { retention: NoticeRetention };
+
 export const linkInfoResponseSchema = z.object({
   kind: z.enum(['invite', 'setup']),
   expiresAt: z.string(),

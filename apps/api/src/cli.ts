@@ -258,6 +258,7 @@ async function makeBackupService(
     db: handle.db,
     settings,
     denyPaths: config.storageDenyPaths,
+    disksRoot: config.pool?.disksRoot ?? null,
     policyDefaults: config.storagePolicy,
     defaults: {
       root: config.storageRoot,
@@ -343,6 +344,7 @@ async function backupMain(argv: string[]): Promise<number> {
           serverSecret: config.serverSecret,
           insecureSkipHmac: parsed.flags.has('--insecure-skip-hmac'),
           denyPaths: config.storageDenyPaths,
+          disksRoot: config.pool?.disksRoot ?? null,
           log: (msg) => console.log(msg),
         });
         console.log(

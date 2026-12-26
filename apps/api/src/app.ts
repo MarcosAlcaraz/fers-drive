@@ -33,6 +33,7 @@ import { DerivativeService } from './derivatives.js';
 import { SharingService } from './sharing.js';
 import { DEFAULT_UPLOAD_LIMITS, UploadService, type UploadLimits } from './uploads.js';
 import { LifecycleService } from './lifecycle.js';
+import { DEFAULT_AUDIT_RETENTION_DAYS, purgeAuditLog } from './audit-retention.js';
 import {
   TURNSTILE_FILES,
   registerSecurityHeaders,
@@ -87,6 +88,8 @@ export interface AppDeps {
     accessModeRefreshMs?: number;
     /** Nodos máximos que puede exponer un enlace público (D-033). */
     linkMaxNodes?: number;
+    /** Días que se conserva `audit_log` antes de purgarse en el mantenimiento (D-038; 90). */
+    auditRetentionDays?: number;
     /** Retomar al arrancar las importaciones interrumpidas (por defecto sí). */
     resumeImports?: boolean;
     /** Trabajos del pool (change 18): ritmo, trozos, intervalos e inyección de fallos (pruebas). */
@@ -434,6 +437,7 @@ export async function buildApp({
         hstsMaxAge: config.hstsMaxAge ?? 0,
         sourceUrl: config.sourceUrl ?? null,
         startedAt,
+        auditRetentionDays: auth.auditRetentionDays ?? DEFAULT_AUDIT_RETENTION_DAYS,
         backups: auth.backups,
       },
       importer,
@@ -476,6 +480,7 @@ export async function buildApp({
     // Mantenimiento: subidas caducadas, papelera y retención de versiones (change 07), cola de
     // borrado y temporales huérfanos (cada 10 min).
     const maintenanceMs = auth.storageMaintenanceMs ?? 600_000;
+    const auditRetentionDays = auth.auditRetentionDays ?? DEFAULT_AUDIT_RETENTION_DAYS;
     let maintainer: ReturnType<typeof setInterval> | null = null;
     // Cada paso con su propio manejo de errores: uno que falla no impide los demás.
     const steps: [string, () => Promise<unknown>][] = [
@@ -483,6 +488,10 @@ export async function buildApp({
       ['orphan versions', () => uploadsSvc.expireOrphanVersions()],
       ['trash and version retention', () => lifecycle.maintenance()],
       ['storage maintenance', () => auth.storage.maintenance()],
+      [
+        'audit retention',
+        () => purgeAuditLog(auth.db, { retentionDays: auditRetentionDays, now: ctx.now }),
+      ],
     ];
     let maintaining = false;
     const maintain = async () => {

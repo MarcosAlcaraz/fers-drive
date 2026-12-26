@@ -243,6 +243,11 @@ export interface CryptoOps {
       cvk: KeyHandle;
       blobId: string;
       file: Blob;
+      /**
+       * `file` trae solo los bytes del grupo (change 21, archivo remoto): empiezan en `offset`
+       * (= `from` × trozo) y el archivo entero mide `size`.
+       */
+      base?: { offset: number; size: number };
       from: number;
       count: number;
       totalChunks: number;

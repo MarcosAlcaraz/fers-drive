@@ -15,3 +15,7 @@ e2e-logs/
 fd-load-state.json
 fd-load-*.json
 fd-load-*.md
+# App Android: firma de release fuera del repositorio (ver docs/android.md)
+*.jks
+*.keystore
+keystore.properties

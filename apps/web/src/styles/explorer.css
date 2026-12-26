@@ -91,6 +91,9 @@
   display: flex;
   flex: 1 1 auto;
   align-items: center;
+  /* Sin esto, su ancho mínimo es el del <input> (≈ 20 caracteres) y en un teléfono estrecho la
+     cabecera desborda: el navegador ensancha la página y aparece el desplazamiento horizontal. */
+  min-width: 0;
   gap: var(--fd-space-2);
   max-width: 720px;
   height: 48px;
@@ -1324,6 +1327,8 @@
   inset: 0;
   z-index: 70;
   display: grid;
+  /* Columna del ancho de la pantalla: un título largo sin espacios no ensancha la hoja. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: var(--fd-space-4);
   background: rgb(0 0 0 / 0.45);

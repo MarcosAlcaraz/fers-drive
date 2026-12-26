@@ -95,6 +95,8 @@ export interface StorageBackend {
   /** Como `readMarker`, pero sin `init()` (no crea nada en la raíz). */
   probeMarker(): Promise<string | null>;
   writeMarker(targetId: string): Promise<void>;
+  /** Opcional (D-039): id que debe tener el marcador para crear directorios en la raíz. */
+  expectMarker?(targetId: string): void;
   /** Deshace un alta fallida (marcador y `tmp/` vacío). */
   abandon(): Promise<void>;
   /** Identificador del sistema de archivos de la raíz (destinos con el mismo comparten espacio). */

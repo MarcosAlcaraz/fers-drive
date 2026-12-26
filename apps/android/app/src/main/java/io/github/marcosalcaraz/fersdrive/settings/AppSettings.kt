@@ -1,0 +1,88 @@
+package io.github.marcosalcaraz.fersdrive.settings
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import io.github.marcosalcaraz.fersdrive.account.Account
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.store by preferencesDataStore(name = "fersdrive")
+
+/** Ajustes y lista de cuentas (DataStore). Sin secretos: las sesiones viven en cada perfil de WebView. */
+data class Settings(
+    /** null: aún no elegido (por defecto, activado si el dispositivo tiene bloqueo). */
+    val lockEnabled: Boolean? = null,
+    /** Minutos en segundo plano antes de bloquear; `NEVER` = solo al abrir la app. */
+    val lockTimeoutMinutes: Int = 5,
+    val flagSecure: Boolean = false,
+) {
+    companion object {
+        const val NEVER = -1
+        val TIMEOUTS = listOf(1, 5, 15, NEVER)
+    }
+}
+
+class AppSettings(private val context: Context) {
+    private object K {
+        val accounts = stringPreferencesKey("accounts")
+        val active = stringPreferencesKey("active_account")
+        val lockEnabled = booleanPreferencesKey("lock_enabled")
+        val lockTimeout = intPreferencesKey("lock_timeout_min")
+        val flagSecure = booleanPreferencesKey("flag_secure")
+        val lastUpdateCheck = longPreferencesKey("last_update_check")
+        val updateTag = stringPreferencesKey("update_tag")
+        val updateUrl = stringPreferencesKey("update_url")
+    }
+
+    val settings: Flow<Settings> = context.store.data.map(::toSettings)
+    val accounts: Flow<List<Account>> = context.store.data.map { Account.listFromJson(it[K.accounts]) }
+
+    private fun toSettings(p: Preferences) = Settings(
+        lockEnabled = p[K.lockEnabled],
+        lockTimeoutMinutes = p[K.lockTimeout]?.takeIf { it in Settings.TIMEOUTS } ?: 5,
+        flagSecure = p[K.flagSecure] ?: false,
+    )
+
+    suspend fun snapshot(): Settings = settings.first()
+    suspend fun accountsNow(): List<Account> = accounts.first()
+    suspend fun activeAccountId(): String? = context.store.data.first()[K.active]
+
+    suspend fun setActive(id: String?) = context.store.edit {
+        if (id == null) it.remove(K.active) else it[K.active] = id
+    }
+
+    /** Cambia la lista de cuentas de forma atómica. */
+    suspend fun updateAccounts(transform: (List<Account>) -> List<Account>) = context.store.edit {
+        it[K.accounts] = Account.listToJson(transform(Account.listFromJson(it[K.accounts])))
+    }
+
+    suspend fun setLockEnabled(v: Boolean) = context.store.edit { it[K.lockEnabled] = v }
+    suspend fun setLockTimeout(v: Int) = context.store.edit { it[K.lockTimeout] = v }
+    suspend fun setFlagSecure(v: Boolean) = context.store.edit { it[K.flagSecure] = v }
+
+    suspend fun lastUpdateCheck(): Long = context.store.data.first()[K.lastUpdateCheck] ?: 0L
+    suspend fun setUpdateResult(at: Long, tag: String?, url: String?) = context.store.edit {
+        it[K.lastUpdateCheck] = at
+        if (tag != null && url != null) {
+            it[K.updateTag] = tag
+            it[K.updateUrl] = url
+        } else {
+            it.remove(K.updateTag)
+            it.remove(K.updateUrl)
+        }
+    }
+
+    suspend fun cachedUpdate(): Pair<String, String>? {
+        val p = context.store.data.first()
+        val tag = p[K.updateTag] ?: return null
+        val url = p[K.updateUrl] ?: return null
+        return tag to url
+    }
+}

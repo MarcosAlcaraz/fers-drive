@@ -31,7 +31,8 @@
     "settings": "Ajustes",
     "admin": "Administración",
     "logout": "Cerrar sesión",
-    "welcome": "Primeros pasos"
+    "welcome": "Primeros pasos",
+    "accounts": "Cuentas"
   },
   "fields": {
     "username": "Nombre de usuario",
@@ -73,7 +74,7 @@
     "keyLabel": "Clave de recuperación",
     "download": "Descargar kit de emergencia (.txt)",
     "saved": "He guardado mi clave de recuperación en un lugar seguro",
-    "typeGroup": "Para confirmar, escribe el grupo n.º {{n}} de tu clave",
+    "typeGroup": "Para confirmar, escribe el grupo n.º {{n}} de tu clave (sin contar «FDRK»)",
     "groupMismatch": "Ese grupo no coincide. Revisa tu clave.",
     "confirm": "Confirmar y continuar",
     "kit": {
@@ -185,6 +186,27 @@
   },
   "admin": {
     "title": "Administración",
+    "index": {
+      "label": "Secciones de administración",
+      "status": "Estado y seguridad",
+      "invitations": "Invitaciones",
+      "users": "Usuarios",
+      "usage": "Uso y límites",
+      "storage": "Almacenamiento",
+      "backups": "Respaldos",
+      "import": "Importar desde USB",
+      "notice": "Aviso de privacidad",
+      "dot": {
+        "status": {
+          "error": "(hay comprobaciones con errores)",
+          "warn": "(hay comprobaciones con avisos)"
+        },
+        "backups": {
+          "error": "(el último respaldo falló)",
+          "warn": "(no hay ningún destino de respaldo activo)"
+        }
+      }
+    },
     "copy": "Copiar",
     "copied": "Copiado",
     "close": "Cerrar",
@@ -249,7 +271,11 @@
       "es": "Español",
       "en": "Inglés",
       "saved": "Aviso guardado (versión {{version}}).",
-      "save": "Guardar aviso"
+      "save": "Guardar aviso",
+      "retention": "Para rellenar «Conservación»: registros técnicos: {{audit}} días · {{backups}}.",
+      "retentionBackups": "respaldos de la BD: {{days}} días (configurado)",
+      "retentionBackupsNoDestination": "respaldos de la BD: {{days}} días (sin destino de respaldo habilitado)",
+      "retentionNoBackups": "respaldos de la BD: no disponibles en esta instancia"
     },
     "storage": {
       "title": "Almacenamiento",
@@ -367,6 +393,7 @@
       "candidate": {
         "ready": "Listo para añadir",
         "missing": "No existe (¿sin montar?)",
+        "not_mounted": "Sin montar (disco desconectado)",
         "not_directory": "No es un directorio",
         "not_writable": "Sin permiso de escritura",
         "denied": "Ruta del sistema: no se puede usar",
@@ -408,11 +435,11 @@
         "free": "libres",
         "usedHere": "usados aquí",
         "drain": "Vaciar {{name}}: mover sus archivos al pool y retirarlo",
-        "mounts": "Discos montados disponibles",
+        "mounts": "Discos disponibles",
         "noMounts": "No hay rutas candidatas configuradas (FD_STORAGE_MOUNTS).",
         "sameFsHint": "está en el mismo disco que un destino existente",
         "add": "Añadir",
-        "mountHelp": "Para añadir un disco nuevo, el propietario lo monta en el servidor y lo añade a FD_STORAGE_MOUNTS (ver docs/despliegue.md). La app nunca monta ni formatea discos.",
+        "mountHelp": "Alternativa manual: montar el disco en el host y declararlo en FD_STORAGE_MOUNTS (ver docs/despliegue.md). La app nunca monta ni formatea discos.",
         "recommended": "recomendado",
         "copies": "Copias de cada archivo",
         "copiesHelp": "Cada copia va a un disco distinto.",
@@ -431,7 +458,9 @@
         "confirmHelp": "Confirma con tu contraseña y un código de verificación.",
         "back": "Atrás",
         "next": "Siguiente",
-        "apply": "Aplicar"
+        "apply": "Aplicar",
+        "noDisks": "Todavía no hay discos en la raíz de discos.",
+        "notMountedHint": "conecta el disco con la etiqueta FDRIVE- correspondiente; mientras tanto no se escribe nada ahí"
       },
       "drainPendingHelp_one": "Queda {{count}} archivo en un destino a vaciar (p. ej. una subida que terminó durante el trabajo o uno que no cupo). El trabajo vuelve a intentarlo cada 10 minutos; el destino sigue «vaciándose» hasta que no quede nada.",
       "drainPendingHelp_other": "Quedan {{count}} archivos en un destino a vaciar (p. ej. subidas que terminaron durante el trabajo o que no cupieron). El trabajo vuelve a intentarlo cada 10 minutos; el destino sigue «vaciándose» hasta que no quede nada.",
@@ -440,7 +469,32 @@
       "unremovable_one": "{{count}} archivo tiene una copia que se debe quitar pero aún no se puede (faltan copias comprobadas). Se reintenta con espera creciente, sin releer en cada pasada.",
       "unremovable_other": "{{count}} archivos tienen una copia que se debe quitar pero aún no se puede (faltan copias comprobadas). Se reintenta con espera creciente, sin releer en cada pasada.",
       "adopted_one": "{{count}} copia que ya estaba en un disco (p. ej. tras restaurar un respaldo) coincidía con su resumen y se ha aprovechado.",
-      "adopted_other": "{{count}} copias que ya estaban en un disco (p. ej. tras restaurar un respaldo) coincidían con su resumen y se han aprovechado."
+      "adopted_other": "{{count}} copias que ya estaban en un disco (p. ej. tras restaurar un respaldo) coincidían con su resumen y se han aprovechado.",
+      "choice": {
+        "title": "Elige dónde guardar los archivos",
+        "body": "Por ahora los archivos se guardan en {{path}}. Si has conectado un disco para los datos, elígelo antes de subir nada con el asistente; si no, puedes quedarte con esta ruta.",
+        "open": "Elegir disco",
+        "keep": "Seguir con la ruta por defecto"
+      },
+      "disks": {
+        "notConfigured": "No hay raíz de discos configurada. Para que los discos aparezcan aquí solos al conectarlos (sin editar archivos):",
+        "stepInstall": "En el servidor, una sola vez:",
+        "stepLabel": "Pon la etiqueta al disco y autorízalo (no borra nada):",
+        "stepPlug": "Conéctalo: el servidor lo monta y aparece en esta lista.",
+        "root": {
+          "missing": "La raíz de discos {{path}} no existe en el contenedor: revisa FD_DISKS_DIR y el archivo de Compose de discos.",
+          "not_responding": "La raíz de discos {{path}} no responde."
+        },
+        "howto": "Para añadir un disco: ponle una etiqueta FDRIVE- en el servidor (fd-disk también lo autoriza; solo se montan los discos autorizados) y conéctalo. Aparece aquí solo; la app no puede etiquetar, montar ni formatear discos.",
+        "name": "Nombre del disco",
+        "nameRule": "Minúsculas, números, guion o guion bajo; empieza por letra o número; máx. 9 caracteres (ext4). En XFS caben 5: p. ej. d1.",
+        "stepList": "Busca el dispositivo (solo lectura):",
+        "stepLabelExact": "Etiquétalo y autorízalo, cambiando /dev/sdX1 por el que muestre la lista:",
+        "stepPlugExact": "Conéctalo (o desconéctalo y vuelve a conectarlo): se monta en {{path}} y aparece aquí como «Listo para añadir».",
+        "noFormat": "Un disco nuevo sin formato hay que formatearlo antes a mano (borra todo su contenido): ver docs/despliegue.md.",
+        "stepAllow": "¿Ya tiene una etiqueta FDRIVE-? Autorízalo sin cambiarla:",
+        "stepAllowShort": "(si ya tiene una etiqueta FDRIVE-:"
+      }
     },
     "backups": {
       "title": "Respaldos",
@@ -759,7 +813,8 @@
   },
   "turnstile": {
     "title": "Comprobación de seguridad",
-    "wait": "Completa la comprobación de seguridad para continuar."
+    "wait": "Completa la comprobación de seguridad para continuar.",
+    "retry": "Reintentar la comprobación"
   },
   "errors": {
     "generic": "Algo salió mal. Inténtalo de nuevo.",
@@ -1130,7 +1185,8 @@
       "deleteBody": "La versión del {{date}} se eliminará para siempre y liberará su espacio. No se puede deshacer."
     },
     "trashDaysLeft_one": "queda {{count}} día",
-    "trashDaysLeft_other": "quedan {{count}} días"
+    "trashDaysLeft_other": "quedan {{count}} días",
+    "moreSelected": "Más acciones"
   },
   "account": {
     "open": "Cuenta de {{name}}",
@@ -1440,5 +1496,17 @@
     "sourceUpstream": "Código fuente de {{software}} (versión sin modificar)",
     "sourceModified": "Si esta instancia ejecuta una versión modificada, su administrador debe publicar ese código y enlazarlo aquí (FD_SOURCE_URL, AGPLv3 §13).",
     "notice": "Aviso de privacidad y uso"
+  },
+  "native": {
+    "openWith": "Abrir con…",
+    "sendCopy": "Enviar a otra app…",
+    "incoming": {
+      "title_one": "Subir {{count}} archivo a…",
+      "title_other": "Subir {{count}} archivos a…",
+      "confirm": "Subir aquí",
+      "readOnly": "No puedes subir a esta carpeta.",
+      "queued_one": "{{count}} archivo compartido en la cola de subidas.",
+      "queued_other": "{{count}} archivos compartidos en la cola de subidas."
+    }
   }
 }

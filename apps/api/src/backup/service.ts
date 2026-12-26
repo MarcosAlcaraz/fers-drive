@@ -301,7 +301,9 @@ export async function verifyDump(
   let objects = 0;
   let hashed = 0;
   if (!problems.some((p) => p.includes(OBJECT_INDEX_FILE))) {
-    const backend = new LocalBackend(rootReal);
+    const backend = new LocalBackend(rootReal, {
+      markerCheck: async () => (await readBackupMarker(rootReal)) !== null,
+    });
     await backend.init();
     let index: Map<string, ObjectEntry>;
     try {
@@ -751,7 +753,11 @@ export class BackupService {
     if (!rootReal || (await readBackupMarker(rootReal)) !== dest.id) {
       throw new BackupError('destination_unavailable');
     }
-    const backend = new LocalBackend(rootReal);
+    // D-039: si el disco de respaldo desaparece a mitad, no se recrean directorios en su punto de
+    // montaje vacío (comprueba el marcador antes de crear cada directorio que falte).
+    const backend = new LocalBackend(rootReal, {
+      markerCheck: async () => (await readBackupMarker(rootReal)) === dest.id,
+    });
     await backend.init();
     await mkdir(join(rootReal, DB_DIR), { recursive: false, mode: 0o700 }).catch((e: unknown) => {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;

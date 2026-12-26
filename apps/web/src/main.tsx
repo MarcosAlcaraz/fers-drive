@@ -6,15 +6,20 @@ import { createRoot } from 'react-dom/client';
 import { I18nextProvider } from 'react-i18next';
 import { BrowserRouter } from 'react-router';
 import { App } from './App';
+import { initNativeBridge } from './native/bridge';
 import { createI18n } from './i18n';
 import { applyTheme, readThemePreference } from './theme';
 import './styles/tokens.css';
 import './styles/app.css';
 import './styles/explorer.css';
+import './styles/admin.css';
+import './styles/mobile.css';
 
 // Antes de crear workers o registrar el service worker (sumideros de Trusted Types).
 installTrustedTypesPolicy();
 applyTheme(readThemePreference());
+// Dentro de la app Android (change 21): saluda a la app; en un navegador no hace nada.
+void initNativeBridge();
 const i18n = createI18n();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

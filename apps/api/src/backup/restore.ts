@@ -6,10 +6,11 @@ import {
   readFile,
   realpath,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { type DbHandle, MIGRATIONS_FOLDER, runMigrations } from '../db/client.js';
 import { LocalBackend } from '../storage/local.js';
@@ -53,6 +54,11 @@ export interface RestoreOptions {
   denyPaths?: string[];
   /** Directorio de la app (por defecto `process.cwd()`). */
   appDir?: string;
+  /**
+   * Raíz de discos (`FD_DISKS_ROOT`, D-039): un destino dentro de ella solo se restaura si su disco
+   * está montado (otro `st_dev` que la raíz); si no, se escribiría en el disco del sistema.
+   */
+  disksRoot?: string | null;
   log?: (message: string) => void;
 }
 
@@ -89,9 +95,36 @@ async function plannedReal(path: string): Promise<string> {
  * directorio de la app, con el respaldo (`--from`) ni entre sí; si existen, deben ser directorios
  * que no sean destinos de respaldo.
  */
+/**
+ * Destino dentro de la raíz de discos (D-039): ni la raíz ni algo que la contenga, y su disco
+ * (`<raíz>/<nombre>`) debe existir y estar montado (otro `st_dev`), antes de crear nada.
+ */
+async function checkRestoreDisk(id: string, real: string, disksRoot: string): Promise<void> {
+  let root: string;
+  try {
+    root = await realpath(disksRoot);
+  } catch {
+    root = resolve(disksRoot);
+  }
+  if (isWithin(real, root)) {
+    throw new RestoreError(`storage root for ${id} overlaps the disks root`);
+  }
+  if (!isWithin(root, real)) return;
+  const disk = join(root, relative(root, real).split(sep)[0]!);
+  let mounted: boolean;
+  try {
+    mounted = (await stat(disk)).dev !== (await stat(root)).dev;
+  } catch {
+    mounted = false;
+  }
+  if (!mounted) {
+    throw new RestoreError(`storage root for ${id} is on a disk that is not mounted (${disk})`);
+  }
+}
+
 export async function validateRestoreRoots(
   roots: Map<string, string>,
-  opts: { denyPaths: string[]; appDir: string; backupRoot: string },
+  opts: { denyPaths: string[]; appDir: string; backupRoot: string; disksRoot?: string | null },
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const overlaps = (a: string, b: string) => isWithin(a, b) || isWithin(b, a);
@@ -116,6 +149,7 @@ export async function validateRestoreRoots(
     if (overlaps(opts.backupRoot, real)) {
       throw new RestoreError(`storage root for ${id} overlaps the backup`);
     }
+    if (opts.disksRoot) await checkRestoreDisk(id, real, opts.disksRoot);
     for (const [other, otherReal] of out) {
       if (overlaps(otherReal, real)) {
         throw new RestoreError(`storage roots for ${id} and ${other} overlap`);
@@ -238,6 +272,7 @@ export async function restoreBackup(opts: RestoreOptions): Promise<RestoreReport
       denyPaths: [...SYSTEM_DENY_PATHS, ...(opts.denyPaths ?? [])],
       appDir: opts.appDir ?? process.cwd(),
       backupRoot: rootReal,
+      disksRoot: opts.disksRoot ?? null,
     },
   );
 
@@ -269,19 +304,22 @@ export async function restoreBackup(opts: RestoreOptions): Promise<RestoreReport
     const root = roots.get(t.id)!;
     const mapped = opts.map?.get(t.id);
     await mkdir(root, { recursive: true, mode: 0o700 });
-    const backend = new LocalBackend(root);
+    const backend = new LocalBackend(root, { requireMarker: true });
     const marker = await backend.probeMarker();
     if (marker !== null && marker !== t.id) {
       throw new RestoreError(`storage directory for target ${t.id} belongs to another target`);
     }
     await backend.init();
     if (marker === null) await backend.writeMarker(t.id);
+    backend.expectMarker(t.id);
     if (mapped) {
       await handle.sql`update storage_targets set root_path = ${await realpath(root)} where id = ${t.id}`;
     }
     backends.set(t.id, backend);
   }
-  const source = new LocalBackend(rootReal);
+  const source = new LocalBackend(rootReal, {
+    markerCheck: async () => (await readBackupMarker(rootReal)) !== null,
+  });
   await source.init();
   const versions = await handle.sql<{ id: string; t: string; s: string }[]>`
     select id::text, storage_target_id::text as t, cipher_size::text as s

@@ -55,6 +55,7 @@ services:
       FD_VERSION_KEEP_COUNT: ${FD_VERSION_KEEP_COUNT:-10}
       FD_VERSION_KEEP_DAYS: ${FD_VERSION_KEEP_DAYS:-30}
       FD_TRASH_RETENTION_DAYS: ${FD_TRASH_RETENTION_DAYS:-30}
+      FD_AUDIT_RETENTION_DAYS: ${FD_AUDIT_RETENTION_DAYS:-90}
       # Protección del servidor (change 14); los topes globales son valores iniciales del panel.
       FD_MAX_CONNECTIONS: ${FD_MAX_CONNECTIONS:-512}
       FD_REQUEST_TIMEOUT_SEC: ${FD_REQUEST_TIMEOUT_SEC:-300}
@@ -77,6 +78,8 @@ services:
       # Pool de destinos (change 18): discos montados que el asistente del panel ofrece como destino
       # (nombre=/ruta/en/el/contenedor). Monta cada uno abajo en `volumes` (lectura y escritura).
       FD_STORAGE_MOUNTS: ${FD_STORAGE_MOUNTS:-}
+      # Discos automáticos (change 20): vacío salvo con deploy/compose.disks.yml, que monta /disks.
+      FD_DISKS_ROOT: ${FD_DISKS_ROOT:-}
       FD_STORAGE_IO_TIMEOUT_SEC: ${FD_STORAGE_IO_TIMEOUT_SEC:-60}
       FD_STORAGE_IO_INTERACTIVE_WAIT_SEC: ${FD_STORAGE_IO_INTERACTIVE_WAIT_SEC:-8}
       FD_STORAGE_MIGRATION_MBPS: ${FD_STORAGE_MIGRATION_MBPS:-200}

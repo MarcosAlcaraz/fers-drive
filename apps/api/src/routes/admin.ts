@@ -14,6 +14,7 @@ import {
   userQuotaRequestSchema,
   uuidSchema,
   type AdminMetrics,
+  type AdminNotice,
   type LimitsPolicy,
   USER_LIMIT_KEYS,
   limitsPolicyRequestSchema,
@@ -38,6 +39,7 @@ import {
 } from '../db/schema.js';
 import { HttpError, parseBody } from '../http.js';
 import { getNotice, setNotice } from '../notice.js';
+import { DEFAULT_AUDIT_RETENTION_DAYS } from '../audit-retention.js';
 import type { LifecycleService } from '../lifecycle.js';
 import { type StorageService, effectiveQuota, quotaMode } from '../storage/service.js';
 import type { UploadService } from '../uploads.js';
@@ -53,6 +55,8 @@ export interface AdminStatusOptions {
   /** `FD_SOURCE_URL` (AGPLv3 §13); sin él, el estado avisa con `source_url_missing`. */
   sourceUrl?: string | null;
   backups?: BackupService;
+  /** Días de `audit_log` (D-038), para la pista junto al editor del aviso. */
+  auditRetentionDays?: number;
 }
 import type { ImportService } from '../import/service.js';
 import { importRoutes } from './imports.js';
@@ -83,7 +87,7 @@ export async function registerAdminRoutes(
     app.addHook('onRequest', async (request) => {
       ctx.requireAdmin(request);
     });
-    adminRoutes(app, ctx, storage, uploads, lifecycle, storageJobs);
+    adminRoutes(app, ctx, storage, uploads, lifecycle, storageJobs, status);
     usageRoutes(app, ctx, storage, usage);
     securityRoutes(app, ctx, storage, usage, status);
     if (importer) importRoutes(app, ctx, importer);
@@ -98,6 +102,7 @@ function adminRoutes(
   uploadsSvc: UploadService,
   lifecycle?: LifecycleService,
   storageJobs?: StorageJobs,
+  status: Pick<AdminStatusOptions, 'backups' | 'auditRetentionDays'> = {},
 ): void {
   const paramId = (request: FastifyRequest) => {
     const parsed = uuidSchema.safeParse((request.params as { id?: unknown }).id);
@@ -283,7 +288,31 @@ function adminRoutes(
   });
 
   // --- Aviso de privacidad (es/en) -----------------------------------------------------------
-  app.get('/api/admin/notice', async () => getNotice(ctx.settings));
+  app.get('/api/admin/notice', async (): Promise<AdminNotice> => {
+    const notice = await getNotice(ctx.settings);
+    // D-038: lo que el admin tiene que declarar en «Conservación», leído de la configuración.
+    const backups = status.backups;
+    const backupDbDays = backups
+      ? await backups
+          .getConfig()
+          .then((c) => c.dbRetentionDays)
+          .catch(() => null)
+      : null;
+    const backupConfigured = backups
+      ? await backups
+          .enabledDestinations()
+          .then((d) => d.length > 0)
+          .catch(() => false)
+      : false;
+    return {
+      ...notice,
+      retention: {
+        auditLogDays: status.auditRetentionDays ?? DEFAULT_AUDIT_RETENTION_DAYS,
+        backupDbDays,
+        backupConfigured,
+      },
+    };
+  });
 
   app.put('/api/admin/notice', async (request) => {
     const text = parseBody(noticeSchema, request.body);

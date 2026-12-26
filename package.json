@@ -1,6 +1,6 @@
 {
   "name": "fers-drive",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Servicio de archivos autoalojado, estilo Google Drive, cifrado de extremo a extremo.",
   "license": "AGPL-3.0-or-later",
@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:pool1": "FD_TEST_DB_POOL_MAX=1 vitest run --project api",
     "e2e": "playwright test",
+    "test:host": "bash deploy/host/test-host.sh",
     "start": "pnpm --filter @fers-drive/api start",
     "db:up": "docker compose up -d --wait db",
     "db:down": "docker compose down",

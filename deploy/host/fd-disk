@@ -1,0 +1,467 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Fer's Drive · ayudante de discos del host (change 20, D-039). NUNCA formatea.
+#
+#   fd-disk list                         discos y particiones con sistema de archivos, etiqueta y
+#                                        tamaño (solo lectura)
+#   sudo fd-disk label DEVICE NAME       pone la etiqueta FDRIVE-NAME (no destructivo: e2label,
+#                                        xfs_admin -L o btrfs filesystem label) y lo autoriza
+#   sudo fd-disk allow DEVICE            autoriza un disco que ya tiene etiqueta FDRIVE-NAME
+#   sudo fd-disk forget DEVICE|UUID      quita la autorización (no desmonta ni toca el disco)
+#        [--yes]                         sin preguntar
+#        [--force]                       label: reemplazar una etiqueta que no es FDRIVE-*
+#        [--dry-run]                     muestra lo que haría sin ejecutarlo
+#
+# Solo se montan solos los discos autorizados (UUID en /etc/fers-drive/disks.allow). label y allow
+# se niegan con un dispositivo montado, que aparezca en /etc/fstab, /etc/crypttab o en una unidad
+# .mount de systemd, sin sistema de
+# archivos (hay que formatearlo antes a mano: ver docs/despliegue.md), del disco del sistema
+# (/, /boot, swap…) o con una etiqueta FDRIVE-NAME que ya tenga otro disco. NAME: hasta 9
+# caracteres (ext4); en xfs, 5.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+
+PREFIX=FDRIVE-
+NAME_RE='^[a-z0-9][a-z0-9_-]{0,8}$'
+# Pruebas: con FD_DISK_LSBLK_FILE (lista falsa) se puede usar otro /etc (FD_DISKS_ETC) y nunca se
+# ejecuta e2label, xfs_admin ni btrfs (label exige --dry-run).
+if [[ -n "${FD_DISK_LSBLK_FILE:-}" ]]; then
+  ETC=${FD_DISKS_ETC:-/etc}
+  DEV_DIR=${FD_DISKS_DEV_DIR:-/dev}
+  USE_SYSTEMCTL=0
+else
+  ETC=/etc
+  DEV_DIR=/dev
+  USE_SYSTEMCTL=1
+fi
+SKIP_WHERE=""
+ALLOW=$ETC/fers-drive/disks.allow
+SYSTEM_MOUNTS=" / /boot /boot/efi /efi /usr /var /home [SWAP] "
+
+die() {
+  echo "fd-disk: $*" >&2
+  exit 1
+}
+
+usage() { sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+# Salida de lsblk en pares KEY="valor". FD_DISK_LSBLK_FILE solo para las pruebas (una lista falsa;
+# con ella, label exige --dry-run y nunca ejecuta nada).
+lsblk_pairs() {
+  if [[ -n "${FD_DISK_LSBLK_FILE:-}" ]]; then
+    cat "$FD_DISK_LSBLK_FILE"
+  else
+    lsblk -P -b -o NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,UUID,PARTUUID,PARTLABEL,MOUNTPOINT,PKNAME,RM,TRAN,MODEL
+  fi
+}
+
+declare -A PATH_OF TYPE_OF SIZE_OF FS_OF LABEL_OF MNT_OF PARENT_OF RM_OF TRAN_OF MODEL_OF UUID_OF PARTUUID_OF PARTLABEL_OF
+NAMES=()
+
+# Lee los pares sin eval: cada valor entre comillas, con \xHH tal cual.
+load() {
+  local line key val rest name
+  while IFS= read -r line; do
+    declare -A row=()
+    rest=$line
+    while [[ "$rest" =~ ^[[:space:]]*([A-Z]+)=\"([^\"]*)\"(.*)$ ]]; do
+      key=${BASH_REMATCH[1]}
+      val=${BASH_REMATCH[2]}
+      rest=${BASH_REMATCH[3]}
+      row[$key]=$val
+    done
+    name=${row[NAME]:-}
+    [[ -n "$name" ]] || continue
+    NAMES+=("$name")
+    PATH_OF[$name]=${row[PATH]:-/dev/$name}
+    TYPE_OF[$name]=${row[TYPE]:-}
+    SIZE_OF[$name]=${row[SIZE]:-0}
+    FS_OF[$name]=${row[FSTYPE]:-}
+    LABEL_OF[$name]=${row[LABEL]:-}
+    UUID_OF[$name]=${row[UUID]:-}
+    PARTUUID_OF[$name]=${row[PARTUUID]:-}
+    PARTLABEL_OF[$name]=${row[PARTLABEL]:-}
+    MNT_OF[$name]=${row[MOUNTPOINT]:-}
+    PARENT_OF[$name]=${row[PKNAME]:-}
+    RM_OF[$name]=${row[RM]:-}
+    TRAN_OF[$name]=${row[TRAN]:-}
+    MODEL_OF[$name]=${row[MODEL]:-}
+  done < <(lsblk_pairs)
+}
+
+# Disco físico de un dispositivo (sigue PKNAME: partición → disco, LVM/cifrado → partición → disco).
+top_of() {
+  local n=$1 i=0
+  while [[ -n "${PARENT_OF[$n]:-}" && $i -lt 16 ]]; do
+    n=${PARENT_OF[$n]}
+    i=$((i + 1))
+  done
+  printf '%s\n' "$n"
+}
+
+declare -A SYSTEM_DISK=()
+mark_system() {
+  local n
+  for n in "${NAMES[@]}"; do
+    if [[ -n "${MNT_OF[$n]}" && "$SYSTEM_MOUNTS" == *" ${MNT_OF[$n]} "* ]]; then
+      SYSTEM_DISK[$(top_of "$n")]=1
+    fi
+  done
+}
+
+human() {
+  local b=$1
+  if ((b >= 1000000000000)); then
+    printf '%d.%d TB' $((b / 1000000000000)) $((b % 1000000000000 / 100000000000))
+  elif ((b >= 1000000000)); then
+    printf '%d GB' $((b / 1000000000))
+  else
+    printf '%d MB' $((b / 1000000))
+  fi
+}
+
+cmd_list() {
+  load
+  mark_system
+  printf '%-16s %-5s %8s %-7s %-20s %-8s %s\n' DEVICE TYPE SIZE FS LABEL STATE NOTE
+  local n state note
+  for n in "${NAMES[@]}"; do
+    case "${TYPE_OF[$n]}" in loop | rom) continue ;; esac
+    state=free
+    note=""
+    [[ -n "${MNT_OF[$n]}" ]] && state=mounted && note="at ${MNT_OF[$n]}"
+    if [[ -n "${SYSTEM_DISK[$(top_of "$n")]:-}" ]]; then
+      state=system
+      note="system disk${note:+, $note}"
+    elif [[ "${LABEL_OF[$n]}" == "$PREFIX"* ]]; then
+      note="Fer's Drive disk '${LABEL_OF[$n]#"$PREFIX"}'${note:+, $note}"
+    elif [[ -z "${FS_OF[$n]}" && "${TYPE_OF[$n]}" == part ]]; then
+      note="no filesystem (format by hand first)"
+    fi
+    if [[ "${TYPE_OF[$n]}" == disk ]]; then
+      local rm=""
+      [[ "${RM_OF[$n]}" == 1 ]] && rm=" removable"
+      note="${TRAN_OF[$n]:-?}$rm ${MODEL_OF[$n]}${note:+ · $note}"
+    fi
+    printf '%-16s %-5s %8s %-7s %-20s %-8s %s\n' "${PATH_OF[$n]}" "${TYPE_OF[$n]}" \
+      "$(human "${SIZE_OF[$n]}")" "${FS_OF[$n]:--}" "${LABEL_OF[$n]:--}" "$state" "$note"
+  done
+}
+
+# Identificadores de un dispositivo: con blkid -p (lee el disco, no la caché); en pruebas, de la
+# lista falsa.
+ids_of() {
+  local n=$1 key value
+  ID_TYPE=${FS_OF[$n]} ID_LABEL=${LABEL_OF[$n]} ID_UUID=${UUID_OF[$n]}
+  ID_PARTUUID=${PARTUUID_OF[$n]} ID_PARTLABEL=${PARTLABEL_OF[$n]}
+  [[ -z "${FD_DISK_LSBLK_FILE:-}" ]] || return 0
+  ID_TYPE="" ID_LABEL="" ID_UUID="" ID_PARTUUID="" ID_PARTLABEL=""
+  while IFS='=' read -r key value; do
+    case "$key" in
+      TYPE) ID_TYPE=$value ;;
+      LABEL) ID_LABEL=$value ;;
+      UUID) ID_UUID=$value ;;
+      PART_ENTRY_UUID | PARTUUID) ID_PARTUUID=$value ;;
+      PART_ENTRY_NAME | PARTLABEL) ID_PARTLABEL=$value ;;
+    esac
+  done < <(blkid -p -o export "${PATH_OF[$n]}" 2>/dev/null || true)
+  # El modo export escapa espacios y otros caracteres: las etiquetas, tal cual con -o value.
+  [[ -z "$ID_LABEL" ]] || ID_LABEL=$(blkid -p -s LABEL -o value "${PATH_OF[$n]}" 2>/dev/null || true)
+  [[ -z "$ID_PARTLABEL" ]] || ID_PARTLABEL=$(blkid -p -s PART_ENTRY_NAME -o value "${PATH_OF[$n]}" 2>/dev/null || true)
+}
+
+# Decodifica los escapes octales (\040 = espacio) de fstab, crypttab y unidades de systemd.
+unoct() {
+  local s=$1 out="" ch
+  while [[ "$s" =~ \\([0-7]{3}) ]]; do
+    out+=${s%%"${BASH_REMATCH[0]}"*}
+    printf -v ch '%b' "\\0${BASH_REMATCH[1]}"
+    out+=$ch
+    s=${s#*"${BASH_REMATCH[0]}"}
+  done
+  printf '%s' "$out$s"
+}
+
+# ¿Designa SPEC (de fstab, crypttab o What=) este dispositivo? Usa M_UUID, M_PARTUUID, M_LABEL y
+# M_PARTLABEL (de blkid -p). UUID y PARTUUID sin distinguir mayúsculas; ID= es /dev/disk/by-id.
+spec_matches() {
+  local spec dev=$2 real=$3 v
+  spec=$(unoct "$1")
+  spec=${spec//\"/}
+  spec=${spec//\'/}
+  case "$spec" in
+    UUID=*)
+      v=${spec#UUID=}
+      [[ -n "$M_UUID" && "${v,,}" == "${M_UUID,,}" ]]
+      ;;
+    PARTUUID=*)
+      v=${spec#PARTUUID=}
+      [[ -n "$M_PARTUUID" && "${v,,}" == "${M_PARTUUID,,}" ]]
+      ;;
+    LABEL=*) [[ -n "$M_LABEL" && "${spec#LABEL=}" == "$M_LABEL" ]] ;;
+    PARTLABEL=*) [[ -n "$M_PARTLABEL" && "${spec#PARTLABEL=}" == "$M_PARTLABEL" ]] ;;
+    ID=*)
+      v=${spec#ID=}
+      [[ -n "$v" && "$v" != */* && -e "$DEV_DIR/disk/by-id/$v" && "$(readlink -f -- "$DEV_DIR/disk/by-id/$v")" == "$real" ]]
+      ;;
+    /*) [[ "$spec" == "$dev" || "$(readlink -f -- "$spec")" == "$real" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# ¿Lo usa ya el sistema? Dispositivo en /etc/fstab, /etc/crypttab, en What= de una unidad .mount
+# de /etc/systemd/system (o un drop-in) o de una unidad .mount cargada en systemd (salvo las de
+# Fer's Drive, con Where= bajo SKIP_WHERE). Esos discos (sistema, pool de respaldo…) no se tocan.
+in_tabs() {
+  local dev=$1 real tab field f line what where
+  local -a cols units
+  real=$(readlink -f -- "$dev")
+  REF_WHERE=""
+  for tab in "$ETC/fstab" "$ETC/crypttab"; do
+    [[ -r "$tab" ]] || continue
+    # fstab: el dispositivo es el campo 1; crypttab: el 2 (el 1 es el nombre de /dev/mapper).
+    field=1
+    [[ "$tab" == */crypttab ]] && field=2
+    while read -r -a cols; do
+      [[ ${#cols[@]} -ge $field && "${cols[0]}" != \#* ]] || continue
+      if spec_matches "${cols[$((field - 1))]}" "$dev" "$real"; then
+        REF_WHERE=$tab
+        return 0
+      fi
+      if [[ "$tab" == */crypttab && "$real" == "$(readlink -f -- "$DEV_DIR/mapper/${cols[0]}")" ]]; then
+        REF_WHERE=$tab
+        return 0
+      fi
+    done < <(cat -- "$tab")
+  done
+  for f in "$ETC"/systemd/system/*.mount "$ETC"/systemd/system/*.mount.d/*.conf; do
+    [[ -f "$f" ]] || continue
+    while IFS= read -r line; do
+      line=${line#"${line%%[![:space:]]*}"}
+      [[ "$line" == What=* ]] || continue
+      if spec_matches "${line#What=}" "$dev" "$real"; then
+        REF_WHERE=$f
+        return 0
+      fi
+    done < <(cat -- "$f")
+  done
+  [[ "$USE_SYSTEMCTL" == 1 ]] && command -v systemctl >/dev/null 2>&1 || return 1
+  mapfile -t units < <(systemctl list-units --type=mount --all --plain --no-legend --full 2>/dev/null |
+    awk '{ for (i = 1; i <= NF; i++) if ($i ~ /\.mount$/) { print $i; break } }')
+  [[ ${#units[@]} -gt 0 ]] || return 1
+  what="" where=""
+  while IFS= read -r line; do
+    case "$line" in
+      What=*) what=${line#What=} ;;
+      Where=*) where=${line#Where=} ;;
+      *)
+        if [[ -n "$what" ]] && ! [[ -n "$SKIP_WHERE" && "$where" == "$SKIP_WHERE"/* ]] &&
+          spec_matches "$what" "$dev" "$real"; then
+          REF_WHERE="systemd mount unit for $where"
+          return 0
+        fi
+        what="" where=""
+        ;;
+    esac
+  done < <(systemctl show -p What -p Where -- "${units[@]}" 2>/dev/null; echo)
+  return 1
+}
+
+# Comprobaciones comunes de label y allow: existe, no es del sistema, no está montado, no está en
+# fstab/crypttab y no es un disco entero con particiones. Deja el nombre interno en DEV_NAME.
+check_device() {
+  local dev=$1 n="" k
+  [[ "$dev" =~ ^/dev/[A-Za-z0-9._/-]+$ ]] || die "DEVICE must be a /dev path (see fd-disk list)"
+  load
+  mark_system
+  for k in "${NAMES[@]}"; do
+    [[ "${PATH_OF[$k]}" == "$dev" ]] && n=$k
+  done
+  [[ -n "$n" ]] || die "$dev not found (see fd-disk list)"
+  [[ -z "${SYSTEM_DISK[$(top_of "$n")]:-}" ]] || die "$dev is on the system disk: refused"
+  [[ -z "${MNT_OF[$n]}" ]] || die "$dev is mounted at ${MNT_OF[$n]}: unmount it first"
+  if [[ -z "${FD_DISK_LSBLK_FILE:-}" ]] && findmnt -rn -S "$dev" >/dev/null 2>&1; then
+    die "$dev is mounted: unmount it first"
+  fi
+  for k in "${NAMES[@]}"; do
+    [[ "${PARENT_OF[$k]}" == "$n" ]] && die "$dev has partitions or children: use the partition instead"
+  done
+  ids_of "$n"
+  M_UUID=$ID_UUID M_PARTUUID=$ID_PARTUUID M_LABEL=$ID_LABEL M_PARTLABEL=$ID_PARTLABEL
+  if in_tabs "$dev"; then
+    die "$dev is referenced in $REF_WHERE (system or backup disk?): refused"
+  fi
+  DEV_NAME=$n
+}
+
+# Escribe la lista de autorizados: quita el UUID ($1) y, con $2, lo añade con ese nombre.
+write_allow() {
+  local uuid=$1 name=${2:-} tmp dir
+  dir=$(dirname "$ALLOW")
+  [[ -d "$dir" ]] || die "$dir does not exist: run install-disks.sh first"
+  tmp=$(mktemp "$dir/.disks.allow.XXXXXX")
+  {
+    echo "# Fer's Drive · discos autorizados (UUID nombre); los gestiona fd-disk label/allow/forget."
+    if [[ -f "$ALLOW" ]]; then
+      grep -Ev '^[[:space:]]*(#|$)' "$ALLOW" | awk -v u="${uuid,,}" 'tolower($1) != u' || true
+    fi
+    [[ -z "$name" ]] || echo "$uuid $name"
+  } >"$tmp"
+  chmod 0644 "$tmp"
+  [[ -n "${FD_DISK_LSBLK_FILE:-}" ]] || chown root:root "$tmp"
+  mv -f "$tmp" "$ALLOW"
+}
+
+is_allowed() {
+  local uuid=$1
+  [[ -f "$ALLOW" ]] && awk -v u="${uuid,,}" 'tolower($1) == u { f = 1 } END { exit !f }' "$ALLOW"
+}
+
+parse_flags() {
+  YES=0 DRY=0 FORCE=0 ARGS=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --yes) YES=1 ;;
+      --dry-run) DRY=1 ;;
+      --force) FORCE=1 ;;
+      -*) die "unknown option: $arg" ;;
+      *) ARGS+=("$arg") ;;
+    esac
+  done
+}
+
+need_root() {
+  [[ $EUID -eq 0 || -n "${FD_DISK_LSBLK_FILE:-}" ]] || die "run as root (sudo fd-disk ...)"
+}
+
+cmd_label() {
+  parse_flags "$@"
+  [[ ${#ARGS[@]} -eq 2 ]] || die "usage: fd-disk label DEVICE NAME [--yes] [--dry-run] [--force]"
+  local dev=${ARGS[0]} name=${ARGS[1]}
+  [[ "$name" =~ $NAME_RE ]] || die "NAME must be lowercase a-z, 0-9, _ or - (starting with a letter or digit, max 9)"
+  [[ -n "${FD_DISK_LSBLK_FILE:-}" && $DRY -eq 0 ]] && die "FD_DISK_LSBLK_FILE (tests) requires --dry-run"
+  check_device "$dev"
+  local n=$DEV_NAME k label=$PREFIX$name fs=$ID_TYPE
+  for k in "${NAMES[@]}"; do
+    [[ "$k" != "$n" && "${LABEL_OF[$k]}" == "$label" ]] && die "${PATH_OF[$k]} already has label $label: choose another name"
+  done
+  local cmd max
+  case "$fs" in
+    ext2 | ext3 | ext4)
+      max=16
+      cmd=(e2label "$dev" "$label")
+      ;;
+    xfs)
+      max=12
+      cmd=(xfs_admin -L "$label" "$dev")
+      ;;
+    btrfs)
+      max=255
+      cmd=(btrfs filesystem label "$dev" "$label")
+      ;;
+    "")
+      die "$dev has no filesystem. fd-disk never formats: format it by hand first (ERASES the disk; see docs/despliegue.md)"
+      ;;
+    *)
+      die "$dev has filesystem '$fs': only ext4, xfs and btrfs are mounted automatically"
+      ;;
+  esac
+  ((${#label} <= max)) || die "label $label is too long for $fs (max $max characters: name up to $((max - ${#PREFIX})))"
+  [[ -n "$ID_UUID" ]] || die "$dev has no filesystem UUID: cannot authorize it"
+  # Una etiqueta ajena suele ser de un disco con otro uso (respaldo, otro sistema): se avisa.
+  if [[ -n "$ID_LABEL" && "$ID_LABEL" != "$PREFIX"* && $FORCE -eq 0 ]]; then
+    die "$dev already has label '$ID_LABEL' (in use elsewhere?): check it and add --force to replace it"
+  fi
+
+  echo "Device: $dev  ${TYPE_OF[$n]}  $(human "${SIZE_OF[$n]}")  ${MODEL_OF[$(top_of "$n")]:-}"
+  echo "Filesystem: $fs  UUID: $ID_UUID  current label: ${ID_LABEL:--}  new label: $label"
+  echo "Command: ${cmd[*]}"
+  echo "Authorize: $ID_UUID $name in $ALLOW"
+  echo "Only the label changes; the data stays as it is."
+  if [[ $DRY -eq 1 ]]; then
+    echo "(dry run: nothing executed)"
+    return
+  fi
+  need_root
+  if [[ $YES -eq 0 ]]; then
+    local answer
+    read -r -p "Type the name '$name' to confirm: " answer
+    [[ "$answer" == "$name" ]] || die "not confirmed"
+  fi
+  "${cmd[@]}"
+  write_allow "$ID_UUID" "$name"
+  echo "Done. Plug the disk in (or unplug and plug it in again): it is mounted at <disks dir>/$name."
+}
+
+cmd_allow() {
+  parse_flags "$@"
+  [[ ${#ARGS[@]} -eq 1 ]] || die "usage: fd-disk allow DEVICE [--dry-run]"
+  local dev=${ARGS[0]} name
+  check_device "$dev"
+  [[ "$ID_LABEL" == "$PREFIX"* ]] || die "$dev has label '${ID_LABEL:-}': use 'fd-disk label $dev NAME' first"
+  name=${ID_LABEL#"$PREFIX"}
+  [[ "$name" =~ $NAME_RE ]] || die "label $ID_LABEL: the name must be lowercase a-z, 0-9, _ or - (max 9): relabel it with fd-disk label"
+  case "$ID_TYPE" in ext2 | ext3 | ext4 | xfs | btrfs) ;; *) die "$dev has filesystem '$ID_TYPE': only ext4, xfs and btrfs" ;; esac
+  [[ -n "$ID_UUID" ]] || die "$dev has no filesystem UUID"
+  if is_allowed "$ID_UUID"; then
+    echo "$dev ($ID_LABEL, UUID $ID_UUID) is already authorized"
+    return
+  fi
+  echo "Authorize: $ID_UUID $name in $ALLOW"
+  if [[ $DRY -eq 1 ]]; then
+    echo "(dry run: nothing written)"
+    return
+  fi
+  need_root
+  write_allow "$ID_UUID" "$name"
+  echo "Done. Unplug and plug the disk in again (or: sudo udevadm trigger --action=add $dev)."
+}
+
+cmd_forget() {
+  parse_flags "$@"
+  [[ ${#ARGS[@]} -eq 1 ]] || die "usage: fd-disk forget DEVICE|UUID [--dry-run]"
+  local target=${ARGS[0]} uuid n="" k
+  if [[ "$target" == /dev/* ]]; then
+    load
+    for k in "${NAMES[@]}"; do
+      [[ "${PATH_OF[$k]}" == "$target" ]] && n=$k
+    done
+    [[ -n "$n" ]] || die "$target not found (see fd-disk list)"
+    ids_of "$n"
+    uuid=$ID_UUID
+  else
+    uuid=$target
+  fi
+  [[ "$uuid" =~ ^[A-Za-z0-9-]+$ ]] || die "invalid UUID: $uuid"
+  is_allowed "$uuid" || die "$uuid is not authorized"
+  echo "Forget: $uuid (the disk is not unmounted or changed; it will not be mounted automatically again)"
+  if [[ $DRY -eq 1 ]]; then
+    echo "(dry run: nothing written)"
+    return
+  fi
+  need_root
+  write_allow "$uuid"
+  echo "Done."
+}
+
+case "${1:-}" in
+  list)
+    shift
+    [[ $# -eq 0 ]] || die "list takes no arguments"
+    cmd_list
+    ;;
+  label | allow | forget)
+    sub=$1
+    shift
+    "cmd_$sub" "$@"
+    ;;
+  -h | --help | help | "")
+    usage
+    ;;
+  *)
+    die "unknown command: $1 (see fd-disk --help)"
+    ;;
+esac

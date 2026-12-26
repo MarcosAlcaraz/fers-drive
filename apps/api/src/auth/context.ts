@@ -589,7 +589,9 @@ export class AuthContext {
     action: TurnstileAction,
   ): Promise<void> {
     if (!this.turnstile.enabled) return;
-    if (!(await this.turnstile.verify(token, this.clientIp(request), action))) {
+    const onFailure = (reason: string) =>
+      request.log.warn({ type: 'turnstile_failed', action, code: reason }, 'turnstile rejected');
+    if (!(await this.turnstile.verify(token, this.clientIp(request), action, onFailure))) {
       throw new HttpError(400, 'turnstile_failed');
     }
   }

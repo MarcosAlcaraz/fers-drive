@@ -4,7 +4,7 @@ Servicio de archivos autoalojado, estilo Google Drive, **cifrado de extremo a ex
 
 [English](README.md) · **Español**
 
-**Estado:** versión 0.1.0 (MVP): cuentas por invitación con TOTP, explorador estilo Drive, subidas reanudables, papelera, versiones y cuotas, compartir con usuarios, enlaces públicos y solicitudes de archivos, búsqueda y vistas previas generadas en el navegador, protecciones contra abuso, respaldos firmados, importación desde USB y pool de discos con migración verificada. Cambios: [CHANGELOG.md](CHANGELOG.md).
+**Estado:** versión 0.2.0: cuentas por invitación con TOTP, explorador estilo Drive, subidas reanudables, papelera, versiones y cuotas, compartir con usuarios, enlaces públicos y solicitudes de archivos, búsqueda y vistas previas generadas en el navegador, protecciones contra abuso, respaldos firmados, importación desde USB, pool de discos con migración verificada y app Android ([docs/android.md](docs/android.md)). Cambios: [CHANGELOG.md](CHANGELOG.md).
 
 ## Documentos
 
@@ -97,6 +97,8 @@ Variables con prefijo `FD_` validadas al arrancar (un valor inválido detiene la
 | `FD_STORAGE_ROOT` | `data/storage` (imagen: `/data/storage`) | Raíz del **destino inicial** de almacenamiento. Solo se usa al arrancar si aún no hay ningún destino; después los destinos se gestionan desde el panel |
 | `FD_STORAGE_MAX_GB` | `150` | Tope global por defecto de datos cifrados (GB decimales: versiones, subidas en curso y papelera). El admin puede cambiarlo en el panel |
 | `FD_STORAGE_DENY_PATHS` | — | Rutas absolutas extra (separadas por comas) que nunca pueden ser destino. Siempre se deniegan las del sistema (`/etc`, `/usr`, `/proc`, `/var/lib/postgresql`…), el directorio de la app y la raíz por defecto |
+| `FD_DISKS_ROOT` | — (con `deploy/compose.disks.yml`: `/disks`) | Raíz de discos: cada subdirectorio que sea un punto de montaje sale en el asistente como disco (D-039). En el host: `FD_DISKS_DIR` y `deploy/host/install-disks.sh` ([guía](docs/despliegue.md#discos-automáticos-recomendado)) |
+| `FD_STORAGE_MOUNTS` | — | Alternativa manual: rutas montadas que ofrece el asistente, `nombre=/ruta` separadas por comas |
 | `FD_TREE_MAX_DEPTH` | `256` | Profundidad máxima de carpetas (al crear, mover y restaurar) |
 | `FD_MAX_NODES_PER_USER` | `200000` | Carpetas y archivos máximos por usuario |
 | `FD_UPLOAD_TTL_HOURS` | `72` | Horas que vive una subida sin completar (1–144); después se cancela y libera su espacio |
@@ -109,6 +111,7 @@ Variables con prefijo `FD_` validadas al arrancar (un valor inválido detiene la
 | `FD_VERSION_KEEP_COUNT` | `10` | Versiones de cada archivo que se conservan siempre (contando la actual). Editable en el panel |
 | `FD_VERSION_KEEP_DAYS` | `30` | Días durante los que se conserva cualquier versión antigua. Editable en el panel |
 | `FD_TRASH_RETENTION_DAYS` | `30` | Días en la papelera antes de eliminarse para siempre. Editable en el panel |
+| `FD_AUDIT_RETENTION_DAYS` | `90` | Días que se conservan los registros técnicos de seguridad (tabla `audit_log`: bloqueos, cambios de admin, respaldos…) antes de purgarse en el mantenimiento, cada 10 minutos y por lotes (mínimo `7`). Es el número que declaras en «Conservación» del aviso de privacidad; el panel lo muestra junto al editor del aviso, con los días de respaldo de la BD |
 | `FD_STORAGE_MIN_FREE_GB` | `50` | Espacio libre mínimo por defecto en el disco de cada destino; al alcanzarlo se rechazan escrituras con `insufficient_storage` (507). Cambiable en el panel y por destino |
 
 El modo de desarrollo (`apps/api/dev.env`) trae valores de ejemplo públicos para los secretos; nunca los uses en producción.
@@ -162,7 +165,7 @@ Los destinos pueden estar **en el pool** o **aislados** (conservan y sirven lo q
 
 Topes: el **tope global** (`FD_STORAGE_MAX_GB`, 150 GB) cuenta cada archivo una vez, aunque tenga varias copias (como las cuotas, que no cambian); el **espacio libre mínimo** (`FD_STORAGE_MIN_FREE_GB`, 50 GB, o el del destino) se respeta en **cada sistema de archivos**, contando las subidas en curso de todos los destinos que lo comparten.
 
-Para añadir un disco: el propietario lo monta en el host, lo monta en el contenedor y lo declara en `FD_STORAGE_MOUNTS` (ver [docs/despliegue.md](docs/despliegue.md#añadir-un-disco-al-pool)). En **Admin → Almacenamiento → Asistente de configuración**: el asistente diagnostica (solo lectura) las rutas declaradas, añade la elegida, deja elegir los discos del pool, el modo (con explicación), las copias, el orden y qué discos **vaciar** para retirarlos, muestra un plan (qué se mueve o copia, espacio útil, errores y avisos) y lo aplica con contraseña + TOTP.
+Para añadir un disco: con los **discos automáticos** (instalación única en el host, `deploy/host/install-disks.sh`), basta con etiquetarlo y autorizarlo (`sudo fd-disk label /dev/sdX1 disco1`, o `sudo fd-disk allow /dev/sdX1` si ya tiene etiqueta `FDRIVE-`) y conectarlo: aparece solo en el asistente, que nunca escribe en un disco sin montar. Como alternativa manual, se monta en el host y en el contenedor y se declara en `FD_STORAGE_MOUNTS` (ver [docs/despliegue.md](docs/despliegue.md#discos-automáticos-recomendado)). En **Admin → Almacenamiento → Asistente de configuración**: el asistente diagnostica (solo lectura) las rutas declaradas, añade la elegida, deja elegir los discos del pool, el modo (con explicación), las copias, el orden y qué discos **vaciar** para retirarlos, muestra un plan (qué se mueve o copia, espacio útil, errores y avisos) y lo aplica con contraseña + TOTP.
 
 La migración corre en segundo plano (una a la vez, `FD_STORAGE_MIGRATION_MBPS`): cada archivo se copia, se verifica (sha256) y solo entonces se cambia y se borra la copia antigua; se reanuda tras un reinicio y se puede cancelar sin perder nada. Si un disco desaparece o deja de responder (`FD_STORAGE_IO_TIMEOUT_SEC`), queda «no disponible»: el trabajo salta lo que lo necesita, sigue con el resto y **espera** a que vuelva. Un disco muy cargado no se marca: una descarga que no consigue turno en `FD_STORAGE_IO_INTERACTIVE_WAIT_SEC` (8 s) recibe `503 server_busy` y la web reintenta; un disco desconectado sigue siendo miembro del pool y nunca se quitan copias de otros discos por su ausencia. Antes de quitar una copia que sobra se leen enteras las que se quedan; las copias de destinos aislados o de solo lectura nunca se quitan solas. Un destino que se vacía sale «vaciándose» hasta que no le queda nada. «Verificar ahora» lee todas las copias y repara las dañadas; «Reequilibrar» (repartir y llenar) mueve archivos entre discos. El servidor solo mueve blobs cifrados: no necesita claves.
 

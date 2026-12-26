@@ -1,0 +1,424 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Fer's Drive · monta un disco autorizado con etiqueta FDRIVE-<nombre> en <FD_DISKS_DIR>/<nombre>.
+# Lo arranca fd-disk-mount@<kernel>.service desde la regla udev de install-disks.sh (D-039).
+#
+#   fd-disk-mount add KERNEL        monta /dev/KERNEL (p. ej. sdb1, dm-0); idempotente
+#   fd-disk-mount name-of LABEL     imprime el nombre del disco de una etiqueta (o falla)
+#
+# Solo monta si: la etiqueta es FDRIVE-<nombre> válido, el tipo es admitido, el UUID del sistema de
+# archivos está en disks.allow (lo añade `fd-disk label` o `fd-disk allow`), el dispositivo no
+# aparece en /etc/fstab, /etc/crypttab ni en una unidad .mount de systemd, el directorio de discos y todos sus ancestros son de
+# root y no escribibles por otros, y el punto de montaje no es un enlace, es de root y está vacío.
+# Opciones: nosuid,nodev,noexec,noatime,nofail y LazyUnmount (desconectar desmonta aunque haya
+# archivos abiertos). El montaje es transitorio (systemd-mount) y va ligado al dispositivo.
+#
+# Pruebas (deploy/host/test-host.sh): FD_DISKS_TEST_ROOT_UID permite ejecutarlo sin ser root y
+# toma ese uid como «root»; FD_DISKS_ETC y FD_DISKS_DEV_DIR solo se aceptan en ese modo.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+
+PREFIX=FDRIVE-
+NAME_RE='^[a-z0-9][a-z0-9_-]{0,8}$'
+KERNEL_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+
+TEST_UID=${FD_DISKS_TEST_ROOT_UID:-}
+if [[ -n "$TEST_UID" ]]; then
+  ROOT_UID=$TEST_UID
+  ROOT_GID=$(id -g)
+  ETC=${FD_DISKS_ETC:-/etc}
+  DEV_DIR=${FD_DISKS_DEV_DIR:-/dev}
+else
+  ROOT_UID=0
+  ROOT_GID=0
+  ETC=/etc
+  DEV_DIR=/dev
+fi
+# Unidades .mount cargadas en systemd (en las pruebas, un systemctl sustituto en el PATH).
+USE_SYSTEMCTL=1
+SKIP_WHERE=
+CONF=$ETC/fers-drive/disks.conf
+ALLOW=$ETC/fers-drive/disks.allow
+
+log() { echo "fd-disk-mount: $*" >&2; }
+
+# Nombre del disco a partir de su etiqueta: FDRIVE-<nombre>, nombre en minúsculas válido.
+name_of() {
+  local label=$1 name
+  [[ "$label" == "$PREFIX"* ]] || return 1
+  name=${label#"$PREFIX"}
+  [[ "$name" =~ $NAME_RE ]] || return 1
+  printf '%s\n' "$name"
+}
+
+# Directorio de confianza: no es enlace, es de root y no lo pueden escribir otros.
+trusted() {
+  local p=$1 owner mode
+  [[ -d "$p" && ! -L "$p" ]] || return 1
+  owner=$(stat -c %u "$p") || return 1
+  mode=$(stat -c %a "$p") || return 1
+  [[ "$owner" == "$ROOT_UID" ]] || return 1
+  # Sin escritura de grupo ni de otros (los bits 2 de grupo y otros).
+  (((8#$mode & 8#022) == 0)) || return 1
+}
+
+# El directorio de discos y cada ancestro hasta / son de confianza (los ancestros con el bit
+# pegajoso, como /tmp, se admiten si son de root).
+trusted_path() {
+  local p=$1 owner mode
+  trusted "$p" || return 1
+  p=$(dirname "$p")
+  while [[ "$p" != / ]]; do
+    [[ -d "$p" && ! -L "$p" ]] || return 1
+    owner=$(stat -c %u "$p")
+    mode=$(stat -c %a "$p")
+    if (((8#$mode & 8#022) != 0)); then
+      (((8#$mode & 8#1000) != 0)) && [[ "$owner" == 0 || "$owner" == "$ROOT_UID" ]] || return 1
+    elif [[ "$owner" != 0 && "$owner" != "$ROOT_UID" ]]; then
+      return 1
+    fi
+    p=$(dirname "$p")
+  done
+}
+
+# Archivo de configuración de confianza: archivo normal, de root, sin escritura ajena, y su
+# directorio y ancestros también de confianza.
+trusted_file() {
+  local p=$1 owner mode
+  [[ -f "$p" && ! -L "$p" ]] || return 1
+  owner=$(stat -c %u "$p") || return 1
+  mode=$(stat -c %a "$p") || return 1
+  [[ "$owner" == "$ROOT_UID" ]] || return 1
+  (((8#$mode & 8#022) == 0)) || return 1
+  trusted_path "$(dirname "$p")"
+}
+
+read_conf() {
+  FD_DISKS_DIR=/srv/fdrive-disks
+  FD_DISKS_UID=1000
+  FD_DISKS_GID=1000
+  FD_DISKS_FSTYPES="ext4 xfs btrfs"
+  if [[ -e "$CONF" ]]; then
+    trusted_file "$CONF" || {
+      log "$CONF is not a root-owned, non-writable regular file: refusing"
+      exit 1
+    }
+    local key value
+    while IFS='=' read -r key value; do
+      value=${value#\"}
+      value=${value%\"}
+      case "$key" in
+        FD_DISKS_DIR) FD_DISKS_DIR=$value ;;
+        FD_DISKS_UID) FD_DISKS_UID=$value ;;
+        FD_DISKS_GID) FD_DISKS_GID=$value ;;
+        FD_DISKS_FSTYPES) FD_DISKS_FSTYPES=$value ;;
+      esac
+    done < <(grep -E '^FD_DISKS_[A-Z]+=' "$CONF")
+  fi
+  [[ "$FD_DISKS_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || {
+    log "invalid FD_DISKS_DIR in $CONF"
+    exit 1
+  }
+  [[ "$FD_DISKS_UID" =~ ^[0-9]+$ && "$FD_DISKS_GID" =~ ^[0-9]+$ ]] || {
+    log "invalid FD_DISKS_UID/GID in $CONF"
+    exit 1
+  }
+  SKIP_WHERE=$FD_DISKS_DIR
+}
+
+# Identificadores del sistema de archivos (blkid -p: lee el disco, no la caché).
+probe() {
+  TYPE="" LABEL="" UUID="" PARTUUID="" PARTLABEL=""
+  local key value
+  while IFS='=' read -r key value; do
+    case "$key" in
+      TYPE) TYPE=$value ;;
+      LABEL) LABEL=$value ;;
+      UUID) UUID=$value ;;
+      PART_ENTRY_UUID | PARTUUID) PARTUUID=$value ;;
+      PART_ENTRY_NAME | PARTLABEL) PARTLABEL=$value ;;
+    esac
+  done < <(blkid -p -o export "$1" 2>/dev/null || true)
+  # El modo export escapa espacios y otros caracteres: las etiquetas, tal cual con -o value.
+  [[ -z "$LABEL" ]] || LABEL=$(blkid -p -s LABEL -o value "$1" 2>/dev/null || true)
+  [[ -z "$PARTLABEL" ]] || PARTLABEL=$(blkid -p -s PART_ENTRY_NAME -o value "$1" 2>/dev/null || true)
+  M_UUID=$UUID M_PARTUUID=$PARTUUID M_LABEL=$LABEL M_PARTLABEL=$PARTLABEL
+}
+
+# Decodifica los escapes octales (\040 = espacio) de fstab, crypttab y unidades de systemd.
+unoct() {
+  local s=$1 out="" ch
+  while [[ "$s" =~ \\([0-7]{3}) ]]; do
+    out+=${s%%"${BASH_REMATCH[0]}"*}
+    printf -v ch '%b' "\\0${BASH_REMATCH[1]}"
+    out+=$ch
+    s=${s#*"${BASH_REMATCH[0]}"}
+  done
+  printf '%s' "$out$s"
+}
+
+# ¿Designa SPEC (de fstab, crypttab o What=) este dispositivo? Usa M_UUID, M_PARTUUID, M_LABEL y
+# M_PARTLABEL (de blkid -p). UUID y PARTUUID sin distinguir mayúsculas; ID= es /dev/disk/by-id.
+spec_matches() {
+  local spec dev=$2 real=$3 v
+  spec=$(unoct "$1")
+  spec=${spec//\"/}
+  spec=${spec//\'/}
+  case "$spec" in
+    UUID=*)
+      v=${spec#UUID=}
+      [[ -n "$M_UUID" && "${v,,}" == "${M_UUID,,}" ]]
+      ;;
+    PARTUUID=*)
+      v=${spec#PARTUUID=}
+      [[ -n "$M_PARTUUID" && "${v,,}" == "${M_PARTUUID,,}" ]]
+      ;;
+    LABEL=*) [[ -n "$M_LABEL" && "${spec#LABEL=}" == "$M_LABEL" ]] ;;
+    PARTLABEL=*) [[ -n "$M_PARTLABEL" && "${spec#PARTLABEL=}" == "$M_PARTLABEL" ]] ;;
+    ID=*)
+      v=${spec#ID=}
+      [[ -n "$v" && "$v" != */* && -e "$DEV_DIR/disk/by-id/$v" && "$(readlink -f -- "$DEV_DIR/disk/by-id/$v")" == "$real" ]]
+      ;;
+    /*) [[ "$spec" == "$dev" || "$(readlink -f -- "$spec")" == "$real" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# ¿Lo usa ya el sistema? Dispositivo en /etc/fstab, /etc/crypttab, en What= de una unidad .mount
+# de /etc/systemd/system (o un drop-in) o de una unidad .mount cargada en systemd (salvo las de
+# Fer's Drive, con Where= bajo SKIP_WHERE). Esos discos (sistema, pool de respaldo…) no se tocan.
+in_tabs() {
+  local dev=$1 real tab field f line what where
+  local -a cols units
+  real=$(readlink -f -- "$dev")
+  REF_WHERE=""
+  for tab in "$ETC/fstab" "$ETC/crypttab"; do
+    [[ -r "$tab" ]] || continue
+    # fstab: el dispositivo es el campo 1; crypttab: el 2 (el 1 es el nombre de /dev/mapper).
+    field=1
+    [[ "$tab" == */crypttab ]] && field=2
+    while read -r -a cols; do
+      [[ ${#cols[@]} -ge $field && "${cols[0]}" != \#* ]] || continue
+      if spec_matches "${cols[$((field - 1))]}" "$dev" "$real"; then
+        REF_WHERE=$tab
+        return 0
+      fi
+      if [[ "$tab" == */crypttab && "$real" == "$(readlink -f -- "$DEV_DIR/mapper/${cols[0]}")" ]]; then
+        REF_WHERE=$tab
+        return 0
+      fi
+    done < <(cat -- "$tab")
+  done
+  for f in "$ETC"/systemd/system/*.mount "$ETC"/systemd/system/*.mount.d/*.conf; do
+    [[ -f "$f" ]] || continue
+    while IFS= read -r line; do
+      line=${line#"${line%%[![:space:]]*}"}
+      [[ "$line" == What=* ]] || continue
+      if spec_matches "${line#What=}" "$dev" "$real"; then
+        REF_WHERE=$f
+        return 0
+      fi
+    done < <(cat -- "$f")
+  done
+  [[ "$USE_SYSTEMCTL" == 1 ]] && command -v systemctl >/dev/null 2>&1 || return 1
+  mapfile -t units < <(systemctl list-units --type=mount --all --plain --no-legend --full 2>/dev/null |
+    awk '{ for (i = 1; i <= NF; i++) if ($i ~ /\.mount$/) { print $i; break } }')
+  [[ ${#units[@]} -gt 0 ]] || return 1
+  what="" where=""
+  while IFS= read -r line; do
+    case "$line" in
+      What=*) what=${line#What=} ;;
+      Where=*) where=${line#Where=} ;;
+      *)
+        if [[ -n "$what" ]] && ! [[ -n "$SKIP_WHERE" && "$where" == "$SKIP_WHERE"/* ]] &&
+          spec_matches "$what" "$dev" "$real"; then
+          REF_WHERE="systemd mount unit for $where"
+          return 0
+        fi
+        what="" where=""
+        ;;
+    esac
+  done < <(systemctl show -p What -p Where -- "${units[@]}" 2>/dev/null; echo)
+  return 1
+}
+
+# ¿Está el UUID en la lista de discos autorizados?
+allowed() {
+  local uuid=$1 u rest
+  [[ -n "$uuid" && -e "$ALLOW" ]] || return 1
+  trusted_file "$ALLOW" || {
+    log "$ALLOW is not a root-owned, non-writable regular file: ignoring it"
+    return 1
+  }
+  while read -r u rest; do
+    [[ "${u,,}" == "${uuid,,}" ]] && return 0
+  done < <(grep -Ev '^[[:space:]]*(#|$)' "$ALLOW")
+  return 1
+}
+
+mounted_uuid() { findmnt -rn -o UUID --mountpoint "$1" 2>/dev/null || true; }
+
+# ¿Está montado en $mp justo este dispositivo (o, en btrfs de varios discos, este sistema de
+# archivos) y es otro sistema de archivos que el directorio de discos? Deja el motivo en WHY.
+mounted_here() {
+  local dev=$1 mp=$2 src
+  src=$(findmnt -n -o SOURCE --mountpoint "$mp" 2>/dev/null || true)
+  src=${src%%\[*}
+  if [[ -z "$src" ]]; then
+    WHY="nothing mounted"
+    return 1
+  fi
+  if [[ "$(readlink -f -- "$src")" != "$(readlink -f -- "$dev")" ]] &&
+    ! [[ "$TYPE" == btrfs && "$(mounted_uuid "$mp")" == "$UUID" ]]; then
+    WHY="mounted source $src is not $dev"
+    return 1
+  fi
+  if [[ "$(stat -c %d "$mp")" == "$(stat -c %d "$FD_DISKS_DIR")" ]]; then
+    WHY="same filesystem as $FD_DISKS_DIR (not mounted)"
+    return 1
+  fi
+}
+
+# Primer montaje de un disco nuevo y vacío: su raíz pasa al usuario de la app, solo si en $mp está
+# montado este disco. Tras el cambio se vuelve a comprobar: si el montaje cambió entretanto, el
+# directorio vuelve a root 0755 (el uid de la app nunca se queda con el punto de montaje vacío).
+own_if_new() {
+  local dev=$1 mp=$2
+  if ! mounted_here "$dev" "$mp"; then
+    log "$mp: $WHY: ownership not changed"
+    return 0
+  fi
+  [[ ! -L "$mp" && "$(stat -c %u "$mp")" == "$ROOT_UID" ]] || return 0
+  [[ -z "$(find "$mp" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" ]] || return 0
+  chown --no-dereference "$FD_DISKS_UID:$FD_DISKS_GID" "$mp"
+  chmod 0750 "$mp"
+  if ! mounted_here "$dev" "$mp"; then
+    chown --no-dereference "$ROOT_UID:$ROOT_GID" "$mp"
+    chmod 0755 "$mp"
+    log "$mp: $WHY after changing the owner: reverted to root 0755"
+    return 1
+  fi
+  log "$mp: new empty disk, owner set to $FD_DISKS_UID:$FD_DISKS_GID"
+}
+
+add() {
+  local kernel=$1 dev name mp ok=0 t current
+  [[ "$kernel" =~ $KERNEL_RE ]] || {
+    log "invalid device name: $kernel"
+    exit 1
+  }
+  # Dispositivos virtuales (la regla udev ya los salta): nunca se montan.
+  case "$kernel" in
+    loop* | nbd* | zram* | ram*)
+      log "$kernel: virtual device: ignored"
+      exit 0
+      ;;
+  esac
+  dev=$DEV_DIR/$kernel
+  if [[ -n "$TEST_UID" ]]; then
+    [[ -e "$dev" ]] || {
+      log "no such device: $dev"
+      exit 1
+    }
+  else
+    [[ -b "$dev" ]] || {
+      log "not a block device: $dev"
+      exit 1
+    }
+  fi
+  read_conf
+  probe "$dev"
+  if ! name=$(name_of "$LABEL"); then
+    log "$dev: label '$LABEL' is not FDRIVE-<name> (lowercase a-z 0-9 _ -, max 9): ignored"
+    exit 0
+  fi
+  for t in $FD_DISKS_FSTYPES; do [[ "$t" == "$TYPE" ]] && ok=1; done
+  if [[ $ok -eq 0 ]]; then
+    log "$dev: filesystem '$TYPE' is not in FD_DISKS_FSTYPES ($FD_DISKS_FSTYPES): ignored"
+    exit 0
+  fi
+  if [[ -z "$UUID" ]]; then
+    log "$dev: filesystem without UUID: ignored"
+    exit 0
+  fi
+  if in_tabs "$dev"; then
+    log "$dev is referenced in $REF_WHERE: not mounted by Fer's Drive"
+    exit 0
+  fi
+  if ! allowed "$UUID"; then
+    log "$dev ($LABEL, UUID $UUID) is not authorized: run 'sudo fd-disk allow $dev' to mount it"
+    exit 0
+  fi
+  if ! trusted_path "$FD_DISKS_DIR"; then
+    log "$FD_DISKS_DIR (or an ancestor) is missing, a symlink, not root-owned or writable by others: refusing"
+    exit 1
+  fi
+  mp=$FD_DISKS_DIR/$name
+  if [[ -L "$mp" ]]; then
+    log "$mp is a symlink: refusing"
+    exit 1
+  fi
+  if [[ -e "$mp" ]]; then
+    current=$(mounted_uuid "$mp")
+    if [[ -n "$current" ]]; then
+      # Ya montado este sistema de archivos (este disco u otro miembro del mismo btrfs).
+      if [[ "$current" == "$UUID" ]]; then
+        log "$dev: $mp already has this filesystem mounted"
+        own_if_new "$dev" "$mp"
+        exit 0
+      fi
+      log "$mp is already used by another filesystem (UUID $current): two disks labelled $LABEL? $dev not mounted"
+      exit 1
+    fi
+    if [[ ! -d "$mp" || "$(stat -c %u "$mp")" != "$ROOT_UID" ]]; then
+      log "$mp is not a root-owned directory: refusing"
+      exit 1
+    fi
+    if [[ -n "$(find "$mp" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+      log "$mp is not empty: refusing to mount over it"
+      exit 1
+    fi
+  else
+    # mkdir simple (sin -p ni install -d): si alguien lo creó entretanto, falla.
+    mkdir -m 0755 "$mp"
+    if [[ -L "$mp" || ! -d "$mp" || "$(stat -c %u "$mp")" != "$ROOT_UID" ]]; then
+      log "$mp changed while creating it: refusing"
+      exit 1
+    fi
+  fi
+  if [[ -n "$(findmnt -rn -o TARGET -S "$dev" 2>/dev/null || true)" ]]; then
+    log "$dev is already mounted elsewhere: not mounted at $mp"
+    exit 0
+  fi
+  systemd-mount --collect --fsck=yes --type="$TYPE" \
+    --options=nosuid,nodev,noexec,noatime,nofail \
+    --property=LazyUnmount=yes \
+    --description="Fer's Drive disk $name" \
+    "$dev" "$mp"
+  own_if_new "$dev" "$mp"
+  log "$dev ($LABEL, $TYPE) mounted at $mp"
+}
+
+case "${1:-}" in
+  add)
+    [[ $# -eq 2 ]] || {
+      log "usage: fd-disk-mount add KERNEL-NAME (e.g. sdb1)"
+      exit 2
+    }
+    [[ $EUID -eq 0 || -n "$TEST_UID" ]] || {
+      log "must run as root"
+      exit 1
+    }
+    add "$2"
+    ;;
+  name-of)
+    [[ $# -eq 2 ]] || exit 2
+    name_of "$2"
+    ;;
+  *)
+    sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

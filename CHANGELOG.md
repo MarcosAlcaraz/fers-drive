@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Added
+
+- Android app (`apps/android`): a thin Kotlin/Compose shell around the server's web app, with several servers and accounts signed in side by side in isolated profiles, sharing into Fer's Drive, saving/opening/sharing decrypted files, upload notification, biometric lock and new-version notice. It needs a server running 0.2.0 or later.
+- Phone layout for the web app: touch sheets, floating "New" button, long press with context menu and multi-select, 44 px targets, safe areas.
+- Section index in the admin panel with the active section highlighted and status dots; sliding tabs on phones.
+- Automatic disks: new disks mounted under `FD_DISKS_ROOT` are detected and offered in the storage wizard, with optional host scripts (`deploy/host`).
+- Audit log retention (`FD_AUDIT_RETENTION_DAYS`, 90 days by default).
+
+### Changed
+
+- The recovery key confirmation ignores separators and accepts O for 0 and I or L for 1.
+
+### Fixed
+
+- Sign-up waits for the Cloudflare Turnstile check instead of failing with "security check not passed", and the server logs why a check was rejected.
+- Horizontal scrolling on phones narrower than 392 px.
+- "Details" opened from an item's menu on touch screens showed the current folder.
+- Releasing a long press no longer picks the menu option under the finger on short screens.
+
 ## [0.1.0] - 2026-12-25
 
 First public release.
@@ -26,5 +47,6 @@ First public release.
 - Docker image and example Compose file with resource limits and container hardening; self-hosting guide.
 - AGPLv3 license with a visible attribution term (7(b)); the footer links to the source code (`FD_SOURCE_URL`, with an upstream fallback) and the admin status warns when it is not set.
 
-[Unreleased]: https://github.com/MarcosAlcaraz/fers-drive/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MarcosAlcaraz/fers-drive/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MarcosAlcaraz/fers-drive/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MarcosAlcaraz/fers-drive/releases/tag/v0.1.0

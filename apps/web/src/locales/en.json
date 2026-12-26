@@ -31,7 +31,8 @@
     "settings": "Settings",
     "admin": "Administration",
     "logout": "Sign out",
-    "welcome": "Getting started"
+    "welcome": "Getting started",
+    "accounts": "Accounts"
   },
   "fields": {
     "username": "Username",
@@ -73,7 +74,7 @@
     "keyLabel": "Recovery key",
     "download": "Download emergency kit (.txt)",
     "saved": "I have saved my recovery key somewhere safe",
-    "typeGroup": "To confirm, type group no. {{n}} of your key",
+    "typeGroup": "To confirm, type group no. {{n}} of your key (not counting «FDRK»)",
     "groupMismatch": "That group does not match. Check your key.",
     "confirm": "Confirm and continue",
     "kit": {
@@ -185,6 +186,27 @@
   },
   "admin": {
     "title": "Administration",
+    "index": {
+      "label": "Administration sections",
+      "status": "Status and security",
+      "invitations": "Invitations",
+      "users": "Users",
+      "usage": "Usage and limits",
+      "storage": "Storage",
+      "backups": "Backups",
+      "import": "Import from USB",
+      "notice": "Privacy notice",
+      "dot": {
+        "status": {
+          "error": "(some checks report errors)",
+          "warn": "(some checks report warnings)"
+        },
+        "backups": {
+          "error": "(the last backup failed)",
+          "warn": "(no backup destination is active)"
+        }
+      }
+    },
     "copy": "Copy",
     "copied": "Copied",
     "close": "Close",
@@ -249,7 +271,11 @@
       "es": "Spanish",
       "en": "English",
       "saved": "Notice saved (version {{version}}).",
-      "save": "Save notice"
+      "save": "Save notice",
+      "retention": "To fill in «Retention»: technical logs: {{audit}} days · {{backups}}.",
+      "retentionBackups": "database backups: {{days}} days (configured)",
+      "retentionBackupsNoDestination": "database backups: {{days}} days (no backup destination enabled)",
+      "retentionNoBackups": "database backups: not available on this instance"
     },
     "storage": {
       "title": "Storage",
@@ -367,6 +393,7 @@
       "candidate": {
         "ready": "Ready to add",
         "missing": "Does not exist (not mounted?)",
+        "not_mounted": "Not mounted (disk unplugged)",
         "not_directory": "Not a directory",
         "not_writable": "Not writable",
         "denied": "System path: cannot be used",
@@ -408,11 +435,11 @@
         "free": "free",
         "usedHere": "used here",
         "drain": "Empty {{name}}: move its files to the pool and retire it",
-        "mounts": "Available mounted disks",
+        "mounts": "Available disks",
         "noMounts": "No candidate paths are configured (FD_STORAGE_MOUNTS).",
         "sameFsHint": "is on the same disk as an existing destination",
         "add": "Add",
-        "mountHelp": "To add a new disk, the owner mounts it on the server and adds it to FD_STORAGE_MOUNTS (see docs/despliegue.md). The app never mounts or formats disks.",
+        "mountHelp": "Manual alternative: mount the disk on the host and declare it in FD_STORAGE_MOUNTS (see docs/despliegue.md). The app never mounts or formats disks.",
         "recommended": "recommended",
         "copies": "Copies of each file",
         "copiesHelp": "Each copy goes to a different disk.",
@@ -431,7 +458,9 @@
         "confirmHelp": "Confirm with your password and a verification code.",
         "back": "Back",
         "next": "Next",
-        "apply": "Apply"
+        "apply": "Apply",
+        "noDisks": "There are no disks in the disks root yet.",
+        "notMountedHint": "plug in the disk with the matching FDRIVE- label; nothing is written here meanwhile"
       },
       "drainPendingHelp_one": "{{count}} file is left on a destination being emptied (e.g. an upload that finished during the job, or one that did not fit). The job retries every 10 minutes; the destination stays “draining” until nothing is left.",
       "drainPendingHelp_other": "{{count}} files are left on a destination being emptied (e.g. uploads that finished during the job, or that did not fit). The job retries every 10 minutes; the destination stays “draining” until nothing is left.",
@@ -440,7 +469,32 @@
       "unremovable_one": "{{count}} file has a copy that should be removed but cannot be yet (not enough verified copies). It is retried with increasing waits, without re-reading on every pass.",
       "unremovable_other": "{{count}} files have a copy that should be removed but cannot be yet (not enough verified copies). They are retried with increasing waits, without re-reading on every pass.",
       "adopted_one": "{{count}} copy already on a disk (e.g. after restoring a backup) matched its checksum and was reused.",
-      "adopted_other": "{{count}} copies already on a disk (e.g. after restoring a backup) matched their checksum and were reused."
+      "adopted_other": "{{count}} copies already on a disk (e.g. after restoring a backup) matched their checksum and were reused.",
+      "choice": {
+        "title": "Choose where to store files",
+        "body": "Files are currently stored in {{path}}. If you connected a disk for the data, pick it with the wizard before uploading anything; otherwise you can keep this path.",
+        "open": "Choose a disk",
+        "keep": "Keep the default path"
+      },
+      "disks": {
+        "notConfigured": "No disks root is configured. To have disks show up here by themselves when you plug them in (no file editing):",
+        "stepInstall": "On the server, once:",
+        "stepLabel": "Label the disk and authorize it (erases nothing):",
+        "stepPlug": "Plug it in: the server mounts it and it shows up in this list.",
+        "root": {
+          "missing": "The disks root {{path}} does not exist in the container: check FD_DISKS_DIR and the disks Compose file.",
+          "not_responding": "The disks root {{path}} is not responding."
+        },
+        "howto": "To add a disk: give it an FDRIVE- label on the server (fd-disk also authorizes it; only authorized disks are mounted) and plug it in. It shows up here by itself; the app cannot label, mount or format disks.",
+        "name": "Disk name",
+        "nameRule": "Lowercase letters, digits, hyphen or underscore; starts with a letter or digit; max. 9 characters (ext4). XFS fits 5: e.g. d1.",
+        "stepList": "Find the device (read-only):",
+        "stepLabelExact": "Label and authorize it, replacing /dev/sdX1 with the one the list shows:",
+        "stepPlugExact": "Plug it in (or unplug and plug it in again): it is mounted at {{path}} and shows up here as “Ready to add”.",
+        "noFormat": "A new unformatted disk must be formatted by hand first (erases everything on it): see docs/despliegue.md.",
+        "stepAllow": "Already labelled FDRIVE-? Authorize it without changing the label:",
+        "stepAllowShort": "(if it already has an FDRIVE- label:"
+      }
     },
     "backups": {
       "title": "Backups",
@@ -759,7 +813,8 @@
   },
   "turnstile": {
     "title": "Security check",
-    "wait": "Complete the security check to continue."
+    "wait": "Complete the security check to continue.",
+    "retry": "Retry the check"
   },
   "errors": {
     "generic": "Something went wrong. Please try again.",
@@ -1130,7 +1185,8 @@
       "deleteBody": "The version from {{date}} will be deleted forever and its space freed. This cannot be undone."
     },
     "trashDaysLeft_one": "{{count}} day left",
-    "trashDaysLeft_other": "{{count}} days left"
+    "trashDaysLeft_other": "{{count}} days left",
+    "moreSelected": "More actions"
   },
   "account": {
     "open": "Account of {{name}}",
@@ -1440,5 +1496,17 @@
     "sourceUpstream": "{{software}} source code (unmodified version)",
     "sourceModified": "If this instance runs a modified version, its administrator must publish that code and link it here (FD_SOURCE_URL, AGPLv3 §13).",
     "notice": "Privacy and usage notice"
+  },
+  "native": {
+    "openWith": "Open with…",
+    "sendCopy": "Send to another app…",
+    "incoming": {
+      "title_one": "Upload {{count}} file to…",
+      "title_other": "Upload {{count}} files to…",
+      "confirm": "Upload here",
+      "readOnly": "You can’t upload to this folder.",
+      "queued_one": "{{count}} shared file added to the upload queue.",
+      "queued_other": "{{count}} shared files added to the upload queue."
+    }
   }
 }

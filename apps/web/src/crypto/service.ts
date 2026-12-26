@@ -490,13 +490,22 @@ export class CryptoService {
           throw error;
         }
       },
-      encryptFileChunks: async ({ cvk, blobId, file, from, count, totalChunks }) => {
+      encryptFileChunks: async ({ cvk, blobId, file, base, from, count, totalChunks }) => {
         const c = chunkSize();
-        if (chunkCount(file.size) !== totalChunks) {
+        const total = base ? base.size : file.size;
+        const offset = base ? base.offset : 0;
+        if (!Number.isSafeInteger(total) || chunkCount(total) !== totalChunks) {
           throw new WorkerOpError('file_mismatch', 'el archivo no corresponde a la subida');
         }
         if (!Number.isSafeInteger(from) || from < 0 || count < 1 || from + count > totalChunks) {
           throw new WorkerOpError('invalid_argument', 'rango de trozos inválido');
+        }
+        // Con `base`, el blob debe ser exactamente el grupo pedido.
+        if (
+          base &&
+          (offset !== from * c || file.size !== Math.min(total, (from + count) * c) - offset)
+        ) {
+          throw new WorkerOpError('file_changed', 'el archivo cambió durante la subida');
         }
         this.cvkForWrite(cvk);
         const keys = await this.keysFor(cvk, blobId);
@@ -506,9 +515,9 @@ export class CryptoService {
           for (let k = next++; k < count; k = next++) {
             const i = from + k;
             const plain = new Uint8Array(
-              await file.slice(i * c, Math.min((i + 1) * c, file.size)).arrayBuffer(),
+              await file.slice(i * c - offset, Math.min((i + 1) * c, total) - offset).arrayBuffer(),
             );
-            if (plain.byteLength !== (i === totalChunks - 1 ? file.size - i * c : c)) {
+            if (plain.byteLength !== (i === totalChunks - 1 ? total - i * c : c)) {
               throw new WorkerOpError('file_changed', 'el archivo cambió durante la subida');
             }
             parts[k] = await encryptChunk(keys, i, i === totalChunks - 1, plain);

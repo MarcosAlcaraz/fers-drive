@@ -9,6 +9,8 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
+  EllipsisVertical,
   Eye,
   FolderInput,
   FolderPlus,
@@ -20,7 +22,9 @@ import {
   LogOut,
   Menu as MenuIcon,
   Pencil,
+  Plus,
   RotateCcw,
+  Send,
   Share2,
   Star,
   StarOff,
@@ -29,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
   type DragEvent,
+  type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -41,7 +46,9 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { useErrorMessage } from '../components/Form';
 import { type DuplicateQuestion, DuplicateDialog, UploadTray } from '../transfer/components';
-import { downloadFile, downloadZip } from '../transfer/download';
+import { type NativeSaveMode, downloadFile, downloadZip } from '../transfer/download';
+import { IncomingShares } from '../native/IncomingShares';
+import { useNative } from '../native/useNative';
 import {
   type DuplicateChoice,
   type PickedFile,
@@ -73,8 +80,10 @@ import { parseSearchState, searchTarget } from './searchParams';
 import { highlightRanges, tokenize } from './searchIndex';
 import { SearchChips, locationText, useIndexTick } from './searchUi';
 import {
+  type DetailsPin,
   EMPTY_SELECTION,
   type Selection,
+  detailsTarget,
   keyboardMove,
   neighbour,
   pruneSelection,
@@ -247,6 +256,7 @@ function Explorer({
     [userId],
   );
   const { setQuery } = useSearch();
+  const native = useNative();
   const location = useLocation();
   const { toasts, push, dismiss } = useToasts();
 
@@ -260,6 +270,8 @@ function Explorer({
     readPref('fd.drive.details', false, (v): v is boolean => typeof v === 'boolean'),
   );
   const [rawSelection, setSelection] = useState<Selection>(EMPTY_SELECTION);
+  // «Detalles» pedido desde el menú de un elemento: ese elemento aunque no quede seleccionado.
+  const [detailsPin, setDetailsPin] = useState<DetailsPin | null>(null);
   const [menu, setMenu] = useState<{
     anchor: MenuAnchor;
     entries: MenuEntry[];
@@ -388,6 +400,7 @@ function Explorer({
   if (lastPlace !== place) {
     setLastPlace(place);
     setSelection(EMPTY_SELECTION);
+    setDetailsPin(null);
     setMenu(null);
     setDrawer(false);
   }
@@ -654,6 +667,10 @@ function Explorer({
     () => order.filter((id) => selection.selected.has(id)),
     [order, selection.selected],
   );
+  // «Detalles» fijado desde un menú: se descarta (no solo se ignora) en cuanto la selección deja de
+  // ser la de entonces. Si no, volver a «nada seleccionado» (otra carpeta, quitar la selección)
+  // reviviría un objetivo viejo.
+  if (detailsPin && detailsPin.selected !== selection.selected) setDetailsPin(null);
   const selectionRef = useRef(selection);
   useLayoutEffect(() => {
     selectionRef.current = selection;
@@ -713,13 +730,13 @@ function Explorer({
     if (revealedFile) activity.record(revealedFile, 'open');
   }, [revealedFile, revealedKey, activity]);
 
-  const download = (ids: string[]) =>
+  const download = (ids: string[], nativeMode?: NativeSaveMode) =>
     run(async () => {
       if (ids.length === 0) return;
       const only = store.nodes.get(ids[0]!);
       if (ids.length === 1 && only?.type === 'file') {
         activity.record(only.id, 'open');
-        await downloadFile(store, only.id, lateError);
+        await downloadFile(store, only.id, { ...lateError, nativeMode });
       } else {
         const zipName =
           ids.length === 1
@@ -885,7 +902,11 @@ function Explorer({
     });
 
   /** Plan (carpetas y duplicados) → diálogo para cada duplicado → bandeja. */
-  const startUpload = (picked: PickedFile[], target: string | null) =>
+  const startUpload = (
+    picked: PickedFile[],
+    target: string | null,
+    queued?: (ids: string[]) => void,
+  ) =>
     run(async () => {
       const parent = target ?? current;
       if (!parent || picked.length === 0) return;
@@ -904,7 +925,8 @@ function Explorer({
         choices.set(p, answer.choice);
         if (answer.applyAll) all = answer.choice;
       }
-      manager.enqueue(await resolvePlan(store, plan, choices));
+      const ids = manager.enqueue(await resolvePlan(store, plan, choices));
+      queued?.(ids);
     });
 
   const dropFiles = (target: string | null, dt: DataTransfer) => {
@@ -972,7 +994,7 @@ function Explorer({
           label: t('explorer.actions.details'),
           icon: Info,
           separatorBefore: true,
-          onSelect: () => setDetails(true),
+          onSelect: () => openDetails(ids),
         },
       ];
     }
@@ -1014,6 +1036,23 @@ function Explorer({
         icon: Download,
         onSelect: () => void download(ids),
       },
+      // Dentro de la app nativa (change 21): abrir con otra app o enviar una copia.
+      ...(native && one?.type === 'file'
+        ? [
+            {
+              id: 'open-with',
+              label: t('native.openWith'),
+              icon: ExternalLink,
+              onSelect: () => void download(ids, 'open'),
+            },
+            {
+              id: 'send-copy',
+              label: t('native.sendCopy'),
+              icon: Send,
+              onSelect: () => void download(ids, 'share'),
+            },
+          ]
+        : []),
       ...(foreign
         ? []
         : [
@@ -1072,7 +1111,7 @@ function Explorer({
         id: 'details',
         label: t('explorer.actions.details'),
         icon: Info,
-        onSelect: () => setDetails(true),
+        onSelect: () => openDetails(ids),
       },
     );
     if (structural)
@@ -1122,8 +1161,16 @@ function Explorer({
   };
 
   const setDetails = (open: boolean) => {
+    // El botón de la barra y cerrar el panel vuelven a la selección (o a la carpeta actual).
+    setDetailsPin(null);
     setShowDetails(open);
     writePref('fd.drive.details', open);
+  };
+
+  /** Detalles de los elementos del menú (el tocado con «⋮» o la pulsación larga, o la selección). */
+  const openDetails = (ids: string[]) => {
+    setDetails(true);
+    setDetailsPin({ ids, selected: selectionRef.current.selected });
   };
 
   const changeLayout = (next: Layout) => {
@@ -1420,6 +1467,18 @@ function Explorer({
                 onClick={() => void trash(selectedIds)}
               />
             )}
+            {/* Todas las acciones del menú contextual (en táctil, sin clic derecho). */}
+            <ActionButton
+              icon={EllipsisVertical}
+              label={t('explorer.moreSelected')}
+              onClick={(e) =>
+                setMenu({
+                  anchor: { rect: e.currentTarget.getBoundingClientRect(), align: 'end' },
+                  entries: itemEntries(selectedIds),
+                  label: t('explorer.contextMenu'),
+                })
+              }
+            />
           </>
         )}
         <ActionButton
@@ -1959,7 +2018,9 @@ function Explorer({
       {showDetails && (
         <DetailsPanel
           store={store}
-          ids={selectedIds}
+          ids={detailsTarget(detailsPin, selection.selected, selectedIds, (id) =>
+            store.nodes.has(id),
+          )}
           fallbackId={view === 'drive' && !folderMissing ? current : null}
           label={label}
           onClose={() => setDetails(false)}
@@ -2031,6 +2092,35 @@ function Explorer({
           }
         />
       )}
+      {/* Móvil (change 21): «Nuevo» flotante, como en Drive; en escritorio lo oculta el CSS. */}
+      {view !== 'trash' && selectedIds.length === 0 && (
+        <button
+          type="button"
+          className="fd-fab"
+          aria-haspopup="menu"
+          aria-label={t('explorer.new')}
+          title={t('explorer.new')}
+          onClick={(e) =>
+            setMenu({
+              anchor: { rect: e.currentTarget.getBoundingClientRect(), align: 'end' },
+              entries: newEntries(),
+              label: t('explorer.new'),
+            })
+          }
+          data-testid="fab-new"
+        >
+          <Plus size={24} aria-hidden="true" />
+        </button>
+      )}
+      <IncomingShares
+        store={store}
+        manager={manager}
+        ready={ready}
+        defaultFolder={canCreateHere ? here : store.rootId}
+        names={label}
+        startUpload={startUpload}
+        onQueued={(count) => push({ message: t('native.incoming.queued', { count }) })}
+      />
       <ToastHost toasts={toasts} dismiss={dismiss} />
       <UploadTray manager={manager} />
     </div>
@@ -2046,7 +2136,7 @@ function ActionButton({
 }: {
   icon: typeof Info;
   label: string;
-  onClick: () => void;
+  onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void;
   disabled?: boolean;
   pressed?: boolean;
 }) {

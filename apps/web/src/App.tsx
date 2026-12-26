@@ -25,6 +25,7 @@ import { SecurityNotice } from './components/SecurityNotice';
 import { BrowserCheck } from './support/BrowserCheck';
 import { type BrowserSupport, checkBrowser as defaultCheckBrowser } from './support/browser';
 import { SettingsPage } from './pages/Settings';
+import { NativeSessionReporter } from './native/NativeSession';
 
 function Protected({ children, admin = false }: { children: ReactNode; admin?: boolean }) {
   const { status, me } = useAuth();
@@ -103,6 +104,7 @@ function Shell({
   }, [status]);
   return (
     <div className="fd-app">
+      <NativeSessionReporter serverName={instance.brand.name} />
       <Header brand={instance.brand} search={!NON_DRIVE.test(pathname)} />
       <main className="fd-main">
         {brandError && (

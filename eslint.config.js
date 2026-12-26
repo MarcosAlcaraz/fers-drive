@@ -12,6 +12,8 @@ export default tseslint.config(
       'playwright-report/**',
       'test-results/**',
       'apps/api/drizzle/**',
+      // App Android (Gradle, fuera del workspace de pnpm)
+      'apps/android/**',
     ],
   },
   js.configs.recommended,

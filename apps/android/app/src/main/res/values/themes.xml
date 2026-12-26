@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FersDrive" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/fd_brand</item>
+        <item name="colorAccent">@color/fd_brand</item>
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:statusBarColor">@color/fd_brand</item>
+    </style>
+</resources>

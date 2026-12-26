@@ -1,10 +1,24 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Field } from './Form';
 
 /** Grupos de la clave sin el prefijo `FDRK`. */
 export function recoveryGroups(key: string): string[] {
   return key.split('-').slice(1);
+}
+
+/**
+ * Normaliza un grupo tecleado como `normalizeRecoveryKey` (packages/crypto/src/recovery.ts):
+ * mayúsculas, sin espacios, guiones, guiones bajos ni puntos, y sustituciones de Crockford
+ * (O→0, I/L→1). Así quien lee una «O» donde hay un «0» no queda rechazado. Se replica aquí para
+ * no arrastrar libsodium al paquete principal; una prueba comprueba que coinciden.
+ */
+export function normalizeRecoveryGroup(input: string): string {
+  return input
+    .toUpperCase()
+    .replace(/[\s\-_.]/g, '')
+    .replace(/O/g, '0')
+    .replace(/[IL]/g, '1');
 }
 
 export function emergencyKit(opts: {
@@ -42,12 +56,18 @@ export function RecoveryKeyStep({
   appName,
   onConfirmed,
   confirmLabel,
+  blocked = false,
+  children,
 }: {
   recoveryKey: string;
   username: string;
   appName: string;
   onConfirmed: () => void;
   confirmLabel?: string;
+  /** Algo externo aún no está listo (p. ej. la comprobación de Turnstile): no se puede confirmar. */
+  blocked?: boolean;
+  /** Contenido que va justo antes del botón de confirmar (p. ej. el widget de Turnstile). */
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const groups = useMemo(() => recoveryGroups(recoveryKey), [recoveryKey]);
@@ -85,7 +105,8 @@ export function RecoveryKeyStep({
       className="fd-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (typed.trim().toUpperCase() !== groups[index]) {
+        if (blocked) return;
+        if (normalizeRecoveryGroup(typed) !== groups[index]) {
           setError(t('recovery.groupMismatch'));
           return;
         }
@@ -122,11 +143,16 @@ export function RecoveryKeyStep({
           }}
           error={error}
           required
-          maxLength={4}
+          maxLength={12}
         />
       )}
+      {children}
       <div className="fd-actions">
-        <button type="submit" className="fd-button" disabled={!saved || typed.trim().length !== 4}>
+        <button
+          type="submit"
+          className="fd-button"
+          disabled={blocked || !saved || normalizeRecoveryGroup(typed).length !== 4}
+        >
           {confirmLabel ?? t('recovery.confirm')}
         </button>
       </div>

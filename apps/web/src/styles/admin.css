@@ -1,0 +1,162 @@
+/*
+ * Índice de secciones del panel de administración (change 23, D-042).
+ * - Escritorio: columna propia a la izquierda del contenido, fija al desplazar `.fd-main`.
+ * - Pantallas de menos de 1024 px: fila de pestañas fija arriba (bajo la barra de la app), desplazable en
+ *   horizontal, con objetivos de 44 px (como la hoja táctil del change 21).
+ * Los elementos reutilizan `.fd-sidebar__link` y `.fd-sidebar__link--active` del menú lateral.
+ */
+
+.fd-admin {
+  --fd-admin-index-w: 232px;
+  display: grid;
+  grid-template-columns: var(--fd-admin-index-w) minmax(0, 720px);
+  gap: var(--fd-space-6);
+  justify-content: center;
+  align-items: start;
+}
+
+.fd-admin > .fd-admin__content {
+  width: 100%;
+  margin: var(--fd-space-6) 0;
+}
+
+/* El marcador del final no añade hueco entre tarjetas. */
+.fd-admin__content > [data-admin-end] {
+  margin-top: calc(var(--fd-space-4) * -1);
+}
+
+/* Al saltar a una sección se ve el borde de su tarjeta (y en el móvil, no queda bajo las pestañas). */
+.fd-admin__content h2[tabindex='-1'] {
+  scroll-margin-top: calc(var(--fd-space-8) + var(--fd-space-2));
+}
+
+.fd-admin-index {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin-top: var(--fd-space-6);
+}
+
+.fd-admin-index__list {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  max-height: calc(100vh - var(--fd-header-h, 64px) - var(--fd-space-6) * 2);
+  max-height: calc(100dvh - var(--fd-header-h, 64px) - var(--fd-space-6) * 2);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.fd-admin-index__link {
+  position: relative;
+  gap: var(--fd-space-3);
+  border-radius: 0 var(--fd-radius-pill) var(--fd-radius-pill) 0;
+}
+
+.fd-admin-index__link svg {
+  flex: none;
+}
+
+.fd-admin-index__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Activo: el del menú lateral (fondo verde suave, negrita) con una barra de marca a la izquierda. */
+.fd-admin-index__link.fd-sidebar__link--active {
+  box-shadow: inset 4px 0 0 var(--fd-brand-strong);
+}
+
+.fd-admin-index__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-radius: 50%;
+}
+
+.fd-admin-index__dot[data-level='error'] {
+  background: var(--fd-danger);
+}
+
+.fd-admin-index__dot[data-level='warn'] {
+  background: #b26a00;
+}
+
+/* --- Pantallas estrechas (menos de 1024 px: el contenido no cabría junto a la columna) ------ */
+
+@media (max-width: 1023px) {
+  .fd-admin {
+    display: block;
+    /* Relleno lateral de `.fd-main` (mobile.css): la fila ocupa todo el ancho, áreas seguras incluidas. */
+    --fd-admin-pad-left: max(var(--fd-space-4), var(--fd-safe-left, 0px));
+    --fd-admin-pad-right: max(var(--fd-space-4), var(--fd-safe-right, 0px));
+  }
+
+  /* Pegada al borde de `.fd-main`, también sobre su relleno superior (nada asoma por encima). */
+  .fd-admin-index {
+    top: calc(var(--fd-space-2) * -1);
+    margin: calc(var(--fd-space-2) * -1) calc(var(--fd-admin-pad-right) * -1) 0
+      calc(var(--fd-admin-pad-left) * -1);
+    padding: var(--fd-space-1) var(--fd-admin-pad-right) var(--fd-space-1) var(--fd-admin-pad-left);
+    background: var(--fd-bg);
+    border-bottom: 1px solid var(--fd-border);
+  }
+
+  .fd-admin-index__list {
+    display: flex;
+    gap: var(--fd-space-1);
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .fd-admin-index__list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .fd-admin-index__list > li {
+    flex: none;
+  }
+
+  .fd-admin-index__link {
+    gap: var(--fd-space-2);
+    height: auto;
+    min-height: 44px;
+    padding: 0 var(--fd-space-3);
+    border-radius: var(--fd-radius-pill) var(--fd-radius-pill) 0 0;
+  }
+
+  .fd-admin-index__link.fd-sidebar__link--active {
+    box-shadow: inset 0 -3px 0 var(--fd-brand-strong);
+  }
+
+  .fd-admin-index__dot {
+    margin-left: 0;
+  }
+
+  .fd-admin > .fd-admin__content {
+    margin: var(--fd-space-3) auto;
+  }
+
+  /* Las pestañas fijas (44 px + relleno) no tapan el título al saltar a una sección. */
+  .fd-admin__content h2[tabindex='-1'] {
+    scroll-margin-top: calc(
+      44px + var(--fd-space-1) * 2 + 1px + var(--fd-space-4) + var(--fd-space-2)
+    );
+  }
+}
+
+@media (max-width: 760px) {
+  .fd-admin {
+    --fd-admin-pad-left: max(var(--fd-space-2), var(--fd-safe-left, 0px));
+    --fd-admin-pad-right: max(var(--fd-space-2), var(--fd-safe-right, 0px));
+  }
+}

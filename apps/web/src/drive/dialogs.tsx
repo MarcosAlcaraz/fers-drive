@@ -138,6 +138,10 @@ export function MoveDialog({
   names,
   onMove,
   onClose,
+  title: customTitle,
+  confirmLabel,
+  canChoose,
+  testId = 'move-dialog',
 }: {
   store: DriveStore;
   ids: string[];
@@ -145,6 +149,12 @@ export function MoveDialog({
   names: (id: string) => string;
   onMove: (targetId: string) => void;
   onClose: () => void;
+  /** Para elegir destino sin mover nada (change 21, «Subir a…»): título y botón propios. */
+  title?: string;
+  confirmLabel?: string;
+  /** ¿Se puede elegir esta carpeta? (p. ej. solo donde se puede escribir). */
+  canChoose?: (folderId: string) => boolean;
+  testId?: string;
 }) {
   const { t, i18n } = useTranslation();
   const [at, setAt] = useState(startId);
@@ -175,17 +185,19 @@ export function MoveDialog({
       cancelled = true;
     };
   }, [store, at]);
-  const allHere = ids.every((id) => store.nodes.get(id)?.parentId === at);
+  const allHere = ids.length > 0 && ids.every((id) => store.nodes.get(id)?.parentId === at);
+  const blocked = allHere || (canChoose ? !canChoose(at) : false);
   const parent = chain.length > 1 ? chain[chain.length - 2] : null;
-  const title =
-    ids.length === 1
+  const title = customTitle
+    ? customTitle
+    : ids.length === 1
       ? t('explorer.moveDialog.titleOne', { name: names(ids[0]!) })
       : t('explorer.moveDialog.titleMany', { count: ids.length });
   return (
     <Modal
       title={title}
       onClose={onClose}
-      testId="move-dialog"
+      testId={testId}
       size="md"
       actions={
         <>
@@ -195,13 +207,14 @@ export function MoveDialog({
           <button
             type="button"
             className="fd-button"
-            disabled={allHere}
+            disabled={blocked}
             onClick={() => {
-              onClose();
               onMove(at);
+              onClose();
             }}
+            data-testid="move-confirm"
           >
-            {t('explorer.moveDialog.moveHere')}
+            {confirmLabel ?? t('explorer.moveDialog.moveHere')}
           </button>
         </>
       }

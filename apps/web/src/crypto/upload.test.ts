@@ -142,6 +142,68 @@ describe('subida y descarga en el worker', () => {
     ).rejects.toMatchObject({ code: 'invalid_argument' });
   });
 
+  it('cifra un grupo de un archivo remoto (base) igual que desde el archivo entero', async () => {
+    const { service, nk } = await setup();
+    const plain = randomBytes(3 * C + 99);
+    const prep = await service.ops.prepareVersion({
+      nk,
+      nodeId: NODE,
+      versionId: VERSION,
+      blobId: BLOB,
+      epoch: 0,
+      meta: { size: plain.length },
+      scope: 'own',
+    });
+    // Grupo 0–1 desde el archivo entero; grupo 2–3 solo con sus bytes (como un archivo remoto).
+    const blob = new Uint8Array(cipherSizeForPlain(plain.length));
+    blob.set(prep.header, 0);
+    for (const [from, file, base] of [
+      [0, new Blob([plain]), undefined],
+      [2, new Blob([plain.slice(2 * C)]), { offset: 2 * C, size: plain.length }],
+    ] as const) {
+      const { data } = await service.ops.encryptFileChunks({
+        cvk: prep.cvk,
+        blobId: BLOB,
+        file,
+        ...(base ? { base } : {}),
+        from,
+        count: 2,
+        totalChunks: 4,
+      });
+      blob.set(data, chunkSpan(blob.byteLength, from, 2).start);
+    }
+    const { content, commit } = await service.ops.exportStreamKeys({ cvk: prep.cvk, blobId: BLOB });
+    const keys = { blobId: new Uint8Array(16), chunkLog2: 20, content, commit };
+    keys.blobId.set(Buffer.from(BLOB.replace(/-/g, ''), 'hex'));
+    const out = await new Response(
+      new Blob([blob]).stream().pipeThrough(createDecryptStream(keys)),
+    ).arrayBuffer();
+    expect(same(new Uint8Array(out), plain)).toBe(true);
+    // Un grupo más corto de lo anunciado (el archivo cambió) o en otra posición se rechaza.
+    await expect(
+      service.ops.encryptFileChunks({
+        cvk: prep.cvk,
+        blobId: BLOB,
+        file: new Blob([plain.slice(2 * C, 3 * C)]),
+        base: { offset: 2 * C, size: plain.length },
+        from: 2,
+        count: 2,
+        totalChunks: 4,
+      }),
+    ).rejects.toMatchObject({ code: 'file_changed' });
+    await expect(
+      service.ops.encryptFileChunks({
+        cvk: prep.cvk,
+        blobId: BLOB,
+        file: new Blob([plain.slice(C)]),
+        base: { offset: C, size: plain.length },
+        from: 2,
+        count: 2,
+        totalChunks: 4,
+      }),
+    ).rejects.toMatchObject({ code: 'file_changed' });
+  });
+
   it('descarga por rangos verificando la cabecera, y falla si el servidor cambia el blob', async () => {
     const plain = randomBytes(2 * C + 5);
     const file = new Blob([plain]);

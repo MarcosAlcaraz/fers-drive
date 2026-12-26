@@ -1,11 +1,13 @@
 import type { Brand } from '@fers-drive/shared';
-import { HardDrive, LogOut, Settings, Shield, LifeBuoy } from 'lucide-react';
+import { HardDrive, LogOut, Settings, Shield, LifeBuoy, Users } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { BrandLogo } from '../drive/icons';
 import { SearchBox } from '../drive/SearchBox';
+import { openAccounts } from '../native/bridge';
+import { useNative } from '../native/useNative';
 import { LanguageSelect } from './LanguageSelect';
 import { ThemeSelect } from './ThemeSelect';
 
@@ -70,6 +72,7 @@ export function PublicHeader({ brand }: { brand: Brand }) {
 function AccountMenu() {
   const { t } = useTranslation();
   const { me, logout } = useAuth();
+  const native = useNative();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -131,6 +134,21 @@ function AccountMenu() {
           </span>
         </div>
         <nav className="fd-account__links" aria-label={t('nav.label')}>
+          {/* Dentro de la app Android: su selector de cuentas (otros servidores o usuarios). */}
+          {native && (
+            <button
+              type="button"
+              className="fd-account__link fd-account__link--button"
+              onClick={() => {
+                setOpen(false);
+                void openAccounts().catch(() => undefined);
+              }}
+              data-testid="native-accounts"
+            >
+              <Users size={18} aria-hidden="true" />
+              {t('nav.accounts')}
+            </button>
+          )}
           <Link to="/" className="fd-account__link" onClick={() => setOpen(false)}>
             <HardDrive size={18} aria-hidden="true" />
             {t('nav.home')}

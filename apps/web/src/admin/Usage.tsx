@@ -750,7 +750,9 @@ export function UsageAdmin() {
     <>
       <section className="fd-card" aria-labelledby="usage-title" data-testid="usage-admin">
         <div className="fd-section-head">
-          <h2 id="usage-title">{t('admin.usage.title')}</h2>
+          <h2 id="usage-title" tabIndex={-1}>
+            {t('admin.usage.title')}
+          </h2>
           <button type="button" className="fd-button fd-button--text" onClick={load}>
             {t('admin.usage.refresh')}
           </button>
