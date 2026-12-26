@@ -33,6 +33,8 @@ object BridgeProtocol {
     private val MIME = Regex("""^[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}$""")
     private val B64 = Regex("^[A-Za-z0-9+/]*={0,2}$")
 
+    private val KEY = Regex("^[A-Za-z0-9_-]{43}$")
+
     enum class SaveMode { DOWNLOAD, OPEN, SHARE }
 
     sealed interface Request {
@@ -72,6 +74,9 @@ object BridgeProtocol {
 
         data class IncomingDone(override val id: String, val batch: String) : Request
         data class ExternalOpen(override val id: String, val url: String) : Request
+        data class LoginOpen(override val id: String, val expired: Boolean) : Request
+        class LoginClaim(override val id: String, val nonce: ByteArray, val pk: ByteArray) : Request
+        class LoginFinish(override val id: String, val nonce: ByteArray, val ok: Boolean) : Request
     }
 
     /** Resultado de leer un mensaje: petición válida, error con `id` al que responder, o nada. */
@@ -97,6 +102,9 @@ object BridgeProtocol {
         "incoming.read" to setOf("token", "offset", "length"),
         "incoming.done" to setOf("batch"),
         "external.open" to setOf("url"),
+        "login.open" to setOf("expired"),
+        "login.claim" to setOf("nonce", "pk"),
+        "login.finish" to setOf("nonce", "ok"),
     )
     private val ENVELOPE = setOf("v", "id", "type")
 
@@ -203,8 +211,7 @@ object BridgeProtocol {
             )
         }
         "upload.activity" -> {
-            val active = o.opt("active") as? Boolean ?: throw Invalid()
-            Request.UploadActivity(id, active, long(o, "done", 0, MAX_COUNT), long(o, "total", 0, MAX_COUNT))
+            Request.UploadActivity(id, bool(o, "active"), long(o, "done", 0, MAX_COUNT), long(o, "total", 0, MAX_COUNT))
         }
         "incoming.read" -> Request.IncomingRead(
             id,
@@ -220,6 +227,9 @@ object BridgeProtocol {
             }
             Request.ExternalOpen(id, url)
         }
+        "login.open" -> Request.LoginOpen(id, bool(o, "expired"))
+        "login.claim" -> Request.LoginClaim(id, key(o, "nonce"), key(o, "pk"))
+        "login.finish" -> Request.LoginFinish(id, key(o, "nonce"), bool(o, "ok"))
         else -> throw Invalid("unknown_type")
     }
 
@@ -227,6 +237,15 @@ object BridgeProtocol {
         val v = o.opt(key) as? String ?: throw Invalid()
         if (v.length > max || (!allowEmpty && v.isEmpty())) throw Invalid()
         return v
+    }
+
+    private fun bool(o: JSONObject, key: String): Boolean = o.opt(key) as? Boolean ?: throw Invalid()
+
+    /** 32 bytes en base64url sin relleno. */
+    private fun key(o: JSONObject, key: String): ByteArray {
+        val v = str(o, key, 43)
+        if (!KEY.matches(v)) throw Invalid()
+        return Base64.getUrlDecoder().decode(v)
     }
 
     private fun optStr(o: JSONObject, key: String, max: Int): String? {

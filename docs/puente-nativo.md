@@ -38,8 +38,10 @@ La web espera respuesta a estas peticiones, como mucho **8 a la vez**. Cada una 
 | `update.open` | — | cualquiera (`no_update` si ya no hay versión nueva) |
 | `incoming.read` | `token`, `offset`, `length` (≤ 524 288) | `{ dataB64: string, eof: boolean }` |
 | `external.open` | `url` (https, ≤ 2048) | cualquiera |
+| `login.open` | `expired`: boolean | cualquiera |
+| `login.claim` | `nonce`, `pk` (32 bytes en base64url sin relleno, 43 caracteres) | `{ sealed: string }` (212 bytes en base64url, 283 caracteres) o `no_handoff` |
 
-`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Las funciones opcionales se anuncian ahí: `update` (evento `update.available` y petición `update.open`, que la web solo envía tras recibir el evento).
+`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Las funciones opcionales se anuncian ahí: `update` (evento `update.available` y petición `update.open`, que la web solo envía tras recibir el evento) y `native-login` (los mensajes `login.*`; sin ella la web muestra su formulario).
 
 ### Avisos sin respuesta
 
@@ -51,6 +53,7 @@ La web envía estos mensajes con el mismo sobre (llevan `id`) pero **no espera**
 | `session.changed` | `state`: `"signed_in" \| "signed_out"`, y con `signed_in` también `username` y `serverName` (el nombre de la instancia) |
 | `upload.activity` | `active`: boolean, `done`, `total` (número de archivos) |
 | `incoming.done` | `batch` |
+| `login.finish` | `nonce`, `ok`: boolean |
 
 ### Eventos
 
@@ -58,6 +61,8 @@ La web envía estos mensajes con el mismo sobre (llevan `id`) pero **no espera**
 | --- | --- |
 | `incoming.files` | `batch` (≤ 128), `files`: de 1 a 200 × `{ token (≤ 256), name (≤ 1024), mime (≤ 255), size (entero ≥ 0, exacto) }` |
 | `update.available` | `version`: `"X.Y.Z"`, o `null` si ya no hay ninguna |
+| `login.completed` | `nonce` (43 caracteres), `remember`: boolean |
+| `login.dismissed` | — |
 
 Un mensaje recibido de más de 1 000 000 de caracteres se descarta.
 
@@ -82,6 +87,18 @@ Varios archivos o una carpeta se guardan como un único zip (`mime: "application
 3. Al confirmar, cada archivo entra en la cola normal de subidas: duplicados, cuota, cifrado por trozos, reanudación tras errores y avisos funcionan igual que con un archivo elegido en el navegador. El nombre se limpia (sin `/`, `\`, caracteres de control ni caracteres de formato invisibles, ≤ 255 caracteres).
 4. La web lee el contenido con `incoming.read` en piezas de 512 KiB **cuando cifra cada grupo de trozos** (hasta 32 MiB seguidos), sin cargar el archivo entero en memoria. Las lecturas van de una en una y cada grupo se lee seguido, pero la app debe admitir lecturas en **cualquier desplazamiento**: con dos subidas a la vez se alternan archivos entre grupos, un grupo puede volver a leerse tras un error y, tras pausar y reanudar, la lectura puede saltar a otro punto. `dataB64` nunca puede traer más bytes de los pedidos; `eof: true` indica el final del archivo (con menos bytes de los pedidos solo al final). Si el archivo termina antes de su `size`, la subida falla con «el archivo cambió».
 5. Cuando todas las subidas del lote terminan (completadas o canceladas), la web envía `incoming.done { batch }` y la app puede liberar los tokens. Mientras alguna está en error, el lote sigue abierto para poder reintentarla. Al cerrar sesión, la web libera todos los lotes abiertos.
+
+### Inicio de sesión en la app
+
+Solo si la app anuncia `native-login`.
+
+1. Sin sesión, la página de inicio de sesión envía `login.open` y ofrece también «Usar el formulario web». Si la app lo rechaza, no responde o envía `login.dismissed`, muestra el formulario.
+2. El usuario inicia sesión en la app. Esta comprueba sus claves, instala la cookie en el perfil del WebView y envía `login.completed` con un nonce nuevo.
+3. La web pide `/api/me/keys`, el worker genera un par X25519 efímero y la web envía `login.claim` con su clave pública. La app responde **una sola vez** con la clave maestra sellada; cualquier intento que no corresponda anula la entrega y cierra la sesión.
+4. El worker abre la caja, comprueba nonce, clave, origen y usuario, y que las claves de identidad del servidor cuadran (formato en [criptografia.md](criptografia.md) §2.2). Después guarda la sesión del dispositivo como en un inicio de sesión web.
+5. `login.finish` con `ok: true` termina. Con `ok: false`, o sin él a los 60 segundos, no queda sesión: la web y la app la cierran, cada una por su lado.
+
+La web no puede pedir claves en ningún otro momento: sin un `login.completed` reciente, `login.claim` responde `no_handoff`.
 
 ### Sesión y cuentas
 
@@ -112,4 +129,5 @@ Si la instancia usa Turnstile, se recomienda configurar su origen dedicado (`FD_
 - Los nombres de archivos compartidos se limpian: sin `/`, `\`, caracteres de control ni caracteres de formato invisibles (categoría Cf, incluidos los de anulación y aislamiento bidireccional U+202A–U+202E y U+2066–U+2069, que permiten disfrazar una extensión).
 - El claro solo sale hacia la app tras una acción explícita del usuario (descargar, abrir, compartir). Subir lo compartido también exige confirmar el destino.
 - La web no registra nombres ni contenidos de archivos en la consola ni en errores. `session.changed` solo lleva el nombre de usuario y el nombre de la instancia.
+- Las claves solo cruzan el puente en `login.claim`, selladas para el worker: ni el puente ni el hilo principal pueden abrirlas. Una web manipulada por el servidor sí podría pedirlas para sí misma en ese momento, igual que hoy puede leer la contraseña en su formulario.
 - El cifrado de extremo a extremo no cambia: lo que se sube desde la app se cifra en la web antes de salir hacia el servidor, igual que cualquier otra subida.

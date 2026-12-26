@@ -1508,6 +1508,12 @@
       "readOnly": "You can’t upload to this folder.",
       "queued_one": "{{count}} shared file added to the upload queue.",
       "queued_other": "{{count}} shared files added to the upload queue."
+    },
+    "login": {
+      "explain": "Enter your username and password on the app’s own screen.",
+      "opening": "Opening your drive…",
+      "useForm": "Use the web form",
+      "open": "Sign in with the app"
     }
   }
 }

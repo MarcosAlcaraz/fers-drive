@@ -1508,6 +1508,12 @@
       "readOnly": "No puedes subir a esta carpeta.",
       "queued_one": "{{count}} archivo compartido en la cola de subidas.",
       "queued_other": "{{count}} archivos compartidos en la cola de subidas."
+    },
+    "login": {
+      "explain": "Escribe tu usuario y contraseña en la pantalla de la app.",
+      "opening": "Abriendo tu unidad…",
+      "useForm": "Usar el formulario web",
+      "open": "Iniciar sesión en la app"
     }
   }
 }

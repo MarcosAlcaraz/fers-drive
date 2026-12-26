@@ -5,7 +5,8 @@ import org.json.JSONObject
 
 /**
  * Una cuenta de la app: un servidor (origen) más la sesión que viva en su perfil de WebView.
- * Nunca guarda contraseñas, claves ni cookies: solo lo que muestra la tarjeta.
+ * Nunca guarda contraseñas, claves ni cookies: solo lo que muestra la tarjeta (las claves envueltas
+ * van aparte, en `login/KeyVault.kt`).
  */
 data class Account(
     val id: String,

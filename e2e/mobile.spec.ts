@@ -20,7 +20,14 @@ import {
 } from '@playwright/test';
 import { Secret, TOTP } from 'otpauth';
 import postgres from 'postgres';
-import { E2E_ENV } from '../playwright.config';
+import {
+  derivePasswordKeys,
+  initCrypto,
+  randomBytes,
+  sealAppHandoff,
+  unwrapMasterKey,
+} from '../packages/crypto/src/index';
+import { E2E_BASE_URL, E2E_ENV } from '../playwright.config';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -985,6 +992,114 @@ async function sweepExplorer(
   await p.keyboard.press('Escape');
   await p.getByRole('combobox').blur();
 }
+
+test('app nativa simulada: inicio de sesión en la app y entrega única de claves', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await initCrypto();
+  const b64 = (u: Uint8Array) => Buffer.from(u).toString('base64url');
+  const un64 = (s: string) => new Uint8Array(Buffer.from(s, 'base64url'));
+  const ctx = await phone(browser, { userAgent: NATIVE_UA });
+  // Lo que hace la app: iniciar sesión fuera de la página (las cookies van al mismo contexto) y
+  // sellar la MK para la clave que manda el worker.
+  let mk = new Uint8Array();
+  let userId = '';
+  let origin = E2E_BASE_URL;
+  const signIn = async () => {
+    const post = async (path: string, data: unknown) => {
+      const r = await ctx.request.post(path, { data, headers: { 'x-fd-csrf': '1' } });
+      expect(r.status(), path).toBe(200);
+      return r.json();
+    };
+    const { kdf } = await post('/api/auth/prelogin', { username: 'movil' });
+    const keys = await derivePasswordKeys(PASSWORD, { ...kdf, salt: un64(kdf.salt) });
+    await post('/api/auth/login', {
+      username: 'movil',
+      authKey: b64(keys.authKey),
+      remember: false,
+    });
+    await post('/api/auth/totp', { code: await freshCode() });
+    const mine = await (await ctx.request.get('/api/me/keys')).json();
+    userId = mine.userId;
+    mk = await unwrapMasterKey(keys.kekPw, un64(mine.wrappedMkPw), { userId, kind: 'pw' });
+  };
+  await ctx.exposeFunction('__sealForWeb', async (nonce: string, pk: string) =>
+    b64(await sealAppHandoff(un64(pk), { nonce: un64(nonce), origin, userId }, mk)),
+  );
+  await ctx.addInitScript(installFakeNative, {});
+  await ctx.addInitScript(() => {
+    const w = window as unknown as {
+      fersDriveNative: { postMessage: (raw: string) => void };
+      __fakeNative: { sent: unknown[] };
+      __fakeEmit: (d: unknown) => void;
+      __sealForWeb: (nonce: string, pk: string) => Promise<string>;
+    };
+    const base = w.fersDriveNative.postMessage;
+    w.fersDriveNative.postMessage = (raw) => {
+      const msg = JSON.parse(raw) as { id: string; type: string; nonce: string; pk: string };
+      const ok = (result: unknown) => w.__fakeEmit({ v: 1, id: msg.id, ok: true, result });
+      if (msg.type === 'hello') {
+        w.__fakeNative.sent.push(msg);
+        const features = ['save', 'incoming', 'native-login'];
+        setTimeout(() => ok({ appVersion: '1.4.0', platform: 'android', features }), 5);
+      } else if (msg.type.startsWith('login.')) {
+        w.__fakeNative.sent.push(msg);
+        if (msg.type === 'login.claim') {
+          void w.__sealForWeb(msg.nonce, msg.pk).then((sealed) => ok({ sealed }));
+        } else setTimeout(() => ok({}), 5);
+      } else base(raw);
+    };
+  });
+  const p = await ctx.newPage();
+  const emit = (event: string, fields = {}) =>
+    p.evaluate((d) => (window as unknown as { __fakeEmit: (d: unknown) => void }).__fakeEmit(d), {
+      v: 1,
+      type: 'event',
+      event,
+      ...fields,
+    });
+  const last = async (type: string) => (await sentOf(p)).filter((m) => m.type === type).at(-1);
+
+  // La página pide la pantalla de la app; el formulario web sigue a mano.
+  await p.goto('/');
+  await expect(p.getByTestId('native-login')).toBeVisible();
+  await expect.poll(() => last('login.open')).toMatchObject({ expired: false });
+  await expect(p.getByLabel('Contraseña')).toHaveCount(0);
+  await shot(p, 'native-login');
+  await expectTouchFriendly(p, 'inicio de sesión en la app');
+  await expectNoHorizontalScroll(p, 'inicio de sesión en la app');
+  await emit('login.dismissed');
+  await expect(p.getByLabel('Contraseña')).toBeVisible();
+
+  // Caja de otro origen: la web la rechaza y no queda media sesión.
+  await p.reload();
+  await expect.poll(() => last('login.open')).toBeTruthy();
+  await signIn();
+  expect((await ctx.request.get('/api/me')).status()).toBe(200);
+  origin = 'https://otro.example.com';
+  await emit('login.completed', { nonce: b64(randomBytes(32)), remember: false });
+  await expect.poll(() => last('login.finish')).toMatchObject({ ok: false });
+  await expect(p.getByRole('alert')).toBeVisible();
+  expect((await ctx.request.get('/api/me')).status()).toBe(401);
+
+  // La buena: abre el explorador sin contraseña, y la recarga conserva la sesión.
+  origin = E2E_BASE_URL;
+  await signIn();
+  const nonce = b64(randomBytes(32));
+  await emit('login.completed', { nonce, remember: false });
+  await expect(p.getByTestId('root-name')).toHaveAttribute('data-decrypted', 'true', {
+    timeout: 30_000,
+  });
+  await expect.poll(() => last('login.finish')).toMatchObject({ nonce, ok: true });
+  expect((await sentOf(p)).filter((m) => m.type === 'login.claim')).toHaveLength(2);
+  await p.reload();
+  await expect(p.getByTestId('root-name')).toHaveAttribute('data-decrypted', 'true', {
+    timeout: 30_000,
+  });
+  expect(await last('login.open')).toBeUndefined();
+  await ctx.close();
+});
 
 test('app nativa simulada: el botón de actualizar cabe sin sesión en teléfonos estrechos', async ({
   browser,

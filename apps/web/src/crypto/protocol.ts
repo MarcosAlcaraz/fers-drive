@@ -140,6 +140,21 @@ export interface CryptoOps {
     };
     result: { fingerprint: string };
   };
+  /**
+   * Entrega de la app Android (tras un inicio de sesión nativo): genera el par X25519 efímero, que
+   * vale 60 s y una sola apertura. La clave privada no sale del worker.
+   */
+  beginHandoff: { args: Record<string, never>; result: { pk: Uint8Array } };
+  /** Abre la caja de la app, deja la cuenta activa y carga su identidad (todo o nada). */
+  acceptHandoff: {
+    args: {
+      sealed: Uint8Array;
+      nonce: Uint8Array;
+      userId: string;
+      identity: CryptoOps['loadIdentity']['args'];
+    };
+    result: { userId: string };
+  };
   /** Re-envuelve la MK activa con una KEK nueva (cambio de contraseña o RK nueva). */
   rewrapMasterKey: {
     args: { kek: KeyHandle; kind: 'pw' | 'rec' };

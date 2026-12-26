@@ -30,7 +30,10 @@ import {
   rotateSubtree,
   sealNodeKeyForUser,
   signGrant,
+  type BoxKeyPair,
   boxPublicKeyFromSecret,
+  generateBoxKeyPair,
+  openAppHandoff,
   concatBytes,
   constantTimeEqual,
   contextAad,
@@ -122,12 +125,17 @@ async function readCapped(res: Response, max: number): Promise<Uint8Array> {
 
 /** Trozos que se cifran a la vez al preparar una petición de subida. */
 const ENCRYPT_PARALLELISM = 4;
+/** Vida de la clave efímera de la entrega de la app. */
+const HANDOFF_TTL_MS = 60_000;
 /** Descargas abiertas a la vez por pestaña (cada una guarda claves derivadas). */
 const MAX_DOWNLOADS = 64;
 
 export interface CryptoServiceOptions {
   /** `fetch` para descargas (en pruebas, uno falso); por defecto el global (cookies same-origin). */
   fetch?: typeof fetch;
+  /** Origen propio al que debe ir sellada la entrega de la app (por defecto, el del worker). */
+  origin?: string;
+  now?: () => number;
 }
 
 interface DownloadState {
@@ -208,12 +216,18 @@ export class CryptoService {
   private readonly contentKeys = new Map<string, Promise<ContentKeys>>();
   private readonly downloads = new Map<string, DownloadState>();
   private readonly fetchImpl: typeof fetch;
+  private readonly origin: string;
+  private readonly now: () => number;
+  /** Par efímero para la entrega de la app: un solo uso. */
+  private handoff: (BoxKeyPair & { expires: number }) | null = null;
 
   constructor(
     private readonly device: DeviceStore = memoryDeviceStore(),
     options: CryptoServiceOptions = {},
   ) {
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.origin = options.origin ?? (globalThis.location as Location | undefined)?.origin ?? '';
+    this.now = options.now ?? (() => performance.now());
   }
 
   /** K_content/K_commit de una CVK del worker para un blob (en caché mientras viva la CVK). */
@@ -279,6 +293,13 @@ export class CryptoService {
       await res.body?.cancel().catch(() => undefined);
       await new Promise((r) => setTimeout(r, Math.min(Math.max(wait, 1), 60) * 1000));
     }
+  }
+
+  /** Saca el par efímero de la entrega (o null); quien lo toma lo borra. */
+  private takeHandoff() {
+    const pair = this.handoff;
+    this.handoff = null;
+    return pair;
   }
 
   private clearAccount(): void {
@@ -699,6 +720,32 @@ export class CryptoService {
         memzero(account.identity?.skEnc, account.identity?.signSeed);
         account.identity = { keyVersion, skEnc, signSeed };
         return { fingerprint: await identityFingerprint(pkSign, pkEnc) };
+      },
+      beginHandoff: async () => {
+        memzero(this.takeHandoff()?.secretKey);
+        const pair = await generateBoxKeyPair();
+        this.handoff = { ...pair, expires: this.now() + HANDOFF_TTL_MS };
+        return { pk: pair.publicKey.slice() };
+      },
+      acceptHandoff: async ({ sealed, nonce, userId, identity }) => {
+        const pair = this.takeHandoff();
+        if (!pair || this.now() > pair.expires) {
+          memzero(pair?.secretKey);
+          throw new WorkerOpError('no_handoff', 'no se esperaba ninguna entrega de la app');
+        }
+        try {
+          const mk = await openAppHandoff(pair, sealed, { nonce, origin: this.origin, userId });
+          this.clearAccount();
+          this.account = { userId, mk, identity: null };
+          // Con una MK que no es la de la cuenta, las copias envueltas no se abren.
+          await this.ops.loadIdentity(identity);
+          return { userId };
+        } catch (error) {
+          this.clearAccount();
+          throw error;
+        } finally {
+          memzero(pair.secretKey);
+        }
       },
       rewrapMasterKey: async ({ kek, kind }) => {
         const k = this.take(kek, 'kek');
@@ -1223,6 +1270,7 @@ export class CryptoService {
         this.downloads.clear();
         for (const entry of this.keys.values()) memzero(entry.bytes);
         this.keys.clear();
+        memzero(this.takeHandoff()?.secretKey);
         this.clearAccount();
         return { wiped };
       },

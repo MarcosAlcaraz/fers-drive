@@ -116,10 +116,22 @@ export const updateAvailableSchema = z.object({
     .nullable(),
 });
 
+const b64Key = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+/** La app acaba de iniciar la sesión y espera entregar las claves (una vez, 60 s). */
+export const loginCompletedSchema = z.object({ nonce: b64Key, remember: z.boolean() });
+/** El usuario prefiere el formulario web, o la app no puede mostrar el suyo. */
+export const loginDismissedSchema = z.object({});
+/** Caja sellada con la MK: 2 + 48 de sobre y 162 de carga, en base64url. */
+const loginClaimSchema = z.object({ sealed: z.string().regex(/^[A-Za-z0-9_-]{283}$/) });
+/** Función que anuncian las apps con inicio de sesión propio. */
+export const NATIVE_LOGIN = 'native-login';
+
 /** Eventos conocidos (el resto se ignora). */
 const EVENTS = {
   'incoming.files': incomingFilesSchema,
   'update.available': updateAvailableSchema,
+  'login.completed': loginCompletedSchema,
+  'login.dismissed': loginDismissedSchema,
 } as const;
 export type NativeEventName = keyof typeof EVENTS;
 type EventPayload<E extends NativeEventName> = z.infer<(typeof EVENTS)[E]>;
@@ -135,6 +147,9 @@ interface Requests {
   'save.abort': { handle: string };
   'accounts.open': Record<string, never>;
   'update.open': Record<string, never>;
+  'login.open': { expired: boolean };
+  'login.claim': { nonce: string; pk: string };
+  'login.finish': { nonce: string; ok: boolean };
   'session.changed': {
     state: 'signed_in' | 'signed_out';
     username?: string;
@@ -535,6 +550,25 @@ export async function openUpdate(): Promise<void> {
   const b = nativeBridge();
   if (!b) throw new NativeError('unavailable');
   await b.request('update.open', {}, ackSchema);
+}
+
+/** Pide a la app que muestre su pantalla de inicio de sesión. */
+export async function openNativeLogin(expired: boolean): Promise<void> {
+  const b = nativeBridge();
+  if (!b) throw new NativeError('unavailable');
+  await b.request('login.open', { expired }, ackSchema);
+}
+
+/** Pide las claves del inicio de sesión recién hecho en la app, selladas para `pk`. */
+export async function claimNativeLogin(nonce: string, pk: string): Promise<string> {
+  const b = nativeBridge();
+  if (!b) throw new NativeError('unavailable');
+  return (await b.request('login.claim', { nonce, pk }, loginClaimSchema)).sealed;
+}
+
+/** Cuenta a la app si la web quedó con la sesión abierta (si no, la app también la cierra). */
+export function finishNativeLogin(nonce: string, ok: boolean): void {
+  nativeBridge()?.notify('login.finish', { nonce, ok });
 }
 
 interface Activity {

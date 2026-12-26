@@ -55,15 +55,19 @@ async function authKeyFor(password: string, kdf: KdfWire): Promise<Uint8Array> {
 async function loadAndPersist(keys?: KeysResponse): Promise<void> {
   const crypto = getCrypto();
   const k = keys ?? (await get<KeysResponse>('/api/me/keys'));
-  await crypto.call('loadIdentity', {
+  await crypto.call('loadIdentity', identityInput(k));
+  await persistDevice();
+}
+
+function identityInput(k: KeysResponse) {
+  return {
     keyVersion: k.identityKeyVersion,
     wrappedSkEnc: fromBase64Url(k.wrappedSkEnc),
     wrappedSkSign: fromBase64Url(k.wrappedSkSign),
     pkEnc: fromBase64Url(k.pkEnc),
     pkSign: fromBase64Url(k.pkSign),
     pkSig: fromBase64Url(k.pkSig),
-  });
-  await persistDevice();
+  };
 }
 
 async function persistDevice(): Promise<void> {
@@ -138,6 +142,39 @@ async function finishLogin(kek: KeyHandle, remember: boolean): Promise<void> {
     wrappedMk: fromBase64Url(keys.wrappedMkPw),
   });
   await loadAndPersist(keys);
+}
+
+/**
+ * Tras un inicio de sesión en la app Android: la cookie ya está puesta y la app entrega la MK una
+ * sola vez, sellada para el worker (`claim` pasa la clave pública y devuelve la caja). Si algo falla
+ * no queda media sesión: se cierra en el servidor y se borra lo local.
+ */
+export async function acceptNativeLogin(input: {
+  nonce: string;
+  remember: boolean;
+  claim: (pk: string) => Promise<string>;
+  /** Último paso (cargar la cuenta en la interfaz); si falla, también se deshace todo. */
+  done: () => Promise<void>;
+}): Promise<void> {
+  const crypto = getCrypto();
+  try {
+    // Antes de pedir las claves: si el servidor falla, no llegan a salir de la app.
+    const keys = await get<KeysResponse>('/api/me/keys', { anonymous: true });
+    const { pk } = await crypto.call('beginHandoff', {});
+    const sealed = await input.claim(b(pk));
+    await crypto.call('acceptHandoff', {
+      sealed: fromBase64Url(sealed),
+      nonce: fromBase64Url(input.nonce),
+      userId: keys.userId,
+      identity: identityInput(keys),
+    });
+    setLocalDataKept(keys.userId, input.remember);
+    await persistDevice();
+    await input.done();
+  } catch (error) {
+    await logout().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Recarga: sesión viva (cookie) + registro del dispositivo → claves sin pedir la contraseña. */

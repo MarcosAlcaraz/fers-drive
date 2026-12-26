@@ -4,8 +4,9 @@ import android.annotation.SuppressLint
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
+import android.os.SystemClock
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -27,7 +28,20 @@ import io.github.marcosalcaraz.fersdrive.BuildConfig
 import io.github.marcosalcaraz.fersdrive.account.Account
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeHandler
 import io.github.marcosalcaraz.fersdrive.core.NavigationPolicy
+import io.github.marcosalcaraz.fersdrive.login.CookieJar
+import io.github.marcosalcaraz.fersdrive.login.LoginHost
+import io.github.marcosalcaraz.fersdrive.login.LoginHttp
+import io.github.marcosalcaraz.fersdrive.login.LoginTransport
+import io.github.marcosalcaraz.fersdrive.login.LoginUi
+import io.github.marcosalcaraz.fersdrive.login.NativeLogin
+import io.github.marcosalcaraz.fersdrive.login.SignedIn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import kotlin.coroutines.resume
 
 /**
  * El WebView vivo de una cuenta: perfil aislado, endurecimiento, política de navegación y puente.
@@ -39,10 +53,14 @@ class AccountSession(
     private val controller: AppController,
     val account: Account,
     val context: MutableContextWrapper,
-) {
+) : LoginHost {
     val policy = NavigationPolicy(account.origin).also { it.turnstileOrigin = account.turnstileOrigin }
     val bridge = BridgeHandler(controller, account.id, account.origin)
     val webView: WebView = WebView(context)
+    val login = NativeLogin(this, account.origin, controller.scope, Dispatchers.IO, SystemClock::elapsedRealtime)
+    private val cookies: CookieManager get() =
+        if (controller.multiProfile) ProfileStore.getInstance().getOrCreateProfile(account.profileName).cookieManager
+        else CookieManager.getInstance()
     @Volatile var uploading = false
         private set
 
@@ -60,6 +78,7 @@ class AccountSession(
             )
         }
         configure()
+        bridge.login = login
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, JS_OBJECT, setOf(account.origin), bridge)
         }
@@ -109,7 +128,52 @@ class AccountSession(
         )
     }
 
+    // --- Inicio de sesión nativo --------------------------------------------------------------
+
+    override val canIsolateTurnstile get() = controller.multiProfile
+    override val locked get() = controller.lock.locked.value
+    override val document get() = bridge.generation
+
+    override fun transport(): LoginTransport =
+        LoginHttp(account.origin, webView.settings.userAgentString, CookieJar(cookies.getCookie(account.origin)))
+
+    override fun show(ui: LoginUi?) = controller.showLogin(account.id, ui)
+
+    override fun sendEvent(name: String, payload: JSONObject) = bridge.sendEvent(name, payload)
+
+    override suspend fun installCookies(setCookies: List<String>) {
+        val manager = cookies
+        for (c in setCookies) {
+            suspendCancellableCoroutine { done -> manager.setCookie(account.origin, c) { done.resume(Unit) } }
+        }
+        withContext(Dispatchers.IO) { manager.flush() }
+    }
+
+    override fun clearSession() {
+        val manager = cookies
+        manager.setCookie(account.origin, CookieJar.CLEAR_SESSION)
+        controller.scope.launch(Dispatchers.IO) {
+            try {
+                manager.flush()
+            } catch (_: IllegalStateException) {
+                // El perfil se acaba de borrar con la cuenta.
+            }
+        }
+        controller.forgetKeys(account.id)
+    }
+
+    override suspend fun sealKeys(user: SignedIn): ByteArray? = controller.sealKeys(account, user)
+
+    override fun storeKeys(sealed: ByteArray) = controller.storeKeys(account.id, sealed)
+
+    /** «¿Olvidaste la contraseña?»: la recuperación sigue en la web. */
+    fun openRecovery() {
+        login.close()
+        webView.loadUrl("${account.origin}/recover")
+    }
+
     fun destroy() {
+        login.close()
         bridge.dispose()
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.stopLoading()
