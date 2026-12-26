@@ -107,8 +107,20 @@ export const incomingFilesSchema = z.object({
 export type IncomingFile = z.infer<typeof incomingFileSchema>;
 export type IncomingBatch = z.infer<typeof incomingFilesSchema>;
 
+/** Versión nueva de la app, o null si no hay ninguna. */
+export const updateAvailableSchema = z.object({
+  version: z
+    .string()
+    .max(64)
+    .regex(/^\d+\.\d+\.\d+$/)
+    .nullable(),
+});
+
 /** Eventos conocidos (el resto se ignora). */
-const EVENTS = { 'incoming.files': incomingFilesSchema } as const;
+const EVENTS = {
+  'incoming.files': incomingFilesSchema,
+  'update.available': updateAvailableSchema,
+} as const;
 export type NativeEventName = keyof typeof EVENTS;
 type EventPayload<E extends NativeEventName> = z.infer<(typeof EVENTS)[E]>;
 
@@ -122,6 +134,7 @@ interface Requests {
   'save.end': { handle: string };
   'save.abort': { handle: string };
   'accounts.open': Record<string, never>;
+  'update.open': Record<string, never>;
   'session.changed': {
     state: 'signed_in' | 'signed_out';
     username?: string;
@@ -344,17 +357,19 @@ export class NativeBridge {
 interface NativeState {
   /** `hello` respondido: la app nativa está lista. */
   hello: NativeHello | null;
+  /** Versión nueva de la app que se puede instalar. */
+  update: string | null;
 }
 
 let bridge: NativeBridge | null = null;
-let state: NativeState = { hello: null };
+let state: NativeState = { hello: null, update: null };
 let started: Promise<NativeHello | null> | null = null;
 const stateListeners = new Set<() => void>();
 const pendingBatches: IncomingBatch[] = [];
 const batchListeners = new Set<() => void>();
 
-function setState(next: NativeState) {
-  state = next;
+function setState(next: Partial<NativeState>) {
+  state = { ...state, ...next };
   for (const fn of stateListeners) fn();
 }
 
@@ -399,6 +414,11 @@ export function nativeBridge(): NativeBridge | null {
   return state.hello ? bridge : null;
 }
 
+/** Versión nueva de la app anunciada por ella, o null (siempre null en un navegador). */
+export function nativeUpdate(): string | null {
+  return state.hello ? state.update : null;
+}
+
 export function subscribeNative(fn: () => void): () => void {
   stateListeners.add(fn);
   return () => stateListeners.delete(fn);
@@ -428,6 +448,8 @@ export function initNativeBridge(
     pendingBatches.push(batch);
     for (const fn of batchListeners) fn();
   });
+  // Puede llegar antes que la respuesta a `hello`: se guarda y se muestra al completarse.
+  bridge.on('update.available', ({ version }) => setState({ update: version }));
   installExternalLinks();
   started = bridge
     .request('hello', {}, helloSchema)
@@ -453,7 +475,7 @@ export function resetNativeBridgeForTests(): void {
   activity.timer = null;
   uninstallExternalLinks?.();
   uninstallExternalLinks = null;
-  setState({ hello: null });
+  setState({ hello: null, update: null });
 }
 
 // --- Lotes compartidos ---------------------------------------------------------------------
@@ -506,6 +528,13 @@ export async function openAccounts(): Promise<void> {
   const b = nativeBridge();
   if (!b) throw new NativeError('unavailable');
   await b.request('accounts.open', {}, ackSchema);
+}
+
+/** Pide a la app que abra la página de su versión nueva (la dirección la pone la app). */
+export async function openUpdate(): Promise<void> {
+  const b = nativeBridge();
+  if (!b) throw new NativeError('unavailable');
+  await b.request('update.open', {}, ackSchema);
 }
 
 interface Activity {

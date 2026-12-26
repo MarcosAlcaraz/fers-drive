@@ -128,6 +128,9 @@ fun SettingsScreen(controller: AppController) {
 
         Section(stringResource(R.string.about))
         Text(stringResource(R.string.app_version, BuildConfig.VERSION_NAME))
+        if (BuildConfig.UPDATE_REPO.isNotEmpty()) {
+            SwitchRow(stringResource(R.string.update_check), stringResource(R.string.update_check_help), s.updateCheck, onChange = controller::setUpdateCheck)
+        }
         update?.let { (tag, url) ->
             TextButton(onClick = { controller.openExternal(url) }) {
                 Text(stringResource(R.string.update_available, tag.removePrefix("android-v")))

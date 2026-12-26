@@ -739,6 +739,7 @@ function installFakeNative(incoming: Record<string, string>) {
           });
         }
         case 'accounts.open':
+        case 'update.open':
         case 'external.open':
           return reply({ ok: true });
         default:
@@ -781,6 +782,24 @@ test('app nativa simulada: hello, sesión, cuentas, guardar por trozos y enlaces
     'username',
     'v',
   ]);
+
+  // Versión nueva de la app: botón en la cabecera, sin desbordar, que pide abrir su página.
+  await expect(p.getByTestId('native-update')).toHaveCount(0);
+  await p.evaluate(() =>
+    (window as unknown as { __fakeEmit: (d: unknown) => void }).__fakeEmit({
+      v: 1,
+      type: 'event',
+      event: 'update.available',
+      version: '9.9.9',
+    }),
+  );
+  const update = p.getByRole('button', { name: 'Actualización disponible: v9.9.9' });
+  await expect(update).toBeVisible();
+  await shot(p, 'update-button');
+  await expectTouchFriendly(p, 'botón de actualizar');
+  await update.tap();
+  await expect.poll(async () => (await sentOf(p)).map((m) => m.type)).toContain('update.open');
+  await expect(update).toBeVisible();
 
   // «Cuentas» en el menú de la cuenta → accounts.open.
   await p.getByRole('button', { name: /^Cuenta de / }).tap();

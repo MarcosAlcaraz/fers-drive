@@ -68,6 +68,8 @@
     <string name="unlock">Desbloquear</string>
     <string name="unlock_title">Desbloquear Fer\'s Drive</string>
     <string name="update_available">Versión %1$s disponible</string>
+    <string name="update_check">Buscar versiones nuevas</string>
+    <string name="update_check_help">Pregunta a GitHub al abrir la app, como mucho cada 15 minutos. No envía datos tuyos.</string>
     <string name="update_open_release">Abre la página de la versión para descargarla</string>
     <string name="update_webview">Actualizar Android System WebView</string>
     <string name="uploading">Subiendo a Fer\'s Drive</string>

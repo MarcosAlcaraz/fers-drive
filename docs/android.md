@@ -22,7 +22,7 @@ Requisitos: Android 8.0 (API 26) o posterior y un Android System WebView recient
 | Puente | `bridge/` | `WebViewCompat.addWebMessageListener` con el objeto `fersDriveNative`, expuesto solo al origen exacto de la cuenta y atendido solo desde el documento de nivel superior. |
 | Bloqueo | `lock/AppLock.kt` | BiometricPrompt (biometría débil o credencial del dispositivo). Al abrir y tras 1/5/15 min en segundo plano (o solo al abrir). Mientras está bloqueada no se muestran los WebViews ni las pantallas nativas, no pasa ningún toque, la web no puede abrir diálogos ni empezar guardados, los selectores de «Abrir con»/«Compartir» y lo compartido esperan al desbloqueo, y Recientes no guarda miniatura (Android 13+; en Android 12 y anteriores se activa `FLAG_SECURE` mientras el bloqueo esté activado); el contenido sigue en memoria: es un control de acceso, no cifrado. |
 | Subidas | `upload/UploadService.kt` | Servicio en primer plano `dataSync` con progreso mientras la web informa de `upload.activity`. Se para al acabar, con el botón «Detener» de la notificación (que solo quita la notificación; la subida sigue mientras la app esté viva) o tras 2 minutos sin progreso. |
-| Actualizaciones | `update/UpdateChecker.kt` | Una vez al día como mucho, lista las releases del repositorio público y toma la más reciente con etiqueta `android-v*`; ofrece abrir su página. |
+| Actualizaciones | `update/UpdateChecker.kt` | Al abrir la app y al volver a ella, como mucho cada 15 minutos, lista las releases del repositorio público y toma la más reciente con etiqueta `android-v*` y una APK adjunta. La anuncia con un botón en la cabecera de la web (`update.available`), en el selector de cuentas y en Ajustes, y abre su página en el navegador; no descarga ni instala nada. Se desactiva en Ajustes. |
 
 Sin perfiles (WebView antiguo) la app usa un único perfil compartido: las cuentas de servidores distintos siguen separadas por origen, y no deja añadir una segunda cuenta del mismo servidor (compartirían la sesión). La app lo explica y propone actualizar Android System WebView. Quitar una cuenta vacía primero sus cookies y su almacenamiento y después borra su perfil (con reintentos; si sigue en uso, se borra al siguiente arranque). No cierra la sesión en el servidor: queda caducar o revocarla desde «Sesiones activas» de la web.
 
@@ -52,12 +52,14 @@ La app valida todo de forma estricta (tipo conocido, solo los campos esperados, 
 | `save.chunk` | `handle`, `seq`, `dataB64` (≤ 512 KiB de claro) | acuse; rechaza huecos en `seq` o pasar de `size` |
 | `save.end` / `save.abort` | `handle` | `{ok:true}` / borra lo parcial |
 | `accounts.open` | — | muestra el selector de cuentas |
+| `update.open` | — | abre la página de la versión nueva que encontró la app |
 | `session.changed` | `state: signed_in\|signed_out`, `username?`, `serverName?` | actualiza la tarjeta de la cuenta |
 | `upload.activity` | `active`, `done`, `total` | inicia, actualiza o para la notificación de subida |
 | `incoming.read` | `token`, `offset`, `length ≤ 512 KiB` | `{dataB64, eof}` |
 | `incoming.done` | `batch` | libera el lote compartido |
 | `external.open` | `url` (solo https) | abre el navegador del sistema |
 | evento `incoming.files` | `batch`, `files:[{token, name, mime, size}]` | lote compartido desde otra app (tras `hello`) |
+| evento `update.available` | `version` (`X.Y.Z` o `null`) | hay (o ya no hay) una versión nueva de la app |
 
 `download` escribe en Descargas (MediaStore en Android 10+, carpeta pública con permiso en 8-9) con el nombre saneado. En Android 8-9, si falta el permiso, `save.begin` responde `permission_required` al momento y la app lo pide aparte (ninguna petición espera a un diálogo); `save.begin` sin respuesta en 25 s se aborta. Peticiones que abren cosas (`external.open`, `accounts.open`) y las navegaciones externas: como mucho una por segundo (`rate_limited`); `session.changed` se aplica como mucho una vez por segundo, siempre el último estado. `open` y `share` escriben en la caché y lanzan `ACTION_VIEW`/`ACTION_SEND` con un `FileProvider` y un selector; esos temporales se borran al arrancar y a los 10 minutos. Como mucho 4 guardados a la vez por cuenta; uno inactivo 5 minutos o interrumpido por una recarga se aborta.
 

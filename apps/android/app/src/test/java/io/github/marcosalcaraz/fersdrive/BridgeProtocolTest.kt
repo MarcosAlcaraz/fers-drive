@@ -43,6 +43,8 @@ class BridgeProtocolTest {
     @Test fun rejectsVersionUnknownTypeAndExtraFields() {
         assertEquals("unsupported_version", err("""{"v":2,"id":"w1","type":"hello"}"""))
         assertEquals("unknown_type", err(msg("fs.delete")))
+        // La web nunca elige la dirección de la actualización.
+        assertEquals("invalid_request", err(msg("update.open", "url" to "https://evil.example")))
         assertEquals("invalid_request", err(msg("hello", "extra" to 1)))
         assertEquals("invalid_request", err("""{"v":1,"id":"w1"}"""))
     }

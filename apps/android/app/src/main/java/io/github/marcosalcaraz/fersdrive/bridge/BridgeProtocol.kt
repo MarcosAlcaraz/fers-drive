@@ -53,6 +53,7 @@ object BridgeProtocol {
         data class SaveEnd(override val id: String, val handle: String) : Request
         data class SaveAbort(override val id: String, val handle: String) : Request
         data class AccountsOpen(override val id: String) : Request
+        data class UpdateOpen(override val id: String) : Request
         data class SessionChanged(
             override val id: String,
             val signedIn: Boolean,
@@ -90,6 +91,7 @@ object BridgeProtocol {
         "save.end" to setOf("handle"),
         "save.abort" to setOf("handle"),
         "accounts.open" to setOf(),
+        "update.open" to setOf(),
         "session.changed" to setOf("state", "username", "serverName"),
         "upload.activity" to setOf("active", "done", "total"),
         "incoming.read" to setOf("token", "offset", "length"),
@@ -186,6 +188,7 @@ object BridgeProtocol {
         "save.end" -> Request.SaveEnd(id, str(o, "handle", MAX_HANDLE))
         "save.abort" -> Request.SaveAbort(id, str(o, "handle", MAX_HANDLE))
         "accounts.open" -> Request.AccountsOpen(id)
+        "update.open" -> Request.UpdateOpen(id)
         "session.changed" -> {
             val signedIn = when (str(o, "state", 16)) {
                 "signed_in" -> true

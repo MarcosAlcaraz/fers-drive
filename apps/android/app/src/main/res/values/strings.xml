@@ -69,6 +69,8 @@
     <string name="unlock">Unlock</string>
     <string name="unlock_title">Unlock Fer\'s Drive</string>
     <string name="update_available">Version %1$s available</string>
+    <string name="update_check">Look for new versions</string>
+    <string name="update_check_help">Asks GitHub when you open the app, at most every 15 minutes. Sends no data about you.</string>
     <string name="update_open_release">Open the release page to download it</string>
     <string name="update_webview">Update Android System WebView</string>
     <string name="uploading">Uploading to Fer\'s Drive</string>

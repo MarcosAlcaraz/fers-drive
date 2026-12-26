@@ -141,6 +141,43 @@
   margin-left: auto;
 }
 
+/* Versión nueva de la app Android: junto a la cuenta (o al idioma, sin sesión). */
+.fd-update {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0;
+  color: var(--fd-text);
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.fd-update:hover {
+  background: var(--fd-hover);
+}
+
+.fd-update__dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 10px;
+  height: 10px;
+  background: var(--fd-brand-strong);
+  border: 2px solid var(--fd-bg);
+  border-radius: 50%;
+}
+
+.fd-update + .fd-account,
+.fd-update + .fd-header__actions {
+  margin-left: 0;
+}
+
 .fd-avatar {
   display: inline-grid;
   place-items: center;

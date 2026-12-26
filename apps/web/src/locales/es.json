@@ -1498,6 +1498,7 @@
     "notice": "Aviso de privacidad y uso"
   },
   "native": {
+    "update": "Actualización disponible: v{{version}}",
     "openWith": "Abrir con…",
     "sendCopy": "Enviar a otra app…",
     "incoming": {

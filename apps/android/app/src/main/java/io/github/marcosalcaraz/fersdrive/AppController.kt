@@ -15,6 +15,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.github.marcosalcaraz.fersdrive.account.Account
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol
+import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
 import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
@@ -25,6 +26,7 @@ import io.github.marcosalcaraz.fersdrive.update.UpdateChecker
 import io.github.marcosalcaraz.fersdrive.upload.UploadService
 import io.github.marcosalcaraz.fersdrive.web.AccountSession
 import io.github.marcosalcaraz.fersdrive.web.WebViewPool
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -105,9 +107,10 @@ class AppController(val app: Application) {
             val active = settings.activeAccountId()?.takeIf { id -> list.any { it.id == id } }
                 ?: list.maxByOrNull { it.lastUsedAt }?.id
             _activeId.value = active
+            if (settings.snapshot().updateCheck) {
+                _update.value = settings.cachedUpdate()?.takeIf { isNewer(it.first) }
+            }
             _loaded.value = true
-            _update.value = settings.cachedUpdate()?.takeIf { isNewer(it.first) }
-            checkForUpdate()
             settings.accounts.collect { _accounts.value = it }
         }
     }
@@ -473,6 +476,7 @@ class AppController(val app: Application) {
         _bridgeReady.value = _bridgeReady.value + id
         refreshServerInfo(id)
         deliverIncoming(id)
+        if (_update.value != null) pool.get(id)?.let(::sendUpdate)
     }
 
     /** Entrega los lotes de una cuenta en cuanto su web ha dicho `hello`. */
@@ -535,15 +539,56 @@ class AppController(val app: Application) {
         return v > current
     }
 
-    private fun checkForUpdate() = scope.launch {
-        val now = System.currentTimeMillis()
-        if (now - settings.lastUpdateCheck() < 24 * 3600_000L) return@launch
-        val found = try {
-            withContext(Dispatchers.IO) { UpdateChecker.check(BuildConfig.UPDATE_REPO, BuildConfig.VERSION_NAME, userAgent) }
-        } catch (_: Exception) {
-            return@launch
+    private var updateJob: Job? = null
+
+    /**
+     * Al abrir la app y al volver a ella: pregunta a GitHub como mucho cada 15 minutos y, si no
+     * toca o falla, sirve el último resultado. Los fallos son silenciosos.
+     */
+    fun checkForUpdate() {
+        if (updateJob?.isActive == true) return
+        updateJob = scope.launch {
+            loaded.first { it }
+            if (!settings.snapshot().updateCheck) return@launch
+            val now = System.currentTimeMillis()
+            if (UpdateChecker.shouldCheck(settings.lastUpdateCheck(), now)) {
+                try {
+                    val found = withContext(Dispatchers.IO) {
+                        UpdateChecker.check(BuildConfig.UPDATE_REPO, BuildConfig.VERSION_NAME, userAgent)
+                    }
+                    settings.setUpdateResult(now, found?.tag, found?.url)
+                } catch (_: Http.Status) {
+                    // GitHub respondió (p. ej. 403/429): se espera a la siguiente ventana.
+                    settings.setLastUpdateCheck(now)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Sin red: se reintenta la próxima vez que se abra la app.
+                }
+            }
+            setUpdate(settings.cachedUpdate()?.takeIf { isNewer(it.first) })
         }
-        settings.setUpdateResult(now, found?.tag, found?.url)
-        _update.value = found?.let { it.tag to it.url }
     }
+
+    fun setUpdateCheck(enabled: Boolean) {
+        updateJob?.cancel()
+        scope.launch {
+            settings.setUpdateCheck(enabled)
+            if (enabled) checkForUpdate() else setUpdate(null)
+        }
+    }
+
+    private fun setUpdate(value: Pair<String, String>?) {
+        if (_update.value == value) return
+        _update.value = value
+        pool.all().forEach(::sendUpdate)
+    }
+
+    /** Cuenta a la web qué versión nueva hay (o ninguna), para el botón de su cabecera. */
+    private fun sendUpdate(session: AccountSession) {
+        session.bridge.sendEvent("update.available", UpdateChecker.eventPayload(_update.value?.first))
+    }
+
+    /** Abre la página de la versión nueva; la dirección es siempre la que comprobó la app. */
+    fun openUpdate(): Boolean = _update.value?.let { openExternal(it.second) } ?: false
 }
