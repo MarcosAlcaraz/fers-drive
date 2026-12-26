@@ -238,6 +238,8 @@ class AccountSession(
             controller.setLoadError(account.id, false)
         }
 
+        override fun onPageFinished(view: WebView, url: String?) = controller.applyMediaHold(this@AccountSession)
+
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame) controller.setLoadError(account.id, true)
         }

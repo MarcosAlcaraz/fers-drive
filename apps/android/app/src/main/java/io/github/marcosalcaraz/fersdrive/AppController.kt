@@ -164,10 +164,13 @@ class AppController(val app: Application) {
     }
 
     private fun holdMedia() {
-        val locked = lock.locked.value
-        if (locked) fullscreen.exit()
-        pool.all().forEach { it.holdMedia(locked || it.account.id != _activeId.value) }
+        if (lock.locked.value) fullscreen.exit()
+        pool.all().forEach(::applyMediaHold)
     }
+
+    /** También con cada página nueva: una recarga pierde la orden anterior. */
+    fun applyMediaHold(session: AccountSession) =
+        session.holdMedia(lock.locked.value || session.account.id != _activeId.value)
 
     fun enterFullscreen(id: String, view: View, onHidden: () -> Unit) {
         val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null
@@ -613,6 +616,7 @@ class AppController(val app: Application) {
     }
 
     fun onBridgeReady(id: String) {
+        pool.get(id)?.let(::applyMediaHold)
         _bridgeReady.value = _bridgeReady.value + id
         refreshServerInfo(id)
         deliverIncoming(id)
