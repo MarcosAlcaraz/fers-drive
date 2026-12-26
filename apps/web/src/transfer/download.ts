@@ -67,9 +67,11 @@ export async function openFile(
   nodeId: string,
   versionId?: string,
 ): Promise<OpenedFile> {
-  const node = store.nodes.get(nodeId);
-  if (!node || node.type !== 'file') throw new Error('not a file');
+  if (store.nodes.get(nodeId)?.type !== 'file') throw new Error('not a file');
   const version = await store.currentVersion(nodeId, versionId);
+  // Después de `currentVersion`, que puede sincronizar.
+  const node = store.nodes.get(nodeId);
+  if (node?.type !== 'file') throw new Error('not a file');
   const c = getCrypto();
   const { cvk, meta } = await c.call('openVersion', {
     nk: await store.key(nodeId),

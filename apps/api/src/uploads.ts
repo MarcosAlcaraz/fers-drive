@@ -1050,6 +1050,10 @@ export class UploadService {
       if (source.type !== 'file' || !source.currentVersionId) {
         throw new HttpError(409, 'conflict');
       }
+      // Con la CVK de otra versión, la copia no se podría descifrar nunca.
+      if (input.sourceVersionId && input.sourceVersionId !== source.currentVersionId) {
+        throw new HttpError(409, 'version_changed');
+      }
       const parent = await prepareChild(
         tx,
         userId,

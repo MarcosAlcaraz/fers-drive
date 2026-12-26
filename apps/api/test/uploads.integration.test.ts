@@ -568,6 +568,15 @@ describe.skipIf(!hasDb)('subidas, descargas y copia (PostgreSQL)', () => {
       (await a.client.post(`/api/nodes/${f.nodeId}/copy`, { ...body(), versionId: req.versionId }))
         .statusCode,
     ).toBe(409);
+    // Con la CVK de una versión que ya no es la vigente, la copia sería ilegible.
+    const stale = await a.client.post(`/api/nodes/${f.nodeId}/copy`, {
+      ...body(),
+      sourceVersionId: randomUUID(),
+    });
+    expect([stale.statusCode, stale.json().error]).toEqual([409, 'version_changed']);
+    expect(await storage.userUsage(a.id)).toBe(2 * enc.blob.byteLength);
+    const fresh = { ...body(), sourceVersionId: f.versionId };
+    expect((await a.client.post(`/api/nodes/${f.nodeId}/copy`, fresh)).statusCode).toBe(201);
     // Copiar una carpeta no: el cliente recorre y copia archivo a archivo.
     expect((await a.client.post(`/api/nodes/${a.rootId}/copy`, body())).statusCode).toBe(409);
   });

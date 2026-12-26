@@ -252,8 +252,31 @@ export class DriveStore {
     if (this.batchDepth === 0) await this.sync();
   }
 
-  /** Trae los cambios desde la última sincronización (todas las páginas). */
-  async sync(): Promise<void> {
+  private syncing: Promise<void> | null = null;
+  private nextSync: Promise<void> | null = null;
+
+  /**
+   * Trae los cambios desde la última sincronización (todas las páginas). De una en una: dos a la vez
+   * podrían aplicar tarde una respuesta antigua y hacer retroceder el árbol y el cursor. Quien llega con
+   * una en marcha comparte la siguiente, que ya ve lo que acaba de cambiar.
+   */
+  sync(): Promise<void> {
+    if (!this.syncing) {
+      this.syncing = this.runSync().finally(() => {
+        this.syncing = null;
+      });
+      return this.syncing;
+    }
+    this.nextSync ??= this.syncing
+      .catch(() => undefined)
+      .then(() => {
+        this.nextSync = null;
+        return this.sync();
+      });
+    return this.nextSync;
+  }
+
+  private async runSync(): Promise<void> {
     if (!this.rootId) {
       const keys = await get<KeysResponse>('/api/me/keys');
       this.rootId = keys.root?.id ?? null;
@@ -1063,13 +1086,14 @@ export class DriveStore {
     if (!pending) {
       pending = (async () => {
         const version = await this.currentVersion(id);
+        const epoch = this.nodes.get(id)?.keyEpoch ?? node.keyEpoch; // pudo sincronizar
         const c = getCrypto();
         const { cvk, meta } = await c.call('openVersion', {
           nk: await this.key(id),
           nodeId: id,
           versionId: version.id,
           blobId: version.blobId,
-          epoch: node.keyEpoch,
+          epoch,
           wrappedCvk: fromBase64Url(version.wrappedCvk),
           encVmeta: fromBase64Url(version.encVmeta),
         });
@@ -1205,12 +1229,20 @@ export class DriveStore {
     this.nodes.delete(id);
   }
 
-  /** Versión vigente (completa) de un archivo, o una concreta con `versionId`. */
+  /**
+   * Versión vigente (completa) de un archivo, o una concreta con `versionId`. La vigente es la del
+   * árbol, no la que el servidor marque aquí: si no coinciden (otro dispositivo la acaba de cambiar) se
+   * sincroniza una vez, y si siguen sin coincidir no se abre una versión antigua como si fuera la actual.
+   */
   async currentVersion(id: string, versionId?: string): Promise<FileVersion> {
-    const versions = await get<FileVersion[]>(`/api/nodes/${id}/versions`);
-    const current = versions.find((v) => (versionId ? v.id === versionId : v.current));
-    if (!current) throw new ApiError(404, 'not_found');
-    return current;
+    for (let attempt = 0; ; attempt++) {
+      const versions = await get<FileVersion[]>(`/api/nodes/${id}/versions`);
+      const found = versions.find((v) => (versionId ? v.id === versionId : v.current));
+      if (!found) throw new ApiError(404, 'not_found');
+      if (versionId || found.id === this.nodes.get(id)?.currentVersionId) return found;
+      if (attempt > 0) throw new ApiError(409, 'version_changed');
+      await this.sync();
+    }
   }
 
   /** Subárbol visible (sin papelera) de una carpeta, con rutas relativas descifradas. */
@@ -1279,11 +1311,25 @@ export class DriveStore {
       }
       return folder;
     }
+    try {
+      return await this.copyFile(id, parentId, name);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'version_changed') throw error;
+      // El origen cambió entre abrir su clave y copiarlo: una vez más, con la versión nueva.
+      await this.sync();
+      return this.copyFile(id, parentId, name);
+    }
+  }
+
+  private async copyFile(id: string, parentId: string, name: string): Promise<SyncNode> {
     await this.ensureWritable(parentId);
     // La CVK de un archivo recibido sin aceptar la eligió otro (quizá el servidor): no se reutiliza
     // para una copia propia (D-032; el worker tampoco re-envuelve una CVK de origen sellado).
     this.assertAccepted(id);
     const version = await this.currentVersion(id);
+    // Después de `currentVersion`, que puede sincronizar.
+    const node = this.nodes.get(id);
+    if (!node) throw new Error('unknown node');
     const crypto_ = getCrypto();
     const { cvk } = await crypto_.call('unwrapContentKey', {
       nk: await this.key(id),
@@ -1320,6 +1366,7 @@ export class DriveStore {
         versionId,
         wrappedCvk: b(wrappedCvk),
         parentKeyEpoch: this.nodes.get(parentId)?.keyEpoch,
+        sourceVersionId: version.id,
       });
       this.upsert(created);
       return created;
