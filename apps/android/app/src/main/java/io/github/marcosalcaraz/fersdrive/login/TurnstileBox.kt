@@ -22,13 +22,13 @@ import io.github.marcosalcaraz.fersdrive.web.AccountSession
 import java.net.URLEncoder
 
 /** Página contenedora y qué puede cargar el recuadro de Turnstile (sin Android, para probarlo). */
-class TurnstilePage(private val origin: String, private val config: TurnstileConfig, language: String) {
+class TurnstilePage(private val origin: String, private val config: TurnstileConfig, language: String, action: String = "login") {
     val url = "$origin/__app/turnstile"
     private val frameOrigin = config.origin ?: origin
     private val frame = "$frameOrigin/turnstile.html#" + listOf(
         "sitekey" to config.siteKey,
         "origin" to origin,
-        "action" to "login",
+        "action" to action,
         "lang" to if (language == "es") "es" else "en",
     ).joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
 

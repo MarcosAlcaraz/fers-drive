@@ -20,51 +20,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Base64
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NativeLoginTest : CryptoTestBase() {
 
-    private class Host(val server: FakeServer) : LoginHost {
-        override var canIsolateTurnstile = true
-        override var locked = false
-        override var document = 1
-        var bridge = true
-        val events = ArrayList<Pair<String, JSONObject>>()
-        /** Cookies del WebView; null = sin sesión. */
-        var installed: List<String>? = null
-        var stored: ByteArray? = null
-        var onSeal: () -> Unit = {}
-
-        override fun transport() = server.transport("__Host-fd_device=conocido; __Host-fd_session=vieja")
-        override fun show(ui: LoginUi?) = Unit
-        override fun sendEvent(name: String, payload: JSONObject): Boolean {
-            if (bridge) events += name to payload
-            return bridge
-        }
-        var onInstall: suspend () -> Unit = {}
-        override suspend fun installCookies(setCookies: List<String>, current: () -> Boolean) {
-            onInstall()
-            if (!current()) return
-            installed = setCookies
-        }
-        override fun clearSession(session: String) {
-            if (installed?.any { CookieJar.sessionOf(it.substringBefore(';')) == session } != true) return
-            installed = null
-            stored = null
-        }
-        override suspend fun sealKeys(user: SignedIn): ByteArray? {
-            onSeal()
-            return byteArrayOf(1)
-        }
-        override fun storeKeys(sealed: ByteArray) {
-            stored = sealed
-        }
-        fun nonce(): ByteArray = Base64.getUrlDecoder().decode(events.last { it.first == "login.completed" }.second.getString("nonce"))
-    }
-
     private class Case(val scope: TestScope, val server: FakeServer) {
-        val host = Host(server)
+        val host = FakeHost(server)
         val login = NativeLogin(host, ORIGIN, scope.backgroundScope, StandardTestDispatcher(scope.testScheduler), { scope.currentTime })
         val worker = BoxKeyPair.generate()
 

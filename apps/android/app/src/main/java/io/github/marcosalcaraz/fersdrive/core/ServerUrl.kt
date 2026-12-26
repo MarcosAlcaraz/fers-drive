@@ -69,6 +69,17 @@ object ServerUrl {
         return ServerUrlResult.Ok(origin)
     }
 
+    /** Enlace de invitación o configuración: `<servidor>/invite#<token>` o `/setup#<token>`. No es un `data class`. */
+    class AccountLink(val origin: String, val path: String)
+
+    private val ACCOUNT_LINK = Regex("^(.+)(/(?:invite|setup)#[A-Za-z0-9_-]{43})$")
+
+    fun accountLink(input: String): AccountLink? {
+        val m = ACCOUNT_LINK.matchEntire(input.trim()) ?: return null
+        val server = normalize(m.groupValues[1]) as? ServerUrlResult.Ok ?: return null
+        return AccountLink(server.origin, m.groupValues[2])
+    }
+
     /**
      * Origen comparable de una URL (`esquema://host[:puerto]`, sin puerto por defecto), o null
      * si no es http(s) o no se puede leer.

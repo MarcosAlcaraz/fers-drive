@@ -32,6 +32,7 @@ import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.LoginHost
 import io.github.marcosalcaraz.fersdrive.login.LoginHttp
 import io.github.marcosalcaraz.fersdrive.login.LoginTransport
+import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import io.github.marcosalcaraz.fersdrive.login.LoginUi
 import io.github.marcosalcaraz.fersdrive.login.NativeLogin
 import io.github.marcosalcaraz.fersdrive.login.SignedIn
@@ -61,6 +62,8 @@ class AccountSession(
     private val cookies: CookieManager get() =
         if (controller.multiProfile) ProfileStore.getInstance().getOrCreateProfile(account.profileName).cookieManager
         else CookieManager.getInstance()
+    /** Alta, configuración o recuperación a medias: destruirla perdería la clave que se está mostrando. */
+    val creatingAccount get() = login.ui?.let { it.mode != LoginMode.LOGIN } == true
     @Volatile var uploading = false
         private set
 
@@ -82,7 +85,8 @@ class AccountSession(
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, JS_OBJECT, setOf(account.origin), bridge)
         }
-        webView.loadUrl("${account.origin}/")
+        // Un enlace de alta pegado al añadir la cuenta: se abre en su página, una sola vez.
+        webView.loadUrl(account.origin + (controller.takeStartPath(account.id) ?: "/"))
     }
 
     companion object {
@@ -169,13 +173,25 @@ class AccountSession(
 
     override fun storeKeys(sealed: ByteArray) = controller.storeKeys(account.id, sealed)
 
-    /** «¿Olvidaste la contraseña?»: la recuperación sigue en la web. */
-    fun openRecovery() {
-        login.close()
-        webView.loadUrl("${account.origin}/recover")
+    override val canScorePasswords get() = controller.strength.supported
+
+    override suspend fun scorePassword(password: String, inputs: List<String>) = controller.strength.score(password, inputs)
+
+    /** En otra vuelta del hilo principal: puede pedirse mientras empieza a cargar otra página. */
+    override fun openPage(path: String) {
+        webView.post { if (!destroyed) webView.loadUrl(account.origin + path) }
     }
 
+    /** «¿Olvidaste la contraseña?»: su página pide a la app la pantalla de recuperación. */
+    fun openRecovery() {
+        login.close()
+        openPage("/recover")
+    }
+
+    private var destroyed = false
+
     fun destroy() {
+        destroyed = true
         login.close()
         bridge.dispose()
         (webView.parent as? ViewGroup)?.removeView(webView)

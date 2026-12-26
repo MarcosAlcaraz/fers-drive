@@ -57,6 +57,8 @@ fun AddServerScreen(controller: AppController) {
     var url by rememberSaveable { mutableStateOf("") }
     var label by rememberSaveable { mutableStateOf("") }
     var probe by remember { mutableStateOf<Probe>(Probe.Idle) }
+    // El enlace lleva un token de un solo uso: solo en memoria, nunca en el estado guardado.
+    var link by remember { mutableStateOf<ServerUrl.AccountLink?>(null) }
     val scope = rememberCoroutineScope()
 
     fun check() {
@@ -106,6 +108,7 @@ fun AddServerScreen(controller: AppController) {
             known.forEach { origin ->
                 TextButton(onClick = {
                     url = ServerUrl.displayHost(origin)
+                    link = null
                     probe = Probe.Idle
                 }) { Text(ServerUrl.displayHost(origin)) }
             }
@@ -113,7 +116,9 @@ fun AddServerScreen(controller: AppController) {
         OutlinedTextField(
             value = url,
             onValueChange = {
-                url = it.take(2048)
+                link = ServerUrl.accountLink(it)
+                // Con un enlace a medias tampoco se guarda lo que va tras «#».
+                url = link?.let { l -> ServerUrl.displayHost(l.origin) } ?: it.substringBefore('#').take(2048)
                 probe = Probe.Idle
             },
             label = { Text(stringResource(R.string.server_url)) },
@@ -122,6 +127,7 @@ fun AddServerScreen(controller: AppController) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (link != null) Text(stringResource(R.string.link_detected), style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(
             value = label,
             onValueChange = { label = it.take(64) },
@@ -153,8 +159,8 @@ fun AddServerScreen(controller: AppController) {
                         Text(stringResource(R.string.same_server_no_profiles), color = MaterialTheme.colorScheme.error)
                     }
                     Button(enabled = !blocked, onClick = {
-                        scope.launch { controller.addAccount(p.origin, label, p.info) }
-                    }) { Text(stringResource(R.string.add_and_sign_in)) }
+                        scope.launch { controller.addAccount(p.origin, label, p.info, link?.takeIf { it.origin == p.origin }?.path) }
+                    }) { Text(stringResource(if (link != null) R.string.add_and_continue else R.string.add_and_sign_in)) }
                 }
             }
             else -> Spacer(Modifier.height(0.dp))

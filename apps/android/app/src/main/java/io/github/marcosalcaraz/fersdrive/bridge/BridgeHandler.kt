@@ -88,7 +88,7 @@ class BridgeHandler(
         const val SAVE_IDLE_MS = 5 * 60_000L
         const val MAX_IN_FLIGHT = 8
         const val SAVE_BEGIN_TIMEOUT_MS = 25_000L
-        val FEATURES = listOf("save", "accounts", "session", "upload-activity", "incoming", "external-open", "update", "native-login")
+        val FEATURES = listOf("save", "accounts", "session", "upload-activity", "incoming", "external-open", "update", "native-login", "native-account")
     }
 
     /** El documento cambió (navegación o recarga): el proxy anterior y las descargas ya no sirven. */
@@ -172,6 +172,10 @@ class BridgeHandler(
             }
             is Request.LoginOpen -> withContext(Dispatchers.Main) {
                 (login ?: throw Rejected("not_available")).open(req.expired)
+                BridgeProtocol.ok(req.id)
+            }
+            is Request.AccountOpen -> withContext(Dispatchers.Main) {
+                if (login?.openAccount(req.mode, req.token) != true) throw Rejected("not_available")
                 BridgeProtocol.ok(req.id)
             }
             is Request.LoginClaim -> withContext(Dispatchers.Main) {

@@ -89,7 +89,7 @@
   },
   "register": {
     "title": "Create your {{name}} account",
-    "invalidLink": "This link is invalid, already used or expired. Ask the administrator for a new one.",
+    "invalidLink": "This link is invalid, already used or expired. If you just created your account with it, sign in; otherwise ask the administrator for a new one.",
     "step": "Step {{current}} of {{total}}",
     "usernameHint": "3–32 characters: lowercase letters, numbers, “.”, “_” or “-”.",
     "usernameInvalid": "Invalid username.",
@@ -1514,6 +1514,10 @@
       "opening": "Opening your drive…",
       "useForm": "Use the web form",
       "open": "Sign in with the app"
+    },
+    "account": {
+      "explain": "Continue on the app’s screen: that is where you type your password and see your recovery key.",
+      "open": "Continue in the app"
     }
   }
 }

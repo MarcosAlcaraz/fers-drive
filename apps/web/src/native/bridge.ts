@@ -125,6 +125,14 @@ export const loginDismissedSchema = z.object({});
 const loginClaimSchema = z.object({ sealed: z.string().regex(/^[A-Za-z0-9_-]{283}$/) });
 /** Función que anuncian las apps con inicio de sesión propio. */
 export const NATIVE_LOGIN = 'native-login';
+/** Y las que además tienen alta, configuración y recuperación propias. */
+export const NATIVE_ACCOUNT = 'native-account';
+
+/** Lo que se pide a la app: iniciar sesión, usar un enlace de alta o recuperar la cuenta. */
+export type NativeAccess =
+  | { mode: 'login'; expired: boolean }
+  | { mode: 'invite' | 'setup'; token: string }
+  | { mode: 'recover' };
 
 /** Eventos conocidos (el resto se ignora). */
 const EVENTS = {
@@ -148,6 +156,7 @@ interface Requests {
   'accounts.open': Record<string, never>;
   'update.open': Record<string, never>;
   'login.open': { expired: boolean };
+  'account.open': { mode: 'invite' | 'setup' | 'recover'; token?: string };
   'login.claim': { nonce: string; pk: string };
   'login.finish': { nonce: string; ok: boolean };
   'session.changed': {
@@ -552,11 +561,15 @@ export async function openUpdate(): Promise<void> {
   await b.request('update.open', {}, ackSchema);
 }
 
-/** Pide a la app que muestre su pantalla de inicio de sesión. */
-export async function openNativeLogin(expired: boolean): Promise<void> {
+/** Pide a la app que muestre su pantalla; falla si no puede (entonces se usa el formulario web). */
+export async function openNativeAccess(access: NativeAccess): Promise<void> {
   const b = nativeBridge();
   if (!b) throw new NativeError('unavailable');
-  await b.request('login.open', { expired }, ackSchema);
+  if (access.mode === 'login') {
+    await b.request('login.open', { expired: access.expired }, ackSchema);
+  } else {
+    await b.request('account.open', access, ackSchema);
+  }
 }
 
 /** Pide las claves del inicio de sesión recién hecho en la app, selladas para `pk`. */

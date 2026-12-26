@@ -44,6 +44,14 @@ Shipped in the APK (`apps/android`) for `arm64-v8a`, `armeabi-v7a` and `x86_64`:
 | [libsodium](https://github.com/jedisct1/libsodium) (inside lazysodium) | 1.0.20 | ISC |
 | [JNA](https://github.com/java-native-access/jna) | 5.19.1 | Apache-2.0 or LGPL-2.1-or-later; used under Apache-2.0 |
 
+Also in the APK:
+
+| Library | Version | License |
+| --- | --- | --- |
+| [AndroidX JavaScriptEngine](https://developer.android.com/jetpack/androidx/releases/javascriptengine) | 1.1.1 | Apache-2.0 |
+| [ZXing core](https://github.com/zxing/zxing) (QR code) | 3.6.0 | Apache-2.0 |
+| zxcvbn-ts and its dictionaries (`assets/strength.js`, same versions as the web app) | see below | MIT |
+
 Only for the unit tests: `lazysodium-java` 5.2.0 (MPL-2.0), `resource-loader` 2.1.0 (MIT) and SLF4J 2.0.17 (MIT).
 
 ## Production dependencies
