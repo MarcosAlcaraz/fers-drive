@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -31,6 +32,7 @@ import io.github.marcosalcaraz.fersdrive.settings.AppSettings
 import io.github.marcosalcaraz.fersdrive.update.UpdateChecker
 import io.github.marcosalcaraz.fersdrive.upload.UploadService
 import io.github.marcosalcaraz.fersdrive.web.AccountSession
+import io.github.marcosalcaraz.fersdrive.web.Fullscreen
 import io.github.marcosalcaraz.fersdrive.web.WebViewPool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +79,8 @@ class AppController(val app: Application) {
     val pool = WebViewPool(this)
     val incoming = IncomingShares(app)
     val lock = AppLock(this)
+    /** Vídeo de la web a pantalla completa. */
+    val fullscreen = Fullscreen<View>()
 
     private val _accounts = MutableStateFlow<List<Account>>(emptyList())
     val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
@@ -136,6 +140,16 @@ class AppController(val app: Application) {
             _loaded.value = true
             settings.accounts.collect { _accounts.value = it }
         }
+        // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
+        scope.launch {
+            lock.locked.collect { holdMedia() }
+        }
+        scope.launch {
+            activeId.collect {
+                fullscreen.exit()
+                holdMedia()
+            }
+        }
     }
 
     fun attachHost(h: ActivityHost?) {
@@ -143,7 +157,24 @@ class AppController(val app: Application) {
     }
 
     fun detachHost(h: ActivityHost) {
-        if (host?.get() === h) host = null
+        if (host?.get() !== h) return
+        host = null
+        // La vista pertenece a la ventana que se va.
+        fullscreen.exit()
+    }
+
+    private fun holdMedia() {
+        if (lock.locked.value) fullscreen.exit()
+        pool.all().forEach(::applyMediaHold)
+    }
+
+    /** También con cada página nueva: una recarga pierde la orden anterior. */
+    fun applyMediaHold(session: AccountSession) =
+        session.holdMedia(lock.locked.value || session.account.id != _activeId.value)
+
+    fun enterFullscreen(id: String, view: View, onHidden: () -> Unit) {
+        val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null
+        fullscreen.enter(id, view, allowed, onHidden)
     }
 
     // --- Cuentas ---------------------------------------------------------------------------
@@ -418,6 +449,7 @@ class AppController(val app: Application) {
     }
 
     fun show(screen: Screen) {
+        if (screen != Screen.WEB) fullscreen.exit()
         _switcher.value = false
         _screen.value = screen
     }
@@ -437,6 +469,7 @@ class AppController(val app: Application) {
             _screen.value = Screen.WEB
             return true
         }
+        if (fullscreen.exit()) return true
         val session = pool.get(_activeId.value ?: return false) ?: return false
         if (session.login.ui != null) return session.login.back()
         val wv = session.webView
@@ -583,6 +616,7 @@ class AppController(val app: Application) {
     }
 
     fun onBridgeReady(id: String) {
+        pool.get(id)?.let(::applyMediaHold)
         _bridgeReady.value = _bridgeReady.value + id
         refreshServerInfo(id)
         deliverIncoming(id)

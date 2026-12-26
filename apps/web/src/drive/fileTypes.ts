@@ -62,7 +62,34 @@ const PREVIEW_TEXT = new Set([
   'csv',
   'tsv',
 ]);
-const MEDIA = /^(mp4|m4v|webm|mov|ogv|mp3|m4a|aac|oga|ogg|opus|wav|flac)$/;
+/**
+ * Audio y vídeo que se intentan reproducir, con su tipo por si falta en los metadatos. Que se pueda
+ * depende de los códecs del dispositivo: se prueba y, si no, el visor lo dice.
+ */
+const MEDIA_MIME: ReadonlyMap<string, string> = new Map([
+  ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
+  ['webm', 'video/webm'],
+  ['mov', 'video/quicktime'],
+  ['ogv', 'video/ogg'],
+  ['mkv', 'video/x-matroska'],
+  ['avi', 'video/x-msvideo'],
+  ['wmv', 'video/x-ms-wmv'],
+  ['3gp', 'video/3gpp'],
+  ['mp3', 'audio/mpeg'],
+  ['m4a', 'audio/mp4'],
+  ['aac', 'audio/aac'],
+  ['oga', 'audio/ogg'],
+  ['ogg', 'audio/ogg'],
+  ['opus', 'audio/ogg'],
+  ['wav', 'audio/wav'],
+  ['flac', 'audio/flac'],
+]);
+
+/** Tipo de audio o vídeo según la extensión (null si no se reproduce). */
+export function mediaMimeOfName(name: string | null): string | null {
+  return (name && MEDIA_MIME.get(extensionOf(name))) || null;
+}
 
 export type PreviewKind = 'image' | 'text' | 'media' | 'pdf' | 'none';
 
@@ -71,7 +98,7 @@ export function previewKindOf(name: string | null): PreviewKind {
   if (PREVIEW_IMAGE.has(ext)) return 'image';
   // PDF paginado con pdf.js (change 13).
   if (ext === 'pdf') return 'pdf';
-  if (MEDIA.test(ext)) return 'media';
+  if (MEDIA_MIME.has(ext)) return 'media';
   if (PREVIEW_TEXT.has(ext)) return 'text';
   return 'none';
 }

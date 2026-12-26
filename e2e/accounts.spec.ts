@@ -424,6 +424,25 @@ function canaryContent(size: number, seed: number): Buffer {
 }
 
 /** WAV PCM de 1 s (tono de 440 Hz, 8 kHz, 16 bits) para probar la reproducción vía SW. */
+/** WAV en silencio de 48 kHz estéreo: 192 kB por segundo. */
+function longWav(seconds: number): Buffer {
+  const data = seconds * 192_000;
+  const b = Buffer.alloc(44 + data);
+  b.write('RIFF', 0);
+  b.writeUInt32LE(36 + data, 4);
+  b.write('WAVEfmt ', 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(2, 22);
+  b.writeUInt32LE(48_000, 24);
+  b.writeUInt32LE(192_000, 28);
+  b.writeUInt16LE(4, 32);
+  b.writeUInt16LE(16, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(data, 40);
+  return b;
+}
+
 function wav(): Buffer {
   const rate = 8000;
   const data = Buffer.alloc(rate * 2);
@@ -687,6 +706,100 @@ test('reproducir audio cifrado vía Service Worker (Range → 206 en claro)', as
   await expect
     .poll(() => anaPage.evaluate(async (url) => (await fetch(url)).status, src!))
     .toBe(404);
+});
+
+test('vídeo cifrado: se reproduce sin tipo en los metadatos y explica lo que no puede', async () => {
+  // Un WebM corto grabado en el propio navegador.
+  const webm = await anaPage.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 90;
+    const g = canvas.getContext('2d')!;
+    const rec = new MediaRecorder(canvas.captureStream(15), { mimeType: 'video/webm' });
+    const parts: Blob[] = [];
+    rec.ondataavailable = (e) => parts.push(e.data);
+    const stopped = new Promise((r) => (rec.onstop = r));
+    rec.start();
+    for (let i = 0; i < 15; i++) {
+      g.fillStyle = `hsl(${i * 24} 80% 50%)`;
+      g.fillRect(0, 0, 160, 90);
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    rec.stop();
+    await stopped;
+    return [...new Uint8Array(await new Blob(parts).arrayBuffer())];
+  });
+  await anaPage.getByTestId('upload-input').setInputFiles([
+    { name: 'sin-tipo.webm', mimeType: '', buffer: Buffer.from(webm) },
+    { name: 'roto.mkv', mimeType: 'video/x-matroska', buffer: Buffer.from('no es un vídeo') },
+  ]);
+  await expect(item(anaPage, 'roto.mkv')).toBeVisible({ timeout: 30_000 });
+  await item(anaPage, 'sin-tipo.webm').dblclick();
+  const viewer = anaPage.getByTestId('preview');
+  await expect(viewer).toHaveAttribute('data-via', 'sw');
+  await anaPage.waitForFunction(
+    () => {
+      const el = document.querySelector<HTMLVideoElement>('video[data-testid="media-element"]');
+      return el !== null && el.videoWidth === 160 && el.currentTime > 0;
+    },
+    null,
+    { timeout: 30_000 },
+  );
+  await expect(viewer.getByTestId('media-sound-only')).toHaveCount(0);
+  await viewer.getByRole('button', { name: 'Cerrar' }).click();
+
+  await item(anaPage, 'roto.mkv').dblclick();
+  await expect(viewer.getByRole('alert')).toContainText('no puede reproducir');
+  await expect(viewer.getByTestId('media-element')).toHaveCount(0);
+  await viewer.getByRole('button', { name: 'Cerrar' }).click();
+});
+
+test('la reproducción sigue en el mismo punto si el Service Worker olvida el stream', async () => {
+  // Bastante grande para que el navegador no lo tenga entero en memoria.
+  await anaPage
+    .getByTestId('upload-input')
+    .setInputFiles({ name: 'largo.wav', mimeType: 'audio/wav', buffer: longWav(240) });
+  await expect(item(anaPage, 'largo.wav')).toBeVisible({ timeout: 60_000 });
+  await item(anaPage, 'largo.wav').dblclick();
+  const el = anaPage.getByTestId('media-element');
+  await expect.poll(() => el.evaluate((m: HTMLMediaElement) => m.readyState)).toBeGreaterThan(2);
+  const src = (await el.getAttribute('src'))!;
+  await el.evaluate((m: HTMLMediaElement) => m.pause());
+  await anaPage.evaluate(async (url) => {
+    navigator.serviceWorker.controller!.postMessage({
+      type: 'fd-stream-close',
+      id: url.split('/').pop(),
+    });
+    while ((await fetch(url)).status !== 404) await new Promise((r) => setTimeout(r, 50));
+  }, src);
+  await el.evaluate((m: HTMLMediaElement) => {
+    m.currentTime = 200;
+    void m.play().catch(() => undefined);
+  });
+  await expect
+    .poll(() => el.evaluate((m: HTMLMediaElement) => m.currentTime), { timeout: 30_000 })
+    .toBeGreaterThan(200.5);
+  expect(await el.getAttribute('src')).not.toBe(src);
+  expect(await el.evaluate((m: HTMLMediaElement) => m.currentTime)).toBeLessThan(230);
+  // El navegador también puede detener el Service Worker entero: lo que tenía en memoria se pierde.
+  const second = (await el.getAttribute('src'))!;
+  await el.evaluate((m: HTMLMediaElement) => m.pause());
+  const cdp = await anaPage.context().newCDPSession(anaPage);
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await cdp.detach();
+  await el.evaluate((m: HTMLMediaElement) => {
+    m.currentTime = 100;
+    void m.play().catch(() => undefined);
+  });
+  await expect
+    .poll(() => el.evaluate((m: HTMLMediaElement) => m.currentTime), { timeout: 30_000 })
+    .toBeLessThan(130);
+  await expect
+    .poll(() => el.evaluate((m: HTMLMediaElement) => m.currentTime), { timeout: 30_000 })
+    .toBeGreaterThan(100.5);
+  expect(await el.getAttribute('src')).not.toBe(second);
+  await anaPage.getByTestId('preview').getByRole('button', { name: 'Cerrar' }).click();
 });
 
 test('descarga en streaming servida por el Service Worker', async () => {

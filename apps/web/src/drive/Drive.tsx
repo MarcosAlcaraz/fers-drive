@@ -2080,6 +2080,7 @@ function Explorer({
           onNavigate={setPreview}
           onClose={() => setPreview(null)}
           onDownload={(id) => void download([id])}
+          onOpenWith={native ? (id) => void download([id], 'open') : undefined}
           onRegenerate={
             store.isForeign(preview) || store.isPendingReceived(preview)
               ? undefined

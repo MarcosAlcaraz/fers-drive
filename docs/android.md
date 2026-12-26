@@ -160,7 +160,13 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
 10. **Subida larga con la pantalla apagada**: subir un archivo de varios GB, apagar la pantalla 10 minutos → la notificación «Subiendo a Fer's Drive» sigue y la subida termina.
 11. **Enlaces externos**: «Código fuente» del pie abre el navegador; atrás vuelve por el historial de la web y luego sale.
 12. **Ajustes**: idioma inglés/español, «Impedir capturas» (la captura sale negra), acerca de con licencia, atribución y código fuente.
-13. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
+13. **Vídeos** (mejor con uno MP4, uno MOV de iPhone, uno MKV y uno grabado en HEVC):
+    - abrir, saltar a la mitad, pausar más de 10 minutos y seguir: continúa en el mismo punto;
+    - pantalla completa: girar, atrás (vuelve al visor en la misma posición), la pantalla no se apaga y, con «Impedir capturas», la captura sale negra;
+    - con un vídeo a pantalla completa, dejar que la app se bloquee y cambiar de cuenta: deja de verse y de oírse;
+    - uno que el teléfono no admita: mensaje, «Descargar» y «Abrir con…»;
+    - los mismos archivos en Safari (Mac y iPhone), que las pruebas automáticas no cubren.
+14. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
 
 ## Licencia
 

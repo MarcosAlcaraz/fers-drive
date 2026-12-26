@@ -4,6 +4,7 @@ import {
   estimatePlainSize,
   formatBytes,
   kindOf,
+  mediaMimeOfName,
   normalizeForSearch,
   previewKindOf,
 } from './fileTypes';
@@ -32,6 +33,17 @@ describe('fileTypes', () => {
     expect(previewKindOf('tono.wav')).toBe('media');
     expect(previewKindOf('doc.pdf')).toBe('pdf');
     expect(previewKindOf(null)).toBe('none');
+  });
+
+  it('plays every known video extension, with a fixed type for files without one', () => {
+    for (const ext of 'mp4 m4v webm mov mkv avi ogv wmv 3gp'.split(' ')) {
+      expect(previewKindOf(`clip.${ext}`)).toBe('media');
+      expect(mediaMimeOfName(`Clip.${ext.toUpperCase()}`)).toMatch(/^video\//);
+    }
+    expect(mediaMimeOfName('clip.mp4')).toBe('video/mp4');
+    expect(mediaMimeOfName('tono.mp3')).toBe('audio/mpeg');
+    expect(mediaMimeOfName('pagina.html')).toBeNull();
+    expect(mediaMimeOfName(null)).toBeNull();
   });
 
   it('estimates the plain size from the encrypted size (one version, no padding)', () => {

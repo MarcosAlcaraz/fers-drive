@@ -6,6 +6,7 @@
  * Si el SW no controla la página, el reproductor cae a un Blob (§2.12, límite de tamaño).
  */
 import { getCrypto } from '../crypto/instance';
+import { mediaMimeOfName } from '../drive/fileTypes';
 import type { DriveStore } from '../drive/store';
 import { clickLink, openFile } from './download';
 
@@ -100,6 +101,8 @@ export interface MediaSource_ {
   url: string;
   mime: string;
   via: 'sw' | 'blob';
+  /** Versión abierta: al reanudar se pide la misma. */
+  versionId: string;
   close(): void;
 }
 
@@ -111,10 +114,26 @@ export function mediaMime(mime: string | undefined): string | null {
   return MEDIA_RE.test(m) ? m : null;
 }
 
-/** URL reproducible de un archivo de audio o vídeo. */
-export async function openMedia(store: DriveStore, nodeId: string): Promise<MediaSource_> {
-  const file = await openFile(store, nodeId);
-  const mime = mediaMime(file.meta.mime);
+/** ¿Sigue sirviendo bytes este origen? Distingue un stream olvidado de un formato no admitido. */
+export async function mediaReadable(source: MediaSource_): Promise<boolean> {
+  if (source.via === 'blob') return true;
+  try {
+    const res = await fetch(source.url, { headers: { range: 'bytes=0-0' }, cache: 'no-store' });
+    return res.status === 206 && (await res.arrayBuffer()).byteLength === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** URL reproducible de un archivo de audio o vídeo (versión vigente o `versionId`). */
+export async function openMedia(
+  store: DriveStore,
+  nodeId: string,
+  versionId?: string,
+): Promise<MediaSource_> {
+  const file = await openFile(store, nodeId, versionId);
+  // Sin tipo útil en los metadatos (algunos sistemas no lo dan al subir), el de la extensión.
+  const mime = mediaMime(file.meta.mime) ?? mediaMimeOfName(file.name);
   if (!mime) {
     await file.close();
     throw Object.assign(new Error('not_media'), { code: 'not_media' });
@@ -140,7 +159,13 @@ export async function openMedia(store: DriveStore, nodeId: string): Promise<Medi
         mime,
       });
       registered.add(id);
-      return { url: `${STREAM_PREFIX}${id}`, mime, via: 'sw', close: () => closeStream(id) };
+      return {
+        url: `${STREAM_PREFIX}${id}`,
+        mime,
+        via: 'sw',
+        versionId: file.versionId,
+        close: () => closeStream(id),
+      };
     } finally {
       await file.close();
     }
@@ -151,5 +176,11 @@ export async function openMedia(store: DriveStore, nodeId: string): Promise<Medi
   }
   const blob = await new Response(file.stream()).blob();
   const url = URL.createObjectURL(new Blob([blob], { type: mime }));
-  return { url, mime, via: 'blob', close: () => URL.revokeObjectURL(url) };
+  return {
+    url,
+    mime,
+    via: 'blob',
+    versionId: file.versionId,
+    close: () => URL.revokeObjectURL(url),
+  };
 }
