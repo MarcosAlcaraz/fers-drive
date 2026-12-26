@@ -136,6 +136,8 @@ export const copyFileRequestSchema = z
     versionId: uuidSchema,
     wrappedCvk: wrappedKeySchema,
     parentKeyEpoch: z.number().int().min(0).max(2_147_483_646).optional(),
+    /** Versión del origen cuya CVK va en `wrappedCvk`; si ya no es la vigente, `409 version_changed`. */
+    sourceVersionId: uuidSchema.optional(),
   })
   .strict();
 

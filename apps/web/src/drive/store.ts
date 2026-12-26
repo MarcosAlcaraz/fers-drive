@@ -1205,12 +1205,20 @@ export class DriveStore {
     this.nodes.delete(id);
   }
 
-  /** Versión vigente (completa) de un archivo, o una concreta con `versionId`. */
+  /**
+   * Versión vigente (completa) de un archivo, o una concreta con `versionId`. La vigente es la del
+   * árbol, no la que el servidor marque aquí: si no coinciden (otro dispositivo la acaba de cambiar) se
+   * sincroniza una vez, y si siguen sin coincidir no se abre una versión antigua como si fuera la actual.
+   */
   async currentVersion(id: string, versionId?: string): Promise<FileVersion> {
-    const versions = await get<FileVersion[]>(`/api/nodes/${id}/versions`);
-    const current = versions.find((v) => (versionId ? v.id === versionId : v.current));
-    if (!current) throw new ApiError(404, 'not_found');
-    return current;
+    for (let attempt = 0; ; attempt++) {
+      const versions = await get<FileVersion[]>(`/api/nodes/${id}/versions`);
+      const found = versions.find((v) => (versionId ? v.id === versionId : v.current));
+      if (!found) throw new ApiError(404, 'not_found');
+      if (versionId || found.id === this.nodes.get(id)?.currentVersionId) return found;
+      if (attempt > 0) throw new ApiError(409, 'version_changed');
+      await this.sync();
+    }
   }
 
   /** Subárbol visible (sin papelera) de una carpeta, con rutas relativas descifradas. */
@@ -1279,6 +1287,19 @@ export class DriveStore {
       }
       return folder;
     }
+    try {
+      return await this.copyFile(id, parentId, name);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'version_changed') throw error;
+      // El origen cambió entre abrir su clave y copiarlo: una vez más, con la versión nueva.
+      await this.sync();
+      return this.copyFile(id, parentId, name);
+    }
+  }
+
+  private async copyFile(id: string, parentId: string, name: string): Promise<SyncNode> {
+    const node = this.nodes.get(id);
+    if (!node) throw new Error('unknown node');
     await this.ensureWritable(parentId);
     // La CVK de un archivo recibido sin aceptar la eligió otro (quizá el servidor): no se reutiliza
     // para una copia propia (D-032; el worker tampoco re-envuelve una CVK de origen sellado).
@@ -1320,6 +1341,7 @@ export class DriveStore {
         versionId,
         wrappedCvk: b(wrappedCvk),
         parentKeyEpoch: this.nodes.get(parentId)?.keyEpoch,
+        sourceVersionId: version.id,
       });
       this.upsert(created);
       return created;
