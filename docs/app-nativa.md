@@ -18,7 +18,7 @@ Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual
 | --- | --- | --- |
 | **1. Cifrado, inicio de sesión y desbloqueo** | 1a, 1b y 1c (abajo) | Todo lo demás |
 | **2. Explorador** | Carpetas, búsqueda, subidas y descargas: el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
-| **3. Vista previa** | Fotos, vídeo, PDF y texto | Compartir, papelera, versiones, ajustes, administración |
+| **3. Vista previa** | Fotos, vídeo, PDF y texto (el reproductor cumple los requisitos de vídeo de `vistas-previas` y `app-android`) | Compartir, papelera, versiones, ajustes, administración |
 | **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera, versiones y ajustes (con el cambio de contraseña) | Administración |
 | **5. Administración** | Panel de administración | Solo la comprobación de Turnstile |
 | **6. Extras** | Sin conexión y copia automática de fotos | Solo la comprobación de Turnstile |

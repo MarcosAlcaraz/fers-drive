@@ -1128,6 +1128,9 @@
       "decrypting": "Descifrando…",
       "unavailable": "No hay vista previa para este tipo de archivo.",
       "tooLarge": "El archivo es demasiado grande para la vista previa.",
+      "loading": "Preparando el vídeo…",
+      "unsupported": "Este dispositivo no puede reproducir este vídeo o audio. Puedes descargarlo y abrirlo con otra aplicación.",
+      "soundOnly": "Este dispositivo solo puede reproducir el sonido de este vídeo. Descárgalo para verlo con otra aplicación.",
       "prev": "Anterior",
       "next": "Siguiente"
     },

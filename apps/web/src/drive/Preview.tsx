@@ -18,6 +18,7 @@ import type { ThumbnailService } from '../previews/thumbs';
 import { type FileSource, openFile } from '../transfer/download';
 import { type MediaSource_, openMedia } from '../transfer/sw-bridge';
 import { FileIcon } from './icons';
+import { MediaView } from './MediaView';
 import { extensionOf, formatBytes, imageMime, kindOf, previewKindOf } from './fileTypes';
 import type { DriveStore } from './store';
 
@@ -39,7 +40,7 @@ type State =
   | { kind: 'text'; text: string; ext: string }
   | { kind: 'pdf'; doc: PdfDocument }
   | { kind: 'media'; source: MediaSource_ }
-  | { kind: 'none'; reason: 'type' | 'size' | 'error'; message?: string };
+  | { kind: 'none'; reason: 'type' | 'size' | 'error' | 'playback'; message?: string };
 
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8];
 
@@ -58,6 +59,7 @@ export function Preview({
   onNavigate,
   onClose,
   onDownload,
+  onOpenWith,
   onRegenerate,
 }: {
   store: DriveStore | PreviewSource;
@@ -67,6 +69,8 @@ export function Preview({
   onNavigate: (id: string) => void;
   onClose: () => void;
   onDownload: (id: string) => void;
+  /** «Abrir con…» (solo en la app nativa). */
+  onOpenWith?: (id: string) => void;
   /** «Regenerar vista previa» (solo el dueño, B1). */
   onRegenerate?: (id: string) => void;
 }) {
@@ -172,7 +176,15 @@ export function Preview({
           });
         }
       } catch (e) {
-        if (!cancelled) setState({ kind: 'none', reason: 'error', message: errorMessage(e) });
+        if (cancelled) return;
+        // Sin Service Worker, un vídeo grande no cabe en memoria: no es un fallo al guardar.
+        const tooLarge =
+          pk === 'media' && (e as { code?: unknown } | null)?.code === 'too_large_for_browser';
+        setState(
+          tooLarge
+            ? { kind: 'none', reason: 'size' }
+            : { kind: 'none', reason: 'error', message: errorMessage(e) },
+        );
       }
     })();
     return () => {
@@ -326,31 +338,40 @@ export function Preview({
         )}
         {state.kind === 'pdf' && <PdfPage doc={state.doc} page={page} onPage={setPage} />}
         {state.kind === 'text' && <TextView text={state.text} ext={state.ext} />}
-        {state.kind === 'media' &&
-          (state.source.mime.startsWith('video/') ? (
-            <video
-              className="fd-preview__media"
-              src={state.source.url}
-              controls
-              autoPlay
-              data-testid="media-element"
-            />
-          ) : (
-            <audio
-              className="fd-preview__audio"
-              src={state.source.url}
-              controls
-              autoPlay
-              data-testid="media-element"
-            />
-          ))}
+        {state.kind === 'media' && 'keyring' in store && (
+          <MediaView
+            key={state.source.url}
+            source={state.source}
+            poster={placeholder?.id === id ? placeholder.url : undefined}
+            reopen={(versionId) => openMedia(store, id, versionId)}
+            onFail={(failure) => {
+              state.source.close();
+              setLoaded({
+                id,
+                name,
+                state: {
+                  kind: 'none',
+                  reason: 'playback',
+                  message:
+                    failure.reason === 'unsupported'
+                      ? t('explorer.preview.unsupported')
+                      : errorMessage(failure.error),
+                },
+              });
+            }}
+          />
+        )}
         {state.kind === 'none' && (
           <div className="fd-preview__none">
-            <FileIcon kind={kind} size={96} />
-            <p>
+            {state.reason === 'playback' && placeholder?.id === id ? (
+              <img className="fd-preview__frame" src={placeholder.url} alt="" />
+            ) : (
+              <FileIcon kind={kind} size={96} />
+            )}
+            <p role={state.reason === 'playback' ? 'alert' : undefined}>
               {state.reason === 'size'
                 ? t('explorer.preview.tooLarge')
-                : state.reason === 'error'
+                : state.reason === 'error' || state.reason === 'playback'
                   ? (state.message ?? t('errors.generic'))
                   : t('explorer.preview.unavailable')}
             </p>
@@ -359,6 +380,16 @@ export function Preview({
               <Download size={18} aria-hidden="true" />
               {t('drive.download')}
             </button>
+            {onOpenWith && state.reason === 'playback' && (
+              <button
+                type="button"
+                className="fd-button fd-button--tonal"
+                onClick={() => onOpenWith(id)}
+                data-testid="preview-open-with"
+              >
+                {t('native.openWith')}
+              </button>
+            )}
           </div>
         )}
         {next && (

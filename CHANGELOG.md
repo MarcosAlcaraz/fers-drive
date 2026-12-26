@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file. The format foll
 - Android app: native implementation of the encryption format, checked against the same test vectors as the web app. It is the first step towards a fully native app; the download is larger because it includes libsodium.
 - Android app: native sign-in screen with two-step verification. The password is typed and processed in the app and never reaches the web page, which receives the master key once, sealed. The web form stays available and is used with servers that do not have this change.
 - Android app: native sign-up with an invitation link, first-time setup (with mandatory two-step verification for the administrator) and account recovery. The new password and the recovery key are created and shown in the app and never reach the web page. The link can be pasted in "Add server". The web pages stay available, and are used with servers that do not have this change. Changing the password still happens in the web settings.
+- Videos in the viewer: every known format is tried (also MKV, 3GP, AVI and WMV, and files uploaded without a type), playback continues at the same point after a long pause, and a clear message with a download button appears when the device cannot play a file. The Android app can also open it with another app.
+- Android app: full-screen video. Videos stop when the app locks or you switch accounts.
 
 ## [0.2.0] - 2026-12-26
 

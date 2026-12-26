@@ -20,6 +20,6 @@ El visor ya reproduce vídeo descifrándolo por rangos en el Service Worker, per
 ## Impact
 
 - Specs: `vistas-previas`, `app-android`.
-- Código: `apps/web` (`drive/Preview.tsx`, `drive/fileTypes.ts`, `transfer/sw-bridge.ts`) y `apps/android` (`web/AccountSession.kt`, `MainActivity.kt`).
+- Código: `apps/web` (`drive/Preview.tsx`, `drive/fileTypes.ts`, `drive/MediaView.tsx`, `transfer/sw-bridge.ts`) y `apps/android` (`web/Fullscreen.kt`, `web/AccountSession.kt`, `ui/MainScreen.kt`).
 - Sin cambios en la API, la base de datos, los formatos cifrados ni la CSP.
 - La pantalla completa necesita una APK nueva; el resto llega al actualizar el servidor.

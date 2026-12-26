@@ -1,7 +1,9 @@
 package io.github.marcosalcaraz.fersdrive.ui
 
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +17,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,6 +31,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.github.marcosalcaraz.fersdrive.AppController
 import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.Screen
@@ -46,6 +52,7 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
     val ready by controller.bridgeReady.collectAsState()
     val logins by controller.logins.collectAsState()
     val poolVersion by controller.poolVersion.collectAsState()
+    val fullscreen by controller.fullscreen.content.collectAsState()
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (!loaded) return@Surface
@@ -67,7 +74,7 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
                         }
                         // Con la pantalla de inicio de sesión encima, el lector de pantalla no llega a la web.
                         container.importantForAccessibility =
-                            if (activeId in logins) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            if (activeId in logins || fullscreen != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                             else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                         container.visibility = if (locked || !showWeb) View.INVISIBLE else View.VISIBLE
                     },
@@ -109,6 +116,7 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
             if (login != null && showWeb && !locked && activeId !in errors) {
                 key(activeId) { LoginScreen(controller, activeId!!, login) }
             }
+            fullscreen?.let { if (showWeb && !locked) FullscreenView(it) }
             // Bloqueada, nada de lo nativo queda debajo de la pantalla de bloqueo.
             if (locked) {
                 // (sin pantallas)
@@ -122,6 +130,32 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
             if (locked && lockEvaluated) LockScreen(onUnlock)
             else if (locked) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).consumeTouches())
         }
+    }
+}
+
+/** Vídeo a pantalla completa, sin barras del sistema y con la pantalla encendida. */
+@Composable
+private fun FullscreenView(content: View) {
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    key(content) {
+        AndroidView(
+            factory = { ctx ->
+                FrameLayout(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    keepScreenOn = true
+                    (content.parent as? ViewGroup)?.removeView(content)
+                    addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+            },
+            onRelease = { it.removeAllViews() },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

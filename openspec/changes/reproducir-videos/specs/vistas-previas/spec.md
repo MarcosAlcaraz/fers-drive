@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Reproducción de vídeo en el visor
-El visor SHALL intentar reproducir por streaming cualquier archivo cuyo nombre indique vídeo, sin descargarlo entero cuando haya Service Worker, con controles de pausa, posición, volumen y pantalla completa. Si el tipo falta en los metadatos o es genérico, MUST deducirlo de la extensión con una tabla fija de tipos `audio/*` y `video/*`. Mientras carga, SHALL mostrar la vista previa cifrada si existe.
+El visor SHALL intentar reproducir por streaming cualquier archivo cuyo nombre indique vídeo, sin descargarlo entero cuando haya Service Worker, con controles de pausa, posición, volumen y pantalla completa. Si el tipo falta en los metadatos o no es de audio ni vídeo, MUST deducirlo de la extensión con una tabla fija de tipos `audio/*` y `video/*`. Mientras carga, SHALL mostrar la vista previa cifrada si existe.
 
 #### Scenario: Vídeo grande
 - **WHEN** alicia abre un MP4 que su navegador admite y salta a la mitad

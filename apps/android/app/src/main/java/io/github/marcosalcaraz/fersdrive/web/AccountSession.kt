@@ -5,6 +5,7 @@ import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -92,6 +93,7 @@ class AccountSession(
     companion object {
         const val JS_OBJECT = "fersDriveNative"
         private val EMPTY = ByteArray(0)
+        private const val PAUSE_MEDIA = "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})"
 
         fun forbidden() =
             WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(EMPTY))
@@ -190,8 +192,13 @@ class AccountSession(
 
     private var destroyed = false
 
+    fun pauseMedia() {
+        if (!destroyed) webView.evaluateJavascript(PAUSE_MEDIA, null)
+    }
+
     fun destroy() {
         destroyed = true
+        controller.fullscreen.exit(account.id)
         login.close()
         bridge.dispose()
         (webView.parent as? ViewGroup)?.removeView(webView)
@@ -244,6 +251,14 @@ class AccountSession(
             filePathCallback: ValueCallback<Array<Uri>>,
             fileChooserParams: FileChooserParams,
         ): Boolean = controller.showFileChooser(filePathCallback, fileChooserParams)
+
+        // Sin estos dos, el WebView no ofrece pantalla completa en los vídeos.
+        override fun onShowCustomView(view: View, callback: CustomViewCallback) =
+            controller.enterFullscreen(account.id, view) { callback.onCustomViewHidden() }
+
+        override fun onHideCustomView() {
+            controller.fullscreen.exit(account.id)
+        }
 
         // Bloqueada, la web no puede sacar diálogos encima de la pantalla de bloqueo.
         override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean =

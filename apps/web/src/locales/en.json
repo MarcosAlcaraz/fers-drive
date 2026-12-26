@@ -1128,6 +1128,9 @@
       "decrypting": "Decrypting…",
       "unavailable": "No preview available for this file type.",
       "tooLarge": "This file is too large to preview.",
+      "loading": "Preparing the video…",
+      "unsupported": "This device cannot play this video or audio. You can download it and open it with another app.",
+      "soundOnly": "This device can only play the sound of this video. Download it to watch it in another app.",
       "prev": "Previous",
       "next": "Next"
     },
