@@ -1,6 +1,6 @@
 {
   "name": "@fers-drive/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -29,7 +29,8 @@
     "uqr": "0.1.3",
     "workbox-core": "7.4.1",
     "workbox-precaching": "7.4.1",
-    "workbox-routing": "7.4.1"
+    "workbox-routing": "7.4.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/react": "19.3.4",

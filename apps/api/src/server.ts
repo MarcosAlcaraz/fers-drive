@@ -23,6 +23,8 @@ async function main(): Promise<void> {
       interactiveWaitMs: config.pool?.ioInteractiveWaitMs,
     }),
     mounts: config.pool?.mounts ?? {},
+    // Change 20 (D-039): discos montados por el host bajo la raíz de discos.
+    disksRoot: config.pool?.disksRoot ?? null,
     importRoots: Object.values(config.importer?.roots ?? {}),
     policyDefaults: config.storagePolicy,
     // Temporales de subidas vivas: el barrido no los borra (change 05).
@@ -65,6 +67,7 @@ async function main(): Promise<void> {
       backups,
       treeLimits: { maxDepth: config.treeMaxDepth, maxNodesPerUser: config.maxNodesPerUser },
       linkMaxNodes: config.linkMaxNodes,
+      auditRetentionDays: config.auditRetentionDays,
       uploadLimits: {
         ttlMs: config.uploadTtlMs,
         maxActivePerUser: config.uploadMaxActive,

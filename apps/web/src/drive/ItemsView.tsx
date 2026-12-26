@@ -24,6 +24,7 @@ import { FileIcon } from './icons';
 import { Highlighted } from './searchUi';
 import type { FileKind } from './fileTypes';
 import { type Selection, clickSelect, contextSelect, rectSelect } from './selection';
+import { ignoreReleaseClick } from './releaseClick';
 import type { SortKey, SortSpec } from './sort';
 import type { MenuAnchor } from './ui';
 
@@ -143,7 +144,14 @@ export const ItemsView = forwardRef<ItemsViewHandle, Props>(function ItemsView(p
   const width = useWidth(scroller);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [rect, setRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; fired: boolean } | null>(null);
+  const longPress = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    fired: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
+  /** Tipo del último puntero sobre un elemento (para no duplicar el menú en táctil). */
+  const lastPointer = useRef<string>('mouse');
 
   const cols =
     layout === 'grid'
@@ -270,6 +278,12 @@ export const ItemsView = forwardRef<ItemsViewHandle, Props>(function ItemsView(p
   const onItemContext = (e: MouseEvent, row: Row) => {
     e.preventDefault();
     e.stopPropagation();
+    // En táctil, el navegador lanza `contextmenu` con la pulsación larga: es la misma acción (sin
+    // duplicarla si el temporizador ya la hizo).
+    if (lastPointer.current === 'touch') {
+      fireLongPress(row, e.currentTarget as HTMLElement);
+      return;
+    }
     onSelection(contextSelect(selection, row.id));
     props.onContextMenu(row.id, { x: e.clientX, y: e.clientY });
   };
@@ -324,15 +338,44 @@ export const ItemsView = forwardRef<ItemsViewHandle, Props>(function ItemsView(p
         }
       : {};
 
+  /**
+   * Pulsación larga (táctil): sin selección, selecciona el elemento y abre su menú contextual
+   * (como el clic derecho); con selección, lo añade o lo quita (selección múltiple). Moverse más de
+   * 10 px (desplazar la lista) la cancela. La lanza el temporizador o el `contextmenu` del navegador,
+   * lo que llegue antes.
+   */
+  const fireLongPress = (row: Row, el: HTMLElement) => {
+    const lp = longPress.current;
+    if (!lp || lp.fired) return;
+    clearTimeout(lp.timer);
+    lp.fired = true;
+    ignoreReleaseClick(() => {
+      if (longPress.current === lp) longPress.current = null;
+    });
+    onSelection(clickSelect(selection, order, row.id, { toggle: true }));
+    navigator.vibrate?.(20);
+    // Anclado al elemento (debajo o encima). En pantallas bajas puede no caber y quedar bajo el
+    // dedo: `ignoreReleaseClick` evita que soltar elija una opción.
+    if (!props.touchSelecting && el.isConnected) {
+      props.onContextMenu(row.id, { rect: el.getBoundingClientRect(), align: 'end' });
+    }
+  };
+
   const touchProps = (row: Row) => ({
     onPointerDown: (e: PointerEvent) => {
+      lastPointer.current = e.pointerType;
       if (e.pointerType !== 'touch') return;
-      const timer = setTimeout(() => {
-        longPress.current = { timer, fired: true };
-        onSelection(clickSelect(selection, order, row.id, { toggle: true }));
-        navigator.vibrate?.(20);
-      }, 500);
-      longPress.current = { timer, fired: false };
+      const el = e.currentTarget as HTMLElement;
+      const timer = setTimeout(() => fireLongPress(row, el), 450);
+      longPress.current = { timer, fired: false, x: e.clientX, y: e.clientY };
+    },
+    onPointerMove: (e: PointerEvent) => {
+      const lp = longPress.current;
+      if (!lp || lp.fired || e.pointerType !== 'touch') return;
+      if (Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10) {
+        clearTimeout(lp.timer);
+        longPress.current = null;
+      }
     },
     onPointerUp: () => {
       if (longPress.current && !longPress.current.fired) {
@@ -341,8 +384,12 @@ export const ItemsView = forwardRef<ItemsViewHandle, Props>(function ItemsView(p
       }
     },
     onPointerCancel: () => {
-      if (longPress.current) clearTimeout(longPress.current.timer);
-      longPress.current = null;
+      // El navegador cancela el puntero al empezar a desplazar o tras su propia pulsación larga.
+      const lp = longPress.current;
+      if (lp && !lp.fired) {
+        clearTimeout(lp.timer);
+        longPress.current = null;
+      }
     },
   });
 
@@ -477,7 +524,10 @@ export const ItemsView = forwardRef<ItemsViewHandle, Props>(function ItemsView(p
         title={t('explorer.moreActions', { name: row.label })}
         onClick={(e) => {
           e.stopPropagation();
-          onSelection(contextSelect(selection, row.id));
+          // En táctil, «⋮» no entra en modo selección (como en Drive): solo abre el menú.
+          if ((e.nativeEvent as globalThis.PointerEvent).pointerType !== 'touch') {
+            onSelection(contextSelect(selection, row.id));
+          }
           props.onContextMenu(row.id, {
             rect: e.currentTarget.getBoundingClientRect(),
             align: 'end',

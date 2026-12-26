@@ -42,6 +42,7 @@ import {
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const O_NOFOLLOW = fsc.O_NOFOLLOW ?? 0;
+const O_NONBLOCK = fsc.O_NONBLOCK ?? 0;
 
 function errno(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | undefined)?.code;
@@ -60,8 +61,29 @@ function errno(error: unknown): string | undefined {
  */
 export class LocalBackend implements StorageBackend {
   private rootReal: string | null = null;
+  /**
+   * Tras `init()`, crear un directorio que falte exige que el marcador siga en la raíz (D-039): si
+   * el disco se desmonta, su punto de montaje queda vacío en el disco del sistema y una escritura
+   * no debe recrear ahí `tmp/` u `objects/` (podría llenar el disco del sistema). Solo cuesta una
+   * lectura del marcador cuando falta un directorio. Destinos: `requireMarker` (y, con
+   * `expectMarker`, el id del destino: un marcador de otro destino tampoco vale). Respaldos:
+   * `markerCheck` con su propio marcador.
+   */
+  private markerGuard = false;
+  private expectedId: string | null = null;
 
-  constructor(readonly root: string) {}
+  constructor(
+    readonly root: string,
+    private readonly opts: {
+      requireMarker?: boolean;
+      markerCheck?: () => Promise<boolean>;
+    } = {},
+  ) {}
+
+  /** Id de destino que debe tener el marcador para crear directorios (D-039). */
+  expectMarker(targetId: string): void {
+    this.expectedId = targetId;
+  }
 
   private get base(): string {
     if (!this.rootReal) throw new StorageError('unavailable', 'backend not initialised');
@@ -78,7 +100,23 @@ export class LocalBackend implements StorageBackend {
     const st = await lstat(real);
     if (!st.isDirectory()) throw new StorageError('unavailable', 'storage root is not a directory');
     this.rootReal = real;
+    // Un respaldo comprueba su marcador ya al crear `tmp/` (existe antes de `init()`).
+    if (this.opts.markerCheck) this.markerGuard = true;
     await this.dir([TEMP_DIR], true);
+    this.markerGuard = this.opts.requireMarker === true || this.opts.markerCheck !== undefined;
+  }
+
+  /** Falla (`unavailable`) si la raíz ya no tiene su marcador (disco desmontado o cambiado). */
+  private async assertMarker(): Promise<void> {
+    let ok: boolean;
+    try {
+      if (this.opts.markerCheck) ok = await this.opts.markerCheck();
+      else if (this.expectedId !== null) ok = (await readMarkerIn(this.base)) === this.expectedId;
+      else ok = (await lstat(join(this.base, MARKER_FILE))).isFile();
+    } catch {
+      ok = false;
+    }
+    if (!ok) throw new StorageError('unavailable', 'storage target marker missing');
   }
 
   /**
@@ -98,6 +136,7 @@ export class LocalBackend implements StorageBackend {
       } catch (error) {
         if (errno(error) !== 'ENOENT') throw error;
         if (!create) throw new StorageError('not_found');
+        if (this.markerGuard) await this.assertMarker();
         try {
           await mkdir(current, { mode: DIR_MODE });
         } catch (mkdirError) {
@@ -122,16 +161,31 @@ export class LocalBackend implements StorageBackend {
     return join(dir, tempName(id));
   }
 
+  /**
+   * Abre sin seguir enlaces y exige un archivo normal (D-039): con `O_NONBLOCK` (sin efecto en
+   * archivos normales) un FIFO o dispositivo plantado en un disco no bloquea el hilo de libuv al
+   * abrirlo, y `fstat` lo rechaza antes de leer o escribir.
+   */
   private async openNoFollow(path: string, flags: number, mode?: number): Promise<FileHandle> {
+    let fh: FileHandle;
     try {
-      return await open(path, flags | O_NOFOLLOW, mode);
+      fh = await open(path, flags | O_NOFOLLOW | O_NONBLOCK, mode);
     } catch (error) {
       const code = errno(error);
       if (code === 'ENOENT') throw new StorageError('not_found');
       if (code === 'ELOOP') throw new StorageError('confinement');
       if (code === 'EEXIST') throw new StorageError('exists');
+      if (code === 'ENXIO') throw new StorageError('confinement');
       throw error;
     }
+    let regular = false;
+    try {
+      regular = (await fh.stat()).isFile();
+    } finally {
+      if (!regular) await fh.close().catch(() => undefined);
+    }
+    if (!regular) throw new StorageError('confinement');
+    return fh;
   }
 
   async createTemp(): Promise<string> {
@@ -561,7 +615,7 @@ export class LocalBackend implements StorageBackend {
 async function readMarkerIn(rootReal: string): Promise<string | null> {
   let fh: FileHandle;
   try {
-    fh = await open(join(rootReal, MARKER_FILE), fsc.O_RDONLY | O_NOFOLLOW | fsc.O_NONBLOCK);
+    fh = await open(join(rootReal, MARKER_FILE), fsc.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     if (errno(error) === 'ENOENT') return null;
     if (errno(error) === 'ELOOP') throw new StorageError('confinement');

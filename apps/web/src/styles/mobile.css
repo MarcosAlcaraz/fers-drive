@@ -1,0 +1,379 @@
+/*
+ * Web en el móvil (change 21): la misma interfaz adaptada al tacto. Se carga la última y solo añade
+ * reglas para pantallas estrechas, punteros gruesos y áreas seguras; el escritorio no cambia.
+ * - Objetivos táctiles de 44 px como mínimo y campos de 16 px (el navegador no hace zoom al enfocar).
+ * - Áreas seguras (`viewport-fit=cover`): barra superior, cajón, pie, barra de selección, «Nuevo»
+ *   flotante, avisos y bandeja de subidas no quedan bajo la muesca ni la barra de gestos.
+ * - Sin desplazamiento horizontal: tablas con scroll propio (que contienen lo posicionado de dentro),
+ *   textos largos que se parten.
+ */
+
+:root {
+  --fd-safe-top: env(safe-area-inset-top, 0px);
+  --fd-safe-right: env(safe-area-inset-right, 0px);
+  --fd-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --fd-safe-left: env(safe-area-inset-left, 0px);
+}
+
+/* «Nuevo» flotante: solo en pantallas estrechas (en escritorio está en la barra lateral). */
+.fd-fab {
+  display: none;
+}
+
+/* En una barra lateral baja (teléfono en horizontal), «Nuevo» no se encoge. */
+.fd-new {
+  flex: none;
+}
+
+/* Elemento de menú que es un botón (p. ej. «Cuentas» dentro de la app). */
+.fd-account__link--button {
+  width: 100%;
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+/* --- Áreas seguras --------------------------------------------------------------------- */
+
+.fd-header {
+  padding-top: max(var(--fd-space-2), var(--fd-safe-top));
+  padding-right: max(var(--fd-space-4), var(--fd-safe-right));
+  padding-left: max(var(--fd-space-4), var(--fd-safe-left));
+}
+
+.fd-credits {
+  padding-bottom: max(2px, var(--fd-safe-bottom));
+}
+
+.fd-main {
+  padding-right: max(var(--fd-space-4), var(--fd-safe-right));
+  padding-left: max(var(--fd-space-4), var(--fd-safe-left));
+}
+
+.fd-main:has(.fd-explorer) {
+  padding: 0 var(--fd-safe-right) 0 var(--fd-safe-left);
+}
+
+.fd-modal-backdrop {
+  padding: max(var(--fd-space-4), var(--fd-safe-top)) max(var(--fd-space-4), var(--fd-safe-right))
+    max(var(--fd-space-4), var(--fd-safe-bottom)) max(var(--fd-space-4), var(--fd-safe-left));
+}
+
+/* --- Tacto: objetivos de 44 px y campos de 16 px --------------------------------------- */
+
+@media (pointer: coarse), (max-width: 760px) {
+  .fd-input,
+  .fd-select,
+  .fd-search__input,
+  .fd-main input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']),
+  .fd-main select,
+  .fd-main textarea,
+  .fd-modal input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']),
+  .fd-modal select,
+  .fd-modal textarea {
+    font-size: 16px;
+  }
+
+  .fd-select {
+    height: 44px;
+  }
+
+  .fd-button {
+    min-height: 44px;
+  }
+
+  .fd-button--text {
+    min-width: 44px;
+  }
+
+  .fd-icon-button,
+  .fd-item__more {
+    width: 44px;
+    height: 44px;
+  }
+
+  .fd-avatar {
+    width: 44px;
+    height: 44px;
+  }
+
+  .fd-avatar--lg {
+    width: 56px;
+    height: 56px;
+  }
+
+  .fd-segmented__btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .fd-crumbs__link,
+  .fd-crumbs__current {
+    min-height: 44px;
+  }
+
+  .fd-sidebar__link {
+    height: 44px;
+  }
+
+  .fd-account__link {
+    min-height: 44px;
+  }
+
+  .fd-menu__item {
+    min-height: 44px;
+    font-size: var(--fd-font-size-md);
+  }
+
+  .fd-move__folder {
+    min-height: 48px;
+  }
+
+  .fd-link-button {
+    min-height: 44px;
+  }
+
+  .fd-toast__action,
+  .fd-tray__actions .fd-button {
+    min-height: 44px;
+  }
+
+  .fd-check {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .fd-check input {
+    width: 22px;
+    height: 22px;
+  }
+
+  .fd-sort,
+  .fd-cols__sort,
+  .fd-chip {
+    min-height: 44px;
+  }
+
+  .fd-sort {
+    min-width: 44px;
+  }
+
+  /* Tablas anchas: columnas con su ancho natural y la caja se desplaza (no se aplastan). */
+  .fd-table-scroll .fd-table th {
+    white-space: nowrap;
+  }
+
+  /* Pulsación larga: sin seleccionar texto ni el menú del sistema sobre los elementos. */
+  [data-testid='drive-item'] {
+    -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Menús largos: se desplazan dentro de la pantalla visible (teclado incluido). */
+  .fd-menu {
+    max-height: calc(100dvh - 16px);
+  }
+}
+
+/* --- Pantallas estrechas --------------------------------------------------------------- */
+
+@media (max-width: 760px) {
+  .fd-header {
+    padding-top: max(var(--fd-space-1), var(--fd-safe-top));
+    padding-right: max(var(--fd-space-2), var(--fd-safe-right));
+    padding-left: max(var(--fd-space-2), var(--fd-safe-left));
+  }
+
+  .fd-main {
+    padding-right: max(var(--fd-space-2), var(--fd-safe-right));
+    padding-left: max(var(--fd-space-2), var(--fd-safe-left));
+  }
+
+  .fd-card {
+    margin: var(--fd-space-3) auto;
+    padding: var(--fd-space-4);
+  }
+
+  .fd-stack {
+    margin: var(--fd-space-3) auto;
+  }
+
+  /* Cajón lateral: respeta la muesca y la barra de gestos. */
+  .fd-sidebar {
+    padding-top: max(var(--fd-space-4), var(--fd-safe-top));
+    padding-bottom: max(var(--fd-space-4), var(--fd-safe-bottom));
+    padding-left: max(var(--fd-space-3), var(--fd-safe-left));
+  }
+
+  /* «Nuevo» flotante, abajo a la derecha (encima del pie y de la barra de gestos). */
+  .fd-fab {
+    position: fixed;
+    right: calc(var(--fd-space-4) + var(--fd-safe-right));
+    bottom: calc(var(--fd-space-8) + var(--fd-safe-bottom));
+    z-index: 34;
+    display: inline-grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    color: var(--fd-brand-strong);
+    background: var(--fd-brand-soft);
+    border: 0;
+    border-radius: var(--fd-radius-md);
+    box-shadow: var(--fd-shadow-2);
+    cursor: pointer;
+  }
+
+  .fd-fab:active {
+    background: var(--fd-selected-strong);
+  }
+
+  /* Con la bandeja de subidas plegada, el botón sube por encima; desplegada, la bandeja manda. */
+  .fd-explorer:has(.fd-tray--collapsed) .fd-fab {
+    bottom: calc(52px + var(--fd-space-4) + var(--fd-safe-bottom));
+  }
+
+  .fd-explorer:has(.fd-tray:not(.fd-tray--collapsed)) .fd-fab {
+    display: none;
+  }
+
+  .fd-tray__list {
+    max-height: 40dvh;
+  }
+
+  /* El final de la lista no queda tapado por el botón flotante. */
+  .fd-items__scroller {
+    padding-bottom: 88px;
+  }
+
+  .fd-actionbar {
+    z-index: 44;
+    right: calc(var(--fd-space-2) + var(--fd-safe-right));
+    bottom: calc(var(--fd-space-2) + var(--fd-safe-bottom));
+    left: calc(var(--fd-space-2) + var(--fd-safe-left));
+  }
+
+  .fd-toasts {
+    bottom: calc(96px + var(--fd-safe-bottom));
+    left: calc(var(--fd-space-2) + var(--fd-safe-left));
+    max-width: calc(100vw - 16px - var(--fd-safe-left) - var(--fd-safe-right));
+  }
+
+  .fd-tray {
+    right: calc(var(--fd-space-2) + var(--fd-safe-right));
+    padding-bottom: var(--fd-safe-bottom);
+  }
+
+  .fd-floating-notice {
+    bottom: calc(var(--fd-space-6) + var(--fd-safe-bottom));
+  }
+
+  /* Diálogos como hojas: todo el ancho, el alto visible (el teclado reduce el viewport). */
+  .fd-modal-backdrop {
+    align-items: end;
+    padding: var(--fd-safe-top) 0 0;
+  }
+
+  .fd-modal,
+  .fd-modal--sm,
+  .fd-modal--lg {
+    width: 100%;
+    max-height: calc(100dvh - var(--fd-safe-top));
+    border-radius: var(--fd-radius-md) var(--fd-radius-md) 0 0;
+  }
+
+  .fd-modal__head {
+    padding-left: var(--fd-space-4);
+  }
+
+  .fd-modal__body {
+    padding: var(--fd-space-2) var(--fd-space-4) var(--fd-space-4);
+  }
+
+  .fd-modal__actions {
+    flex-wrap: wrap;
+    padding: 0 var(--fd-space-4) max(var(--fd-space-4), var(--fd-safe-bottom));
+  }
+
+  .fd-dialog,
+  .fd-dialog--wide {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: var(--fd-space-4);
+    overflow: auto;
+  }
+
+  /* Vista previa a pantalla completa con sus controles fuera de la muesca. */
+  .fd-preview {
+    padding: var(--fd-safe-top) var(--fd-safe-right) var(--fd-safe-bottom) var(--fd-safe-left);
+  }
+
+  .fd-preview__bar {
+    gap: var(--fd-space-1);
+    padding: 0 var(--fd-space-1);
+  }
+
+  /* Tablas (administración): se desplazan dentro de su caja, no la página. */
+  .fd-main .fd-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .fd-main .fd-card:has(> .fd-table),
+  .fd-main .fd-card:has(> form > .fd-table) {
+    position: relative;
+    overflow-x: auto;
+  }
+
+  .fd-table {
+    min-width: 0;
+  }
+
+  .fd-copy .fd-input {
+    flex-basis: 100%;
+  }
+
+  .fd-turnstile {
+    max-width: 100%;
+  }
+
+  .fd-status-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fd-status-grid dd {
+    margin-bottom: var(--fd-space-2);
+  }
+
+  .fd-account__panel {
+    position: fixed;
+    top: calc(var(--fd-header-h) + var(--fd-safe-top));
+    right: calc(var(--fd-space-2) + var(--fd-safe-right));
+    max-height: calc(100dvh - var(--fd-header-h) - var(--fd-safe-top) - 16px);
+    overflow-y: auto;
+  }
+}
+
+/* Horizontal en un teléfono: poca altura, cabecera y diálogos compactos. */
+@media (max-height: 480px) and (orientation: landscape) {
+  .fd-modal-backdrop {
+    align-items: center;
+  }
+
+  .fd-modal {
+    max-height: calc(100dvh - 8px);
+  }
+
+  .fd-preview {
+    grid-template-rows: 48px 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-fab {
+    transition: none;
+  }
+}

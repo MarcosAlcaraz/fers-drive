@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { StorageError } from '../src/storage/errors.js';
 import { LocalBackend } from '../src/storage/local.js';
@@ -103,6 +103,14 @@ describe('colocación del pool', () => {
   });
 });
 
+/**
+ * Plazo holgado para preparar las pruebas con disco real (crear, escribir, `fsync`): con plazos de
+ * decenas de ms, una pausa del proceso o un disco cargado vence el temporizador antes de entregar la
+ * respuesta y el destino se da por colgado en la preparación. Cada prueba acorta el plazo solo para
+ * la llamada que simula el cuelgue (que no responde nunca, así que vence siempre).
+ */
+const SETUP_TIMEOUT_MS = 10_000;
+
 describe('E/S de destinos con plazo (TargetIo)', () => {
   it('una llamada que no responde deja el destino colgado y las siguientes fallan ya', async () => {
     const io = new TargetIo({ timeoutMs: 50, concurrency: 2 });
@@ -183,9 +191,10 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
     try {
       const raw = new LocalBackend(root);
       await raw.init();
-      const io = new TargetIo({ timeoutMs: 50 });
+      const io = new TargetIo({ timeoutMs: SETUP_TIMEOUT_MS });
       const g = new GuardedBackend(raw, io, 'x');
       const temp = await g.createTemp();
+      io.timeoutMs = 50;
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       const realWrite = raw.writeAt.bind(raw);
@@ -199,8 +208,8 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
       await expect(g.writeAt(temp, 0, body())).rejects.toMatchObject({ code: 'unavailable' });
       expect(io.isStuck('x')).toBe(true);
       release();
-      await new Promise((r) => setTimeout(r, 20));
-      expect(io.isStuck('x')).toBe(false);
+      // La llamada colgada termina cuando el disco responde (E/S real): se espera a eso, no un tiempo fijo.
+      await vi.waitFor(() => expect(io.isStuck('x')).toBe(false), { timeout: 10_000 });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -211,7 +220,7 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
     try {
       const raw = new LocalBackend(root);
       await raw.init();
-      const io = new TargetIo({ timeoutMs: 50 });
+      const io = new TargetIo({ timeoutMs: SETUP_TIMEOUT_MS });
       const g = new GuardedBackend(raw, io, 'x');
       const temp = await g.createTemp();
       const size = 3 * 1024 * 1024;
@@ -227,7 +236,10 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
         return {
           size: f.size,
           read: async (pos, len) => {
-            if (++n === 2) await gate; // el segundo trozo no llega
+            // El primer trozo se lee con el plazo holgado (ya fijado al llamar); los siguientes,
+            // con el corto. El segundo no llega nunca: su plazo vence siempre.
+            if (++n === 1) io.timeoutMs = 50;
+            if (n === 2) await gate; // el segundo trozo no llega
             return f.read(pos, len);
           },
           close: () => f.close(),
@@ -254,14 +266,17 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
     try {
       const raw = new LocalBackend(root);
       await raw.init();
-      const io = new TargetIo({ timeoutMs: 30 });
+      const io = new TargetIo({ timeoutMs: SETUP_TIMEOUT_MS });
       const g = new GuardedBackend(raw, io, 'x');
       const temp = await g.createTemp();
+      // La espera a la red (600 ms) supera de sobra el plazo (200 ms); la escritura de 3 bytes, no.
+      io.timeoutMs = 200;
       async function* slow() {
-        await new Promise((r) => setTimeout(r, 80));
+        await new Promise((r) => setTimeout(r, 600));
         yield new Uint8Array([1, 2, 3]);
       }
       await expect(g.writeAt(temp, 0, slow())).resolves.toMatchObject({ bytes: 3 });
+      io.timeoutMs = SETUP_TIMEOUT_MS;
       const id = randomUUID();
       await g.commit(temp, id, 3);
       expect([...(await g.readRange(id, 1, 2))]).toEqual([2, 3]);
@@ -315,7 +330,7 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
     try {
       const raw = new LocalBackend(root);
       await raw.init();
-      const io = new TargetIo({ timeoutMs: 80, longTimeoutMs: 100 });
+      const io = new TargetIo({ timeoutMs: SETUP_TIMEOUT_MS, longTimeoutMs: SETUP_TIMEOUT_MS });
       const g = new GuardedBackend(raw, io, 'x');
       const size = 6 * 1024 * 1024 + 5;
       const data = Buffer.alloc(size, 7);
@@ -332,16 +347,21 @@ describe('E/S de destinos con plazo (TargetIo)', () => {
           ...f,
           size: f.size,
           read: async (pos, len) => {
-            await new Promise((r) => setTimeout(r, 30));
+            await new Promise((r) => setTimeout(r, 150));
             return f.read(pos, len);
           },
         };
       };
+      // Cada trozo (150 ms de espera) cabe holgado en su plazo (1 s); los 7 trozos juntos superan
+      // el plazo largo (600 ms).
+      io.timeoutMs = 1_000;
+      io.longTimeoutMs = 600;
       const dst = randomUUID();
       const t0 = Date.now();
       await g.copy(src, dst);
-      expect(Date.now() - t0).toBeGreaterThan(100);
+      expect(Date.now() - t0).toBeGreaterThan(600);
       expect(io.isStuck('x')).toBe(false);
+      io.timeoutMs = SETUP_TIMEOUT_MS;
       const out = await raw.openFile(dst);
       expect(out.size).toBe(size);
       await out.close();
@@ -368,6 +388,7 @@ describe('configuración del pool', () => {
     });
     expect(cfg.pool).toEqual({
       mounts: { disco2: '/storage/disco2', usb: '/storage/usb' },
+      disksRoot: null,
       ioTimeoutMs: 20_000,
       ioInteractiveWaitMs: 5_000,
       bytesPerSec: 10_000_000,

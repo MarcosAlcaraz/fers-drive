@@ -3,6 +3,7 @@ import {
   EMPTY_SELECTION,
   clickSelect,
   contextSelect,
+  detailsTarget,
   keyboardMove,
   neighbour,
   pruneSelection,
@@ -89,5 +90,43 @@ describe('selection', () => {
     expect(neighbour(grid, 'e', 'ArrowUp')).toBe('b');
     expect(neighbour(grid, 'c', 'ArrowRight')).toBe('d');
     expect(neighbour(grid, 'a', 'ArrowLeft')).toBeNull();
+  });
+});
+
+describe('detailsTarget (panel de detalles)', () => {
+  const all = () => true;
+  const none: ReadonlySet<string> = new Set();
+
+  it('sin nada pedido ni seleccionado: vacío (el panel muestra la carpeta actual)', () => {
+    expect(detailsTarget(null, none, [], all)).toEqual([]);
+  });
+
+  it('un elemento seleccionado: ese elemento', () => {
+    const sel = new Set(['b']);
+    expect(detailsTarget(null, sel, ['b'], all)).toEqual(['b']);
+  });
+
+  it('desde el «⋮» táctil (sin seleccionar): el elemento del menú, no la carpeta', () => {
+    expect(detailsTarget({ ids: ['c'], selected: none }, none, [], all)).toEqual(['c']);
+  });
+
+  it('desde el menú de la selección: la selección', () => {
+    const sel = new Set(['a', 'b']);
+    expect(detailsTarget({ ids: ['a', 'b'], selected: sel }, sel, ['a', 'b'], all)).toEqual([
+      'a',
+      'b',
+    ]);
+  });
+
+  it('si la selección cambia después, manda la selección nueva', () => {
+    const later = new Set(['d']);
+    expect(detailsTarget({ ids: ['c'], selected: none }, later, ['d'], all)).toEqual(['d']);
+    // Quitar la selección también es un cambio: vuelve a la carpeta.
+    const cleared: ReadonlySet<string> = new Set();
+    expect(detailsTarget({ ids: ['c'], selected: later }, cleared, [], all)).toEqual([]);
+  });
+
+  it('si el elemento pedido ya no existe, vuelve a la selección', () => {
+    expect(detailsTarget({ ids: ['c'], selected: none }, none, [], (id) => id !== 'c')).toEqual([]);
   });
 });

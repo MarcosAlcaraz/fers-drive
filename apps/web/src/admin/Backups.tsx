@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, get, post } from '../api';
 import { ErrorAlert, Field, useErrorMessage } from '../components/Form';
+import { backupsLevel, useReportSignal } from './signals';
 
 const GB = 1_000_000_000;
 const MB = 1_000_000;
@@ -137,6 +138,8 @@ export function BackupsAdmin() {
     [errorMessage],
   );
   useEffect(() => load(true), [load]);
+  // El índice del panel muestra el punto rojo/ámbar con estos mismos datos (sin otra petición).
+  useReportSignal('backups', backupsLevel(data));
   // Mientras hay un respaldo en curso, refresco cada 5 s (solo consulta la BD).
   useEffect(() => {
     if (!data?.running) return;
@@ -149,7 +152,9 @@ export function BackupsAdmin() {
 
   return (
     <section className="fd-card" aria-labelledby="backups-title" data-testid="admin-backups">
-      <h2 id="backups-title">{t('admin.backups.title')}</h2>
+      <h2 id="backups-title" tabIndex={-1}>
+        {t('admin.backups.title')}
+      </h2>
       <p className="fd-hint">{t('admin.backups.explain')}</p>
       <ErrorAlert message={error} />
       {data && (

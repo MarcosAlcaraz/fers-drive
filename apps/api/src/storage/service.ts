@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   open,
+  readdir,
   realpath,
   stat as fsStat,
   statfs,
@@ -14,8 +15,10 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { and, asc, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import {
   DEFAULT_STORAGE_POOL,
+  DISK_NAME_RE,
   POLICY_GRACE_HOURS,
   type StorageCandidate,
+  type StorageWizard,
   type StoragePolicy,
   type StoragePool,
   policyIsStricter,
@@ -175,7 +178,17 @@ export interface StorageServiceOptions {
   importRoots?: string[];
   /** Rutas candidatas que ofrece el asistente (`FD_STORAGE_MOUNTS`, nombre → ruta). */
   mounts?: Record<string, string>;
+  /**
+   * Raíz de discos (`FD_DISKS_ROOT`, change 20, D-039): cada subdirectorio inmediato es un disco
+   * candidato, y solo se puede usar si es un punto de montaje (otro `st_dev` que la raíz).
+   */
+  disksRoot?: string | null;
+  /** `st_dev` de una ruta (pruebas: simular puntos de montaje sin montar nada). */
+  deviceOf?: (path: string) => Promise<number>;
 }
+
+/** Discos que se listan como mucho bajo la raíz de discos (el resto se ignora). */
+export const MAX_DISKS = 64;
 
 /**
  * Rutas del sistema que nunca pueden ser (ni contener, ni estar dentro de) un destino: el admin no
@@ -243,6 +256,8 @@ export class StorageService {
   private readonly uploadTtlMs: number;
   private readonly importRoots: string[];
   readonly mounts: Record<string, string>;
+  readonly disksRoot: string | null;
+  private readonly statDev: (path: string) => Promise<number>;
   readonly io: TargetIo;
   private targets = new Map<string, TargetState>();
   private deleting: Promise<number> | null = null;
@@ -269,7 +284,8 @@ export class StorageService {
     this.defaults = opts.defaults;
     this.quota = opts.quota;
     this.policyDefaults = opts.policyDefaults ?? DEFAULT_STORAGE_POLICY;
-    this.makeBackend = opts.backendFactory ?? ((root) => new LocalBackend(root));
+    this.makeBackend =
+      opts.backendFactory ?? ((root) => new LocalBackend(root, { requireMarker: true }));
     this.log = opts.log ?? silentLog;
     this.activeTemps = opts.activeTemps ?? (async () => new Set());
     this.denyPaths = [...SYSTEM_DENY_PATHS, ...(opts.denyPaths ?? [])];
@@ -277,13 +293,17 @@ export class StorageService {
     this.uploadTtlMs = opts.uploadTtlMs ?? 7 * 86400_000;
     this.importRoots = opts.importRoots ?? [];
     this.mounts = opts.mounts ?? {};
+    this.disksRoot = opts.disksRoot ? resolve(opts.disksRoot) : null;
+    this.statDev = opts.deviceOf ?? (async (path) => (await fsStat(path)).dev);
     this.io = opts.io ?? new TargetIo();
     this.io.onStuck = (key) =>
       this.log.error({ targetId: key, problem: 'io_timeout' }, 'storage target is not responding');
   }
 
   private guard(row: TargetRow): GuardedBackend {
-    return new GuardedBackend(this.makeBackend(row.rootPath), this.io, row.id);
+    const raw = this.makeBackend(row.rootPath);
+    raw.expectMarker?.(row.id);
+    return new GuardedBackend(raw, this.io, row.id);
   }
 
   /** Crea el destino inicial si no hay ninguno y abre todos los destinos. */
@@ -1303,6 +1323,7 @@ export class StorageService {
     if (await overlaps(this.defaults.root)) {
       throw new StorageError('invalid_root', 'overlaps the default storage root');
     }
+    if (this.disksRoot) await this.checkDisksRoot(real);
     for (const root of this.importRoots) {
       if (await overlaps(root)) throw new StorageError('invalid_root', 'overlaps an import root');
     }
@@ -1318,6 +1339,41 @@ export class StorageService {
       }
     }
     return real;
+  }
+
+  /** `st_dev` de una ruta, con plazo (M2). */
+  private deviceOf(path: string): Promise<number> {
+    return this.io.run(`path:${path}`, () => this.statDev(path));
+  }
+
+  /** Raíz de discos resuelta (`realpath`, con plazo) o, si no existe, su ruta normalizada. */
+  private async disksRootReal(): Promise<string> {
+    const root = this.disksRoot!;
+    try {
+      return await this.io.run(`path:${root}`, () => realpath(root));
+    } catch (error) {
+      if (error instanceof StorageError) throw new StorageError('invalid_root', 'not responding');
+      return root;
+    }
+  }
+
+  /**
+   * Una raíz con la raíz de discos (D-039): ni ella misma ni algo que la contenga; dentro, solo si
+   * está en otro sistema de archivos que la raíz de discos (un disco montado). Un subdirectorio sin
+   * montar está en el disco del sistema: escribir ahí podría llenarlo, así que se rechaza.
+   */
+  private async checkDisksRoot(real: string): Promise<void> {
+    const root = await this.disksRootReal();
+    if (isWithin(real, root)) throw new StorageError('invalid_root', 'overlaps the disks root');
+    if (!isWithin(root, real)) return;
+    let mounted: boolean;
+    try {
+      mounted = (await this.deviceOf(real)) !== (await this.deviceOf(root));
+    } catch (error) {
+      if (error instanceof StorageError) throw new StorageError('invalid_root', 'not responding');
+      throw new StorageError('invalid_root', 'does not exist');
+    }
+    if (!mounted) throw new StorageError('invalid_root', 'not mounted');
   }
 
   /**
@@ -1543,14 +1599,65 @@ export class StorageService {
   }
 
   /**
-   * Diagnóstico de solo lectura de las rutas candidatas (`FD_STORAGE_MOUNTS`) para el asistente:
-   * existe, es directorio, se puede escribir (`access`, sin crear nada), no se solapa con nada
-   * protegido, no es ya un destino ni lleva un marcador, y su espacio y sistema de archivos.
+   * Discos bajo la raíz de discos (D-039): subdirectorios inmediatos (no enlaces) con nombre válido,
+   * ordenados, como mucho `MAX_DISKS`. `state` dice si la raíz existe y responde.
    */
-  async candidates(): Promise<StorageCandidate[]> {
+  async listDisks(): Promise<{
+    root: string | null;
+    state: StorageWizard['disksRootState'];
+    disks: { name: string; path: string }[];
+  }> {
+    if (!this.disksRoot) return { root: null, state: null, disks: [] };
+    const root = this.disksRoot;
+    const key = `path:${root}`;
+    if (this.io.isStuck(key)) return { root, state: 'not_responding', disks: [] };
+    try {
+      const real = await this.io.run(key, () => realpath(root));
+      if (!(await this.io.run(key, () => lstat(real))).isDirectory()) {
+        return { root, state: 'missing', disks: [] };
+      }
+      const entries = await this.io.run(key, () => readdir(real, { withFileTypes: true }));
+      const disks = entries
+        .filter((e) => e.isDirectory() && DISK_NAME_RE.test(e.name))
+        .map((e) => e.name)
+        .sort()
+        .slice(0, MAX_DISKS)
+        .map((name) => ({ name, path: join(real, name) }));
+      return { root, state: 'ok', disks };
+    } catch (error) {
+      const hung = error instanceof StorageError && error.code === 'unavailable';
+      return { root, state: hung ? 'not_responding' : 'missing', disks: [] };
+    }
+  }
+
+  /** Respuesta del asistente: candidatas y estado de la raíz de discos. */
+  async wizard(): Promise<StorageWizard> {
+    const disks = await this.listDisks();
+    return {
+      candidates: await this.candidates(disks.disks),
+      disksRoot: disks.root,
+      disksRootState: disks.state,
+    };
+  }
+
+  /**
+   * Diagnóstico de solo lectura de las rutas candidatas para el asistente: las de
+   * `FD_STORAGE_MOUNTS` y los discos de la raíz de discos (D-039). Existe, es directorio, es un
+   * punto de montaje (solo discos), se puede escribir (`access`, sin crear nada), no se solapa con
+   * nada protegido, no es ya un destino ni lleva un marcador, y su espacio y sistema de archivos.
+   */
+  async candidates(disks?: { name: string; path: string }[]): Promise<StorageCandidate[]> {
     const out: StorageCandidate[] = [];
     const targetRows = await this.db.select().from(storageTargets);
-    for (const [name, path] of Object.entries(this.mounts)) {
+    const entries: { name: string; path: string; source: 'mount' | 'disk' }[] = Object.entries(
+      this.mounts,
+    ).map(([name, path]) => ({ name, path, source: 'mount' }));
+    const seen = new Set(entries.map((e) => resolve(e.path)));
+    for (const d of disks ?? (await this.listDisks()).disks) {
+      if (!seen.has(d.path)) entries.push({ ...d, source: 'disk' });
+    }
+    let rootDev: number | null | undefined;
+    for (const { name, path, source } of entries) {
       const item: StorageCandidate = {
         name,
         path,
@@ -1558,10 +1665,12 @@ export class StorageService {
         freeBytes: null,
         totalBytes: null,
         sharesFilesystemWith: [],
+        source,
+        mounted: null,
       };
       out.push(item);
       // Cada llamada con plazo (M2): un disco colgado sale «no responde» sin bloquear el panel.
-      const key = `mount:${name}`;
+      const key = source === 'mount' ? `mount:${name}` : `disk:${name}`;
       const fsRun = <T>(fn: () => Promise<T>) => this.io.run(key, fn);
       const hung = (error: unknown) =>
         error instanceof StorageError && error.code === 'unavailable';
@@ -1581,12 +1690,22 @@ export class StorageService {
           item.state = 'not_directory';
           continue;
         }
-        const st = await fsRun(() => fsStat(real));
+        const dev = await fsRun(() => this.statDev(real));
+        if (source === 'disk') {
+          // Un disco sin montar es un directorio vacío en el disco del sistema: ni espacio (sería
+          // el del sistema) ni escrituras. Un destino ya dado de alta sale como tal.
+          rootDev ??= await this.deviceOf(await this.disksRootReal()).catch(() => null);
+          item.mounted = rootDev !== null && dev !== rootDev;
+          if (!item.mounted) {
+            item.state = targetRows.some((t) => t.rootPath === real) ? 'is_target' : 'not_mounted';
+            continue;
+          }
+        }
         const fs = await fsRun(() => statfs(real));
         item.freeBytes = fs.bavail * fs.bsize;
         item.totalBytes = fs.blocks * fs.bsize;
         item.sharesFilesystemWith = [...this.targets.values()]
-          .filter((t) => t.device === st.dev)
+          .filter((t) => t.device === dev)
           .map((t) => t.row.id);
       } catch (error) {
         item.state = hung(error) ? 'not_responding' : 'missing';
@@ -1605,7 +1724,9 @@ export class StorageService {
             ? 'denied'
             : why === 'not responding'
               ? 'not_responding'
-              : 'overlap';
+              : why === 'not mounted'
+                ? 'not_mounted'
+                : 'overlap';
         continue;
       }
       try {

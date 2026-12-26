@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icono propio a partir del logo de la web (apps/web/public/icon.svg): carpeta con candado.
+     El lienzo de 108 dp deja el dibujo de 64 unidades dentro de la zona segura de 66 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="32"
+        android:pivotY="33"
+        android:scaleX="1.4"
+        android:scaleY="1.4"
+        android:translateX="22"
+        android:translateY="21">
+        <path
+            android:fillColor="#E6FFFA"
+            android:pathData="M14,22a4,4 0,0 1,4 -4h10l4,5h14a4,4 0,0 1,4 4v17a4,4 0,0 1,-4 4H18a4,4 0,0 1,-4 -4z" />
+        <path
+            android:fillColor="#0B7A6E"
+            android:pathData="M32,29.5a5.5,5.5 0,0 0,-5.5 5.5v2H25v8h14v-8h-1.5v-2a5.5,5.5 0,0 0,-5.5 -5.5zM32,32.5a2.5,2.5 0,0 1,2.5 2.5v2h-5v-2a2.5,2.5 0,0 1,2.5 -2.5z" />
+    </group>
+</vector>

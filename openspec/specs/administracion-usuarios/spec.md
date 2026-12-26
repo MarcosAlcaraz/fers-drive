@@ -70,3 +70,42 @@ La CLI SHALL ofrecer `create-admin <usuario>` y `reset-admin-totp <usuario>` en 
 #### Scenario: Enlace de configuración
 - **WHEN** se ejecuta `create-admin admin` con `FD_PUBLIC_URL=https://drive.example.org`
 - **THEN** imprime `https://drive.example.org/setup#<token>` y el usuario queda `pending_setup`
+
+### Requirement: Índice de secciones del panel
+El panel de administración SHALL mostrar un índice de sus secciones en el orden de la página (Estado y seguridad, Invitaciones, Usuarios, Uso y límites, Almacenamiento, Respaldos, Importar desde USB y Aviso de privacidad), hecho de enlaces `#slug` con nombre accesible y un icono por sección. Un admin sin TOTP MUST NOT ver el índice.
+
+#### Scenario: Admin sin TOTP
+- **WHEN** un admin sin TOTP abre `/admin`
+- **THEN** ve solo el aviso de activar TOTP, sin índice
+
+### Requirement: Navegación por el índice
+Elegir una sección del índice SHALL desplazar hasta ella (sin animación si el usuario pide movimiento reducido), poner su slug en el hash y mover el foco a su título. Abrir `/admin#slug` SHALL llevar a esa sección cuando el contenido ya se pintó, aunque las secciones anteriores carguen después.
+
+#### Scenario: Clic en una sección
+- **WHEN** el admin pulsa «Respaldos» en el índice
+- **THEN** la página se desplaza hasta «Respaldos», la URL pasa a `/admin#respaldos`, el foco queda en el título «Respaldos» y ese elemento del índice tiene `aria-current`
+
+#### Scenario: Enlace profundo
+- **WHEN** el admin abre `/admin#respaldos` y las secciones de arriba terminan de cargar después
+- **THEN** la sección «Respaldos» queda a la vista y marcada como activa
+
+### Requirement: Sección activa
+La sección activa SHALL ser la última cuyo título ya entró en el tercio superior de la vista o, al llegar al final de la página, la última sección. El elemento activo MUST llevar `aria-current` y el estilo activo del menú lateral.
+
+#### Scenario: Desplazamiento
+- **WHEN** el admin se desplaza hasta que el título «Usuarios» entra en el tercio superior
+- **THEN** «Usuarios» pasa a ser el elemento activo; al llegar al final de la página lo es «Aviso de privacidad»
+
+### Requirement: Puntos de estado en el índice
+«Estado y seguridad» SHALL mostrar un punto rojo con comprobaciones de error y ámbar con avisos; «Respaldos», rojo si el último respaldo falló y ámbar sin destino activo. Cada punto MUST tener texto para lectores de pantalla y MUST calcularse con los datos que el panel ya carga, sin peticiones adicionales.
+
+#### Scenario: Avisos sin errores
+- **WHEN** la comprobación de estado devuelve un aviso y ningún error, y no hay destino de respaldo activo
+- **THEN** «Estado y seguridad» y «Respaldos» muestran un punto ámbar con su texto accesible, y el índice no hace ninguna petición
+
+### Requirement: Índice en el teléfono
+En pantallas estrechas el índice SHALL ser una fila de pestañas fija bajo la barra de la app, desplazable en horizontal, con la pestaña activa centrada, objetivos de 44 px y áreas seguras, sin desplazamiento horizontal de la página.
+
+#### Scenario: Teléfono
+- **WHEN** el admin usa el panel en un teléfono y se desplaza hasta una sección cuya pestaña estaba fuera de la fila
+- **THEN** la pestaña activa se centra en la fila, cada pestaña mide al menos 44 px y la página no se desplaza en horizontal

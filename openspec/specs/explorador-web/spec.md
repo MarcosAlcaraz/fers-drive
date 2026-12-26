@@ -68,7 +68,7 @@ Con elementos seleccionados SHALL mostrarse una barra con el número de elemento
 - **THEN** la barra ofrece restaurar, eliminar definitivamente y detalles
 
 ### Requirement: Menú contextual
-Clic derecho, el botón «⋮» o Mayús+F10 SHALL abrir un menú (`role=menu`, navegable con flechas, Intro y Esc) con las acciones del elemento o de la selección; sobre el fondo, carpeta nueva y subir.
+Clic derecho, el botón «⋮» o Mayús+F10 SHALL abrir un menú (`role=menu`, navegable con flechas, Intro y Esc) con las acciones del elemento o de la selección; sobre el fondo, carpeta nueva y subir. La barra de selección SHALL ofrecer «Más acciones» con el menú completo.
 
 #### Scenario: Menú sobre una selección
 - **WHEN** el usuario hace clic derecho sobre un elemento que ya forma parte de una selección de dos
@@ -177,11 +177,15 @@ La lista SHALL ser un `listbox` multiselección con `aria-activedescendant`, foc
 - **THEN** la consola no registra violaciones de CSP ni de Trusted Types
 
 ### Requirement: Responsive
-En pantallas estrechas la barra lateral SHALL ser un cajón, la barra de acciones MUST ir abajo, el toque largo MUST seleccionar y el panel de detalles MUST ocupar la pantalla.
+En pantallas estrechas la barra lateral SHALL ser un cajón, la barra de acciones MUST ir abajo, el panel de detalles MUST ocupar la pantalla, «Nuevo» SHALL ser un botón flotante apartado de la bandeja de subidas y los diálogos SHALL ser hojas inferiores que caben con el teclado abierto, respetando las áreas seguras (`viewport-fit=cover`).
 
 #### Scenario: Móvil
 - **WHEN** el usuario usa un viewport de 390 px, abre el menú y elige una vista, y luego selecciona un archivo
 - **THEN** el cajón se abre y se cierra al navegar, y la barra de acciones aparece en la parte inferior
+
+#### Scenario: «Nuevo» flotante
+- **WHEN** el usuario toca el botón flotante «Nuevo» en el teléfono
+- **THEN** se abre el menú de carpeta nueva, subir archivo y subir carpeta; con la bandeja de subidas desplegada el botón se oculta y, plegada, queda por encima
 
 ### Requirement: Rendimiento con miles de elementos
 La lista y la cuadrícula SHALL estar virtualizadas y los nombres y metadatos descifrados MUST guardarse en caché por sobre, de modo que volver a pintar no vuelva a descifrar; los tamaños exactos MUST pedirse solo para los archivos visibles y con concurrencia limitada.
@@ -238,3 +242,47 @@ Recientes SHALL incluir los archivos fuera de la papelera que el usuario modific
 #### Scenario: Recientes con un compartido abierto
 - **WHEN** alicia abre en vista previa un archivo de una carpeta compartida con ella
 - **THEN** aparece en Recientes bajo «Hoy», junto a lo que ella subió; lo de la papelera no
+
+### Requirement: Pulsación larga
+En táctil, la pulsación larga sobre un elemento sin selección SHALL seleccionarlo y abrir su menú anclado al elemento, una sola vez aunque el navegador también lance `contextmenu`; con selección SHALL añadirlo o quitarlo. Soltar el dedo MUST NOT elegir ninguna opción, aunque el menú no quepa junto al elemento y quede bajo el dedo; el toque siguiente SHALL funcionar con normalidad. «⋮» en táctil MUST NOT entrar en modo selección.
+
+#### Scenario: Pulsación larga
+- **WHEN** el usuario mantiene el dedo sobre un archivo sin nada seleccionado y lo suelta
+- **THEN** el archivo queda seleccionado, el menú está abierto sin haber elegido ninguna opción, y tocar otro elemento lo añade a la selección
+
+#### Scenario: Menú bajo el dedo en una pantalla baja
+- **WHEN** en un teléfono de 320×658 el menú de la pulsación larga queda bajo el dedo, el usuario lo suelta y después toca «Mover a…»
+- **THEN** al soltar el menú sigue abierto y no se abre ningún diálogo, y el toque posterior abre «Mover a…»
+
+### Requirement: Pantallas táctiles
+En táctil los objetivos MUST medir al menos 44 px y los campos de texto MUST usar letra de 16 px o más. Ninguna pantalla (alta, sesión, recuperar, explorador, vista previa, búsqueda, detalles, compartir, páginas públicas, papelera, ajustes, administración, acerca de, primeros pasos) MUST desplazarse en horizontal a 360 o 412 px, en vertical u horizontal.
+
+#### Scenario: Teléfono táctil
+- **WHEN** se recorren las pantallas en un teléfono táctil de 412×915 y 360×800 y en horizontal
+- **THEN** no hay desplazamiento horizontal, los botones visibles miden al menos 44 px, ningún campo usa letra de menos de 16 px y no hay violaciones de CSP ni de Trusted Types
+
+### Requirement: Objetivo del panel de detalles
+Abierto desde el menú de un elemento («⋮», menú contextual o pulsación larga), el panel de detalles MUST mostrar ese elemento aunque no haya quedado seleccionado. Desde «Más acciones» de la barra de selección MUST mostrar la selección. Desde el botón de detalles de la barra MUST mostrar la selección o, sin selección, la carpeta actual. Si después cambia la selección o la carpeta, el objetivo fijado MUST descartarse y el panel SHALL seguir a la selección o a la carpeta actual.
+
+#### Scenario: Detalles desde «⋮» en táctil
+- **WHEN** en un teléfono el usuario toca «⋮» de un archivo sin nada seleccionado y elige «Detalles»
+- **THEN** el panel muestra el nombre, el tipo y el tamaño de ese archivo, no los de la carpeta actual
+
+#### Scenario: Detalles tras la pulsación larga o desde la barra de selección
+- **WHEN** el usuario selecciona un archivo con una pulsación larga y elige «Detalles» en el menú o en «Más acciones» de la barra de selección
+- **THEN** el panel muestra ese archivo
+
+#### Scenario: Detalles sin selección
+- **WHEN** no hay nada seleccionado y el usuario pulsa el botón de detalles de la barra
+- **THEN** el panel muestra la carpeta actual
+
+#### Scenario: Cambiar de carpeta o de selección con el panel abierto
+- **WHEN** sin nada seleccionado el usuario abre «Detalles» desde «⋮» de un archivo y, con el panel abierto, entra en otra carpeta, o selecciona otro elemento y quita la selección
+- **THEN** el panel muestra la carpeta en la que está (o el elemento seleccionado mientras lo esté), nunca de nuevo el archivo de antes
+
+### Requirement: Anchos de teléfono reales
+El explorador MUST caber sin desplazamiento horizontal en teléfonos de 320 a 430 px de ancho, también con nombres largos sin espacios. El ancho se MUST medir contra el del dispositivo y no contra el viewport de diseño, que el navegador del móvil ensancha hasta el contenido más ancho.
+
+#### Scenario: Nombres largos en anchos reales
+- **WHEN** «Mi unidad» tiene muchos elementos de nombre largo y se ve a 320, 360, 375, 384, 390, 393, 412 y 430 px en lista y cuadrícula, con la bandeja de subidas desplegada, la barra de selección, el cajón, el menú de la cuenta, la búsqueda y una ruta de varios niveles, en español y en inglés
+- **THEN** ni la página ni ningún contenedor se desplazan en horizontal y el ancho de la página es el del dispositivo

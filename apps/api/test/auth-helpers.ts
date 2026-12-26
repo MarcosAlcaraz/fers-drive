@@ -108,6 +108,10 @@ export interface TestAppOptions {
   guard?: AppDeps['guard'];
   /** Nodos máximos de un enlace público (D-033). */
   linkMaxNodes?: number;
+  /** Retención de `audit_log` en días (D-038). */
+  auditRetentionDays?: number;
+  /** Intervalo del mantenimiento (por defecto 0: desactivado). */
+  storageMaintenanceMs?: number;
 }
 
 /** Política sin topes: las pruebas que no tratan de límites no dependen del ritmo. */
@@ -177,7 +181,8 @@ export async function makeApp(
       sweepIntervalMs: 0,
       accessModeRefreshMs: opts.accessModeRefreshMs,
       storage,
-      storageMaintenanceMs: 0,
+      storageMaintenanceMs: opts.storageMaintenanceMs ?? 0,
+      auditRetentionDays: opts.auditRetentionDays,
       treeLimits: opts.treeLimits,
       uploadLimits: opts.uploadLimits,
       backups: opts.backups,

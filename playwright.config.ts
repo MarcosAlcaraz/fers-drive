@@ -21,6 +21,12 @@ export const E2E_IMPORT_DIR = join(tmpdir(), `fd-e2e-import-${port}`);
  */
 export const E2E_POOL_DIR = join(tmpdir(), `fd-e2e-disk2-${port}`);
 
+/**
+ * Raíz de discos (change 20, D-039): un directorio con un subdirectorio vacío (`disco9`) en el mismo
+ * sistema de archivos, es decir, un disco «sin montar». Lo prepara `e2e/reset-storage.mjs`.
+ */
+export const E2E_DISKS_DIR = join(tmpdir(), `fd-e2e-disks-${port}`);
+
 /** Development-only values (public in the repository; never use them in production). */
 export const E2E_ENV = {
   FD_HOST: '127.0.0.1',
@@ -44,6 +50,8 @@ export const E2E_ENV = {
   FD_E2E_IMPORT_DIR: E2E_IMPORT_DIR,
   FD_STORAGE_MOUNTS: `disco2=${E2E_POOL_DIR}`,
   FD_E2E_POOL_DIR: E2E_POOL_DIR,
+  FD_DISKS_ROOT: E2E_DISKS_DIR,
+  FD_E2E_DISKS_DIR: E2E_DISKS_DIR,
 };
 
 /**
@@ -94,7 +102,7 @@ export default defineConfig({
     {
       name: 'chromium',
       testIgnore:
-        /(explorer|sharing|links|previews|search|limits|apertura|import|load-smoke|pool)\.spec\.ts/,
+        /(explorer|sharing|links|previews|search|limits|apertura|import|load-smoke|pool|mobile)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
     // El explorador reinicia la base de datos con su propio admin: después del resto.
@@ -165,6 +173,13 @@ export default defineConfig({
       testMatch: /pool\.spec\.ts/,
       dependencies: ['load'],
       use: { ...devices['Desktop Chrome'] },
+    },
+    // Web en el móvil y puente nativo simulado (change 21): teléfono táctil; reinicia la base.
+    {
+      name: 'mobile',
+      testMatch: /mobile\.spec\.ts/,
+      dependencies: ['pool'],
+      use: { ...devices['Pixel 7'] },
     },
   ],
   webServer: [

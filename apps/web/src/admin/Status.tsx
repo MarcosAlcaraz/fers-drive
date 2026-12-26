@@ -5,6 +5,7 @@ import { api, get } from '../api';
 import { ErrorAlert, useErrorMessage } from '../components/Form';
 import { formatBytes } from '../drive/fileTypes';
 import { resetAuthConfig } from '../instance';
+import { statusLevel, useReportSignal } from './signals';
 
 function uptime(sec: number, t: (k: string, v?: Record<string, unknown>) => string): string {
   const d = Math.floor(sec / 86400);
@@ -117,6 +118,8 @@ export function StatusAdmin() {
     get<SecurityLock[]>('/api/admin/security/locks').then(setLocks, () => undefined);
   }, [errorMessage]);
   useEffect(load, [load]);
+  // El índice del panel muestra el punto rojo/ámbar con estos mismos datos (sin otra petición).
+  useReportSignal('status', statusLevel(status));
   const date = (iso: string | null) =>
     iso
       ? new Date(iso).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
@@ -125,7 +128,9 @@ export function StatusAdmin() {
   return (
     <section className="fd-card" aria-labelledby="status-title" data-testid="admin-status">
       <div className="fd-section-head">
-        <h2 id="status-title">{t('admin.status.title')}</h2>
+        <h2 id="status-title" tabIndex={-1}>
+          {t('admin.status.title')}
+        </h2>
         <button type="button" className="fd-button fd-button--text" onClick={load}>
           {t('admin.usage.refresh')}
         </button>

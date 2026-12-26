@@ -6,7 +6,7 @@ import type {
   StoragePoolMode,
   StorageWizard,
 } from '@fers-drive/shared';
-import { POOL_MAX_COPIES, POOL_MIN_COPIES } from '@fers-drive/shared';
+import { DISK_NAME_RE, POOL_MAX_COPIES, POOL_MIN_COPIES } from '@fers-drive/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, get, post } from '../api';
@@ -65,6 +65,7 @@ export function PoolHealth({ data, onChanged }: { data: AdminStorage; onChanged:
 
   return (
     <div data-testid="storage-pool">
+      <StorageChoiceCard data={data} onOpen={() => setWizard(true)} />
       <h3>{t('admin.pool.title')}</h3>
       <p className="fd-hint">{t(`admin.pool.modeHelp.${data.pool.mode}`)}</p>
       <p data-testid="pool-mode" data-mode={data.pool.mode}>
@@ -189,6 +190,138 @@ export function PoolHealth({ data, onChanged }: { data: AdminStorage; onChanged:
   );
 }
 
+/** Clave local del aviso «elige dónde guardar los archivos» descartado. */
+export const STORAGE_CHOICE_DISMISSED_KEY = 'fd.storageChoiceDismissed';
+
+/**
+ * Aviso para instalaciones nuevas (change 20, D-039): mientras haya un único destino y ningún dato,
+ * propone elegir dónde guardar los archivos (el destino por defecto o un disco detectado) con el
+ * asistente. Con datos o con más destinos no aparece nunca (una instancia en uso no lo ve).
+ */
+function StorageChoiceCard({ data, onOpen }: { data: AdminStorage; onOpen: () => void }) {
+  const { t } = useTranslation();
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_CHOICE_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const fresh =
+    data.targets.length === 1 &&
+    data.usedBytes === 0 &&
+    data.targets.every((x) => x.usedBytes === 0 && x.pendingBytes === 0);
+  if (!fresh || dismissed) return null;
+  const dismiss = () => {
+    try {
+      localStorage.setItem(STORAGE_CHOICE_DISMISSED_KEY, '1');
+    } catch {
+      // sin almacenamiento local: solo se oculta en esta visita
+    }
+    setDismissed(true);
+  };
+  return (
+    <div className="fd-card fd-card--inner" role="note" data-testid="storage-choice">
+      <p>
+        <strong>{t('admin.pool.choice.title')}</strong>
+      </p>
+      <p className="fd-hint">
+        {t('admin.pool.choice.body', { path: data.targets[0]?.rootPath ?? '' })}
+      </p>
+      <div className="fd-actions fd-actions--start">
+        <button type="button" className="fd-button fd-button--tonal" onClick={onOpen}>
+          {t('admin.pool.choice.open')}
+        </button>
+        <button type="button" className="fd-button fd-button--text" onClick={dismiss}>
+          {t('admin.pool.choice.keep')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Siguiente nombre libre `discoN` para sugerir en el comando de etiquetado. */
+function nextDiskName(taken: string[]): string {
+  for (let i = 1; ; i++) if (!taken.includes(`disco${i}`)) return `disco${i}`;
+}
+
+/**
+ * Cómo añadir un disco con la raíz de discos (D-039): el contenedor no puede etiquetar ni montar,
+ * así que se muestra el comando exacto que ejecuta el propietario en el host.
+ */
+function DiskInstructions({
+  disksRoot,
+  rootState,
+  taken,
+}: {
+  disksRoot: string | null;
+  rootState: StorageWizard['disksRootState'] | undefined;
+  taken: string[];
+}) {
+  const { t } = useTranslation();
+  const [name, setName] = useState(() => nextDiskName(taken));
+  const valid = DISK_NAME_RE.test(name);
+  if (!disksRoot) {
+    return (
+      <div className="fd-hint" data-testid="disks-setup">
+        <p>{t('admin.pool.disks.notConfigured')}</p>
+        <ol>
+          <li>
+            {t('admin.pool.disks.stepInstall')} <code>sudo deploy/host/install-disks.sh</code>
+          </li>
+          <li>
+            {t('admin.pool.disks.stepLabel')} <code>sudo fd-disk label /dev/sdX1 disco1</code>{' '}
+            {t('admin.pool.disks.stepAllowShort')} <code>sudo fd-disk allow /dev/sdX1</code>)
+          </li>
+          <li>{t('admin.pool.disks.stepPlug')}</li>
+        </ol>
+        <p>{t('admin.pool.wizard.mountHelp')}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="fd-hint" data-testid="disks-howto">
+      {rootState && rootState !== 'ok' && (
+        <p className="fd-alert" role="status" data-testid="disks-root-state">
+          {t(`admin.pool.disks.root.${rootState}`, { path: disksRoot })}
+        </p>
+      )}
+      <p>{t('admin.pool.disks.howto')}</p>
+      <div className="fd-form-field">
+        <label htmlFor="disk-name">{t('admin.pool.disks.name')}</label>
+        <input
+          id="disk-name"
+          className="fd-input"
+          value={name}
+          maxLength={9}
+          onChange={(e) => setName(e.target.value.toLowerCase())}
+          aria-invalid={!valid}
+        />
+        {!valid && <div className="fd-hint">{t('admin.pool.disks.nameRule')}</div>}
+      </div>
+      <ol>
+        <li>
+          {t('admin.pool.disks.stepList')} <code>sudo fd-disk list</code>
+        </li>
+        <li>
+          {t('admin.pool.disks.stepLabelExact')}{' '}
+          <code data-testid="disk-label-command">
+            sudo fd-disk label /dev/sdX1 {valid ? name : 'disco1'}
+          </code>
+          <div>
+            {t('admin.pool.disks.stepAllow')}{' '}
+            <code data-testid="disk-allow-command">sudo fd-disk allow /dev/sdX1</code>
+          </div>
+        </li>
+        <li>
+          {t('admin.pool.disks.stepPlugExact', { path: `${disksRoot}/${valid ? name : 'disco1'}` })}
+        </li>
+      </ol>
+      <p>{t('admin.pool.disks.noFormat')}</p>
+    </div>
+  );
+}
+
 function JobPanel({ job, onChanged }: { job: StorageJob; onChanged: () => void }) {
   const { t, i18n } = useTranslation();
   const errorMessage = useErrorMessage();
@@ -275,6 +408,8 @@ export function PoolWizard({
   const ref = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<Step>('disks');
   const [candidates, setCandidates] = useState<StorageCandidate[] | null>(null);
+  const [disksRoot, setDisksRoot] = useState<string | null>(null);
+  const [disksRootState, setDisksRootState] = useState<StorageWizard['disksRootState']>(null);
   const [targets, setTargets] = useState<Target[]>(data.targets);
   const [members, setMembers] = useState<string[]>(
     data.targets
@@ -299,7 +434,11 @@ export function PoolWizard({
 
   const loadCandidates = useCallback(() => {
     get<StorageWizard>('/api/admin/storage/wizard').then(
-      (res) => setCandidates(res.candidates),
+      (res) => {
+        setCandidates(res.candidates);
+        setDisksRoot(res.disksRoot ?? null);
+        setDisksRootState(res.disksRootState ?? null);
+      },
       (e) => setError(errorMessage(e)),
     );
   }, [errorMessage]);
@@ -450,13 +589,26 @@ export function PoolWizard({
             {candidates === null ? (
               <Spinner label={t('settings.working')} />
             ) : candidates.length === 0 ? (
-              <p className="fd-hint">{t('admin.pool.wizard.noMounts')}</p>
+              <p className="fd-hint">
+                {t(disksRoot ? 'admin.pool.wizard.noDisks' : 'admin.pool.wizard.noMounts')}
+              </p>
             ) : (
               <ul className="fd-list">
                 {candidates.map((c) => (
-                  <li key={c.name} data-testid="wizard-candidate" data-state={c.state}>
+                  <li
+                    key={c.path}
+                    data-testid="wizard-candidate"
+                    data-state={c.state}
+                    data-source={c.source ?? 'mount'}
+                  >
                     <strong>{c.name}</strong> <code>{c.path}</code> ·{' '}
                     <span>{t(`admin.pool.candidate.${c.state}`)}</span>
+                    {c.source === 'disk' && c.mounted === false && c.state === 'is_target' && (
+                      <span className="fd-hint"> · {t('admin.pool.candidate.not_mounted')}</span>
+                    )}
+                    {c.state === 'not_mounted' && (
+                      <span className="fd-hint"> · {t('admin.pool.wizard.notMountedHint')}</span>
+                    )}
                     {c.freeBytes !== null && (
                       <span className="fd-hint">
                         {' '}
@@ -480,7 +632,13 @@ export function PoolWizard({
                 ))}
               </ul>
             )}
-            <p className="fd-hint">{t('admin.pool.wizard.mountHelp')}</p>
+            {candidates !== null && (
+              <DiskInstructions
+                disksRoot={disksRoot}
+                rootState={disksRootState}
+                taken={[...candidates.map((c) => c.name), ...targets.map((x) => x.name)]}
+              />
+            )}
           </section>
         )}
 

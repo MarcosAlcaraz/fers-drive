@@ -2,18 +2,22 @@ import type {
   AdminStorage,
   AdminUser,
   Invitation,
+  AdminNotice,
   Notice,
+  NoticeRetention,
   QuotaMode,
   StoragePolicy,
 } from '@fers-drive/shared';
 import { POLICY_GRACE_HOURS, policyIsStricter } from '@fers-drive/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AdminIndex } from '../admin/AdminIndex';
 import { BackupsAdmin } from '../admin/Backups';
 import { PoolHealth } from '../admin/Pool';
 import { ImportAdmin } from '../admin/Import';
 import { UsageAdmin } from '../admin/Usage';
 import { StatusAdmin } from '../admin/Status';
+import { AdminSignalsProvider } from '../admin/signals';
 import { api, get, post } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import * as flows from '../auth/flows';
@@ -92,7 +96,9 @@ function Invitations() {
 
   return (
     <section className="fd-card" aria-labelledby="inv-title">
-      <h2 id="inv-title">{t('admin.invitations.title')}</h2>
+      <h2 id="inv-title" tabIndex={-1}>
+        {t('admin.invitations.title')}
+      </h2>
       <p className="fd-hint">{t('admin.invitations.explain')}</p>
       <form
         className="fd-form fd-form--inline"
@@ -311,7 +317,9 @@ function Users() {
 
   return (
     <section className="fd-card" aria-labelledby="users-title">
-      <h2 id="users-title">{t('admin.users.title')}</h2>
+      <h2 id="users-title" tabIndex={-1}>
+        {t('admin.users.title')}
+      </h2>
       {setupLink && (
         <OneTimeLink
           url={setupLink.url}
@@ -410,14 +418,16 @@ function NoticeEditor() {
   const { t } = useTranslation();
   const errorMessage = useErrorMessage();
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [retention, setRetention] = useState<NoticeRetention | null>(null);
   const [es, setEs] = useState('');
   const [en, setEn] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    get<Notice>('/api/admin/notice').then(
+    get<AdminNotice>('/api/admin/notice').then(
       (n) => {
         setNotice(n);
+        setRetention(n.retention ?? null);
         setEs(n.es);
         setEn(n.en);
       },
@@ -426,8 +436,26 @@ function NoticeEditor() {
   }, [errorMessage]);
   return (
     <section className="fd-card" aria-labelledby="notice-edit-title">
-      <h2 id="notice-edit-title">{t('admin.notice.title')}</h2>
+      <h2 id="notice-edit-title" tabIndex={-1}>
+        {t('admin.notice.title')}
+      </h2>
       <p className="fd-hint">{t('admin.notice.explain', { version: notice?.version ?? 1 })}</p>
+      {retention && (
+        <p className="fd-hint" data-testid="notice-retention">
+          {t('admin.notice.retention', {
+            audit: retention.auditLogDays,
+            backups:
+              retention.backupDbDays === null
+                ? t('admin.notice.retentionNoBackups')
+                : t(
+                    retention.backupConfigured
+                      ? 'admin.notice.retentionBackups'
+                      : 'admin.notice.retentionBackupsNoDestination',
+                    { days: retention.backupDbDays },
+                  ),
+          })}
+        </p>
+      )}
       <form
         className="fd-form"
         onSubmit={(e) => {
@@ -829,7 +857,9 @@ function StorageAdmin() {
 
   return (
     <section className="fd-card" aria-labelledby="storage-title" data-testid="admin-storage">
-      <h2 id="storage-title">{t('admin.storage.title')}</h2>
+      <h2 id="storage-title" tabIndex={-1}>
+        {t('admin.storage.title')}
+      </h2>
       <p className="fd-hint">{t('admin.storage.explain')}</p>
       <ErrorAlert message={error} />
       {data && (
@@ -1024,17 +1054,31 @@ export function AdminPage() {
       </section>
     );
   }
+  return <AdminPanel />;
+}
+
+/** Panel con su índice de secciones (change 23): columna a la izquierda o pestañas en el móvil. */
+function AdminPanel() {
+  const { t } = useTranslation();
+  // Elemento (no ref) para que el índice monte sus observadores cuando ya existe el contenido.
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
   return (
-    <div className="fd-stack">
-      <h1 className="fd-page-title">{t('admin.title')}</h1>
-      <StatusAdmin />
-      <Invitations />
-      <Users />
-      <UsageAdmin />
-      <StorageAdmin />
-      <BackupsAdmin />
-      <ImportAdmin />
-      <NoticeEditor />
-    </div>
+    <AdminSignalsProvider>
+      <div className="fd-admin">
+        <AdminIndex content={content} />
+        <div className="fd-stack fd-admin__content" ref={setContent}>
+          <h1 className="fd-page-title">{t('admin.title')}</h1>
+          <StatusAdmin />
+          <Invitations />
+          <Users />
+          <UsageAdmin />
+          <StorageAdmin />
+          <BackupsAdmin />
+          <ImportAdmin />
+          <NoticeEditor />
+          <div data-admin-end aria-hidden="true" />
+        </div>
+      </div>
+    </AdminSignalsProvider>
   );
 }

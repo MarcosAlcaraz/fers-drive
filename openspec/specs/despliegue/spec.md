@@ -81,3 +81,57 @@ El Compose de ejemplo SHALL pasar al contenedor todas las variables de límites 
 #### Scenario: Peso de CPU por debajo de los vecinos
 - **WHEN** se despliega con el Compose de ejemplo sin fijar `FD_CPU_SHARES`
 - **THEN** el contenedor de la app tiene `cpu_shares` 512, menos que el valor por defecto de los demás contenedores (1024; en cgroup v2 con runc ≥ 1.3, `cpu.weight` ≈ 59 frente a 100)
+
+### Requirement: Montaje automático de discos etiquetados en el host
+El repositorio SHALL incluir un instalador idempotente del host con `--dry-run`, `--root`, `--status` y `--uninstall` que deje el directorio de discos como montaje compartido y monte cada sistema de archivos con etiqueta `FDRIVE-<nombre>` en `<dir>/<nombre>` con `nosuid,nodev,noexec,noatime`, ligado al dispositivo, sin entradas en fstab y sin que el arranque espere a un disco ausente. El contenedor MUST seguir sin capacidades ni dispositivos.
+
+#### Scenario: Raíz falsa
+- **WHEN** se ejecuta el instalador dos veces con `--root` y luego `--uninstall`
+- **THEN** la segunda pasada no cambia ningún archivo y la desinstalación no deja archivos, sin ejecutar `systemctl` ni `udevadm`
+
+### Requirement: Ayudante de discos que nunca formatea
+Un ayudante SHALL listar discos en solo lectura y etiquetarlos sin formatear, negándose con dispositivos montados o del disco del sistema; formatear MUST quedar como paso manual documentado.
+
+#### Scenario: Etiquetar el disco del sistema
+- **WHEN** se pide etiquetar una partición del disco que contiene `/`
+- **THEN** el ayudante se niega sin ejecutar nada
+
+### Requirement: Solo discos autorizados y ajenos a fstab
+El ayudante del host MUST montar solo sistemas de archivos cuyo UUID esté en la lista de autorizados, que añaden `fd-disk label` y `fd-disk allow` y quita `fd-disk forget`. Ni el ayudante ni `fd-disk` MUST tocar un dispositivo referenciado en `/etc/fstab` o `/etc/crypttab` por UUID, PARTUUID, LABEL, PARTLABEL o ruta.
+
+#### Scenario: Disco sin autorizar
+- **WHEN** se conecta un disco con etiqueta FDRIVE- cuyo UUID no está autorizado
+- **THEN** no se monta y el registro indica el comando `fd-disk allow`
+
+#### Scenario: Disco de fstab
+- **WHEN** se pide etiquetar o se conecta un disco que aparece en fstab por su etiqueta
+- **THEN** `fd-disk` se niega y el ayudante no lo monta
+
+### Requirement: Rutas del host de confianza
+El instalador MUST dejar el directorio de discos en root:root 0755 y negarse si él o un ancestro es un enlace, no es de root o es escribible por otros, o si tiene contenido distinto de subdirectorios vacíos. El ayudante MUST negarse a montar sobre un punto de montaje que sea un enlace, no sea de root o no esté vacío, y MUST cambiar el dueño de un disco nuevo solo tras comprobar que en el punto está montado ese dispositivo.
+
+#### Scenario: Punto de montaje enlace
+- **WHEN** el punto de montaje de un disco autorizado es un enlace simbólico
+- **THEN** el ayudante no monta nada
+
+#### Scenario: Nada montado tras systemd-mount
+- **WHEN** tras pedir el montaje no hay nada montado en el punto
+- **THEN** no se cambia el dueño de nada
+
+### Requirement: Discos de unidades de systemd y dispositivos virtuales
+El ayudante del host y `fd-disk` MUST NOT tocar un dispositivo que designe el `What=` de una unidad `.mount` de systemd (archivo, drop-in o unidad cargada, salvo las del propio directorio de discos), y MUST interpretar las especificaciones de fstab y crypttab con escapes octales, comillas, UUID sin distinguir mayúsculas e `ID=`. El ayudante MUST ignorar los dispositivos `loop`, `nbd`, `zram` y `ram`.
+
+#### Scenario: Unidad de montaje del sistema
+- **WHEN** un disco autorizado aparece en el `What=` de una unidad `.mount` de `/etc/systemd/system`
+- **THEN** el ayudante no lo monta y `fd-disk label` se niega
+
+#### Scenario: fstab con escapes
+- **WHEN** fstab nombra la partición por `PARTLABEL=pool\040part` y la partición se llama «pool part»
+- **THEN** el disco se considera del sistema y no se monta
+
+### Requirement: Reversión del dueño
+Tras cambiar el dueño de un disco nuevo, el ayudante MUST volver a comprobar que en el punto de montaje sigue montado ese dispositivo y, si no, MUST devolver el directorio a root 0755.
+
+#### Scenario: Desmontado justo después
+- **WHEN** el disco se desmonta entre el cambio de dueño y la comprobación
+- **THEN** el punto de montaje vuelve a root 0755 y el servicio termina con error

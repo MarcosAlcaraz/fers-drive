@@ -53,6 +53,12 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # Change 20 (D-039): scripts del host (instalador de discos y fd-disk), contra una raíz falsa.
+      - name: Host scripts (shellcheck and fake-root tests)
+        run: |
+          shellcheck deploy/host/install-disks.sh deploy/host/fd-disk deploy/host/fd-disk-mount deploy/host/test-host.sh
+          pnpm test:host
+
       - name: Typecheck
         run: pnpm typecheck
 

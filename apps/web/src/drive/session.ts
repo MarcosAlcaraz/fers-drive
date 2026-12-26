@@ -5,6 +5,7 @@
  * reciente, guardados en local cifrados con K_local.
  */
 import { getCrypto } from '../crypto/instance';
+import { watchUploadActivity } from '../native/uploads';
 import { ThumbnailService } from '../previews/thumbs';
 import { openMedia } from '../transfer/sw-bridge';
 import { UploadManager } from '../transfer/uploader';
@@ -68,6 +69,8 @@ export function driveSession(userId: string): DriveSession {
     indexer.start();
     void activity.load();
     const offComplete = manager.onComplete((node) => activity.record(node.id, 'upload'));
+    // Dentro de la app nativa: notificación de progreso de subidas (no-op en un navegador).
+    const offActivity = watchUploadActivity(manager);
     // Al ocultar la pestaña se guarda ya (la MK sigue en el worker mientras haya sesión).
     const onHide = () => {
       if (document.visibilityState === 'hidden') {
@@ -85,6 +88,7 @@ export function driveSession(userId: string): DriveSession {
       activity,
       dispose: () => {
         offComplete();
+        offActivity();
         if (typeof document !== 'undefined') {
           document.removeEventListener('visibilitychange', onHide);
         }

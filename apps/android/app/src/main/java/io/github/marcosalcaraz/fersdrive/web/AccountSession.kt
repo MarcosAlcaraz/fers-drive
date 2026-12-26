@@ -1,0 +1,197 @@
+package io.github.marcosalcaraz.fersdrive.web
+
+import android.annotation.SuppressLint
+import android.content.MutableContextWrapper
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.view.ViewGroup
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import io.github.marcosalcaraz.fersdrive.AppController
+import io.github.marcosalcaraz.fersdrive.BuildConfig
+import io.github.marcosalcaraz.fersdrive.account.Account
+import io.github.marcosalcaraz.fersdrive.bridge.BridgeHandler
+import io.github.marcosalcaraz.fersdrive.core.NavigationPolicy
+import java.io.ByteArrayInputStream
+
+/**
+ * El WebView vivo de una cuenta: perfil aislado, endurecimiento, política de navegación y puente.
+ * Se crea con un `MutableContextWrapper` para sobrevivir a la recreación de la actividad.
+ */
+// Los perfiles solo se usan si controller.multiProfile (WebViewFeature.MULTI_PROFILE).
+@SuppressLint("RequiresFeature")
+class AccountSession(
+    private val controller: AppController,
+    val account: Account,
+    val context: MutableContextWrapper,
+) {
+    val policy = NavigationPolicy(account.origin).also { it.turnstileOrigin = account.turnstileOrigin }
+    val bridge = BridgeHandler(controller, account.id, account.origin)
+    val webView: WebView = WebView(context)
+    @Volatile var uploading = false
+        private set
+
+    init {
+        if (controller.multiProfile) {
+            // Debe ir antes de cualquier otro uso del WebView.
+            val profile = ProfileStore.getInstance().getOrCreateProfile(account.profileName)
+            WebViewCompat.setProfile(webView, account.profileName)
+            // Las peticiones del service worker no pasan por el WebViewClient: misma política.
+            profile.serviceWorkerController.setServiceWorkerClient(
+                object : android.webkit.ServiceWorkerClient() {
+                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                        if (policy.allowRequest(request.url.toString(), false)) null else forbidden()
+                },
+            )
+        }
+        configure()
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(webView, JS_OBJECT, setOf(account.origin), bridge)
+        }
+        webView.loadUrl("${account.origin}/")
+    }
+
+    companion object {
+        const val JS_OBJECT = "fersDriveNative"
+        private val EMPTY = ByteArray(0)
+
+        fun forbidden() =
+            WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(EMPTY))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configure() {
+        webView.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        with(webView.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            setGeolocationEnabled(false)
+            safeBrowsingEnabled = true
+            mediaPlaybackRequiresUserGesture = true
+            userAgentString = "$userAgentString FersDriveAndroid/${BuildConfig.VERSION_NAME.substringBefore('+')}"
+        }
+        webView.webViewClient = Client()
+        webView.webChromeClient = Chrome()
+        webView.setDownloadListener { _, _, _, _, _ -> controller.onUnsupportedDownload() }
+    }
+
+    fun setUploading(active: Boolean) {
+        if (uploading == active) return
+        uploading = active
+        // Durante una subida larga, el renderer conserva su prioridad aunque no se vea.
+        webView.setRendererPriorityPolicy(
+            if (active) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND,
+            !active,
+        )
+    }
+
+    fun destroy() {
+        bridge.dispose()
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.stopLoading()
+        webView.webChromeClient = null
+        webView.destroy()
+    }
+
+    private inner class Client : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (!request.isForMainFrame) return !policy.allowRequest(request.url.toString(), false)
+            return when (policy.topLevel(request.url.toString())) {
+                NavigationPolicy.TopLevel.ALLOW -> false
+                NavigationPolicy.TopLevel.EXTERNAL -> {
+                    controller.openExternalNavigation(request.url.toString())
+                    true
+                }
+                NavigationPolicy.TopLevel.BLOCK -> true
+            }
+        }
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val url = request.url.toString()
+            val allowed = if (request.isForMainFrame) {
+                policy.topLevel(url) == NavigationPolicy.TopLevel.ALLOW
+            } else {
+                policy.allowRequest(url, false)
+            }
+            return if (allowed) null else forbidden()
+        }
+
+        override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            bridge.onNewDocument()
+            controller.setLoadError(account.id, false)
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) controller.setLoadError(account.id, true)
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            controller.onRendererGone(account.id)
+            return true
+        }
+    }
+
+    private inner class Chrome : WebChromeClient() {
+        override fun onShowFileChooser(
+            webView: WebView,
+            filePathCallback: ValueCallback<Array<Uri>>,
+            fileChooserParams: FileChooserParams,
+        ): Boolean = controller.showFileChooser(filePathCallback, fileChooserParams)
+
+        // Bloqueada, la web no puede sacar diálogos encima de la pantalla de bloqueo.
+        override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean =
+            cancelIfLocked(result)
+
+        override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean =
+            cancelIfLocked(result)
+
+        override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean =
+            cancelIfLocked(result)
+
+        override fun onJsPrompt(
+            view: WebView,
+            url: String?,
+            message: String?,
+            defaultValue: String?,
+            result: JsPromptResult,
+        ): Boolean = cancelIfLocked(result)
+
+        private fun cancelIfLocked(result: JsResult): Boolean {
+            if (!controller.lock.locked.value) return false
+            result.cancel()
+            return true
+        }
+
+        override fun onPermissionRequest(request: PermissionRequest) {
+            request.deny()
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback) {
+            callback.invoke(origin, false, false)
+        }
+    }
+}

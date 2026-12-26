@@ -140,10 +140,15 @@ export const startStorageJobRequestSchema = z
   })
   .strict();
 
-/** Estado de una ruta candidata (`FD_STORAGE_MOUNTS`) en el diagnóstico del asistente. */
+/**
+ * Estado de una ruta candidata en el diagnóstico del asistente: las de `FD_STORAGE_MOUNTS` y los
+ * subdirectorios de `FD_DISKS_ROOT` (change 20, D-039). `not_mounted`: el subdirectorio está en el
+ * mismo sistema de archivos que la raíz de discos (el disco no está montado): nunca se escribe ahí.
+ */
 export const storageCandidateStateSchema = z.enum([
   'ready',
   'missing',
+  'not_mounted',
   'not_directory',
   'not_writable',
   'denied',
@@ -162,11 +167,29 @@ export const storageCandidateSchema = z.object({
   totalBytes: z.number().nullable(),
   /** Ids de destinos en el mismo sistema de archivos (no aportan espacio ni redundancia). */
   sharesFilesystemWith: z.array(uuid),
+  /** De dónde sale: `FD_STORAGE_MOUNTS` (`mount`) o un subdirectorio de `FD_DISKS_ROOT` (`disk`). */
+  source: z.enum(['mount', 'disk']).default('mount'),
+  /** Solo `disk`: si es un punto de montaje (otro sistema de archivos que la raíz de discos). */
+  mounted: z.boolean().nullable().default(null),
 });
 export type StorageCandidate = z.infer<typeof storageCandidateSchema>;
 
+/** Prefijo de la etiqueta de los discos que el instalador del host monta solos (D-039). */
+export const DISK_LABEL_PREFIX = 'FDRIVE-';
+/**
+ * Nombre de un disco (subdirectorio de la raíz de discos y sufijo de su etiqueta): como mucho 9
+ * caracteres, lo que cabe en una etiqueta ext4 (16) tras `FDRIVE-`; en xfs (12) solo caben 5.
+ */
+export const DISK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,8}$/;
+/** Caracteres de nombre que caben tras `FDRIVE-` en una etiqueta xfs. */
+export const DISK_NAME_MAX_XFS = 5;
+
 export const storageWizardResponseSchema = z.object({
   candidates: z.array(storageCandidateSchema),
+  /** Raíz de discos dentro del contenedor (`FD_DISKS_ROOT`) o null si no está configurada. */
+  disksRoot: z.string().nullable().default(null),
+  /** Estado de la raíz de discos: `ok`, `missing` (no existe) o `not_responding`. */
+  disksRootState: z.enum(['ok', 'missing', 'not_responding']).nullable().default(null),
 });
 export type StorageWizard = z.infer<typeof storageWizardResponseSchema>;
 

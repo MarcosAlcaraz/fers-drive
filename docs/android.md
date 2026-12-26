@@ -1,0 +1,111 @@
+# App Android
+
+Cliente Android de Fer's Drive (`apps/android/`). Es una **capa nativa fina** en Kotlin: para cada cuenta (servidor + usuario) abre la propia interfaz web del servidor en un WebView. La web es el producto: la misma experiencia, las mismas funciones y el mismo cifrado de extremo a extremo (las claves nunca salen del documento web; la app no las ve). Lo nativo añade lo que un navegador no da:
+
+- elegir servidor y tener **varias cuentas** (incluso en el mismo servidor) con cambio instantáneo, sin cerrar sesión;
+- **compartir hacia la app** desde otras apps (fotos, documentos, texto);
+- **guardar, abrir con y compartir** archivos descifrados;
+- **bloqueo** con huella, cara o credencial del dispositivo;
+- **notificación de subida** en primer plano para subidas largas con la pantalla apagada;
+- **aviso de versiones nuevas** (nunca se instala nada en silencio).
+
+Requisitos: Android 8.0 (API 26) o posterior y un Android System WebView reciente. El proyecto Gradle no forma parte del workspace de pnpm.
+
+## Arquitectura
+
+| Pieza | Dónde | Qué hace |
+| --- | --- | --- |
+| Cuentas | `account/`, `settings/AppSettings.kt` | DataStore con id, origen, nombre, último estado de sesión (`session.changed`), fechas. Nunca contraseñas, claves ni cookies. |
+| Añadir servidor | `ui/AddServerScreen.kt`, `core/ServerUrl.kt`, `core/ServerProbe.kt` | Normaliza la URL a un origen `https://` (sin ruta, usuario ni puerto 443) y comprueba `GET /api/health` → `{status:'ok', version}`; avisa si el servidor es anterior a la versión mínima. Lee el origen dedicado de Turnstile de `/api/auth/config`. |
+| Perfiles aislados | `web/AccountSession.kt` | Un perfil de WebView por cuenta (`ProfileStore`, `WebViewFeature.MULTI_PROFILE`), con su nombre `acct-<id>`: cookies, localStorage e IndexedDB separados. Quitar una cuenta borra su perfil. |
+| Cambio instantáneo | `web/WebViewPool.kt` | LRU de 3 WebViews vivos; el resto se recrea al volver (la sesión sigue en su perfil). No se expulsa la cuenta activa ni una con una subida en curso. |
+| Puente | `bridge/` | `WebViewCompat.addWebMessageListener` con el objeto `fersDriveNative`, expuesto solo al origen exacto de la cuenta y atendido solo desde el documento de nivel superior. |
+| Bloqueo | `lock/AppLock.kt` | BiometricPrompt (biometría débil o credencial del dispositivo). Al abrir y tras 1/5/15 min en segundo plano (o solo al abrir). Mientras está bloqueada no se muestran los WebViews ni las pantallas nativas, no pasa ningún toque, la web no puede abrir diálogos ni empezar guardados, los selectores de «Abrir con»/«Compartir» y lo compartido esperan al desbloqueo, y Recientes no guarda miniatura (Android 13+; en Android 12 y anteriores se activa `FLAG_SECURE` mientras el bloqueo esté activado); el contenido sigue en memoria: es un control de acceso, no cifrado. |
+| Subidas | `upload/UploadService.kt` | Servicio en primer plano `dataSync` con progreso mientras la web informa de `upload.activity`. Se para al acabar, con el botón «Detener» de la notificación (que solo quita la notificación; la subida sigue mientras la app esté viva) o tras 2 minutos sin progreso. |
+| Actualizaciones | `update/UpdateChecker.kt` | Una vez al día como mucho, lista las releases del repositorio público y toma la más reciente con etiqueta `android-v*`; ofrece abrir su página. |
+
+Sin perfiles (WebView antiguo) la app usa un único perfil compartido: las cuentas de servidores distintos siguen separadas por origen, y no deja añadir una segunda cuenta del mismo servidor (compartirían la sesión). La app lo explica y propone actualizar Android System WebView. Quitar una cuenta vacía primero sus cookies y su almacenamiento y después borra su perfil (con reintentos; si sigue en uso, se borra al siguiente arranque). No cierra la sesión en el servidor: queda caducar o revocarla desde «Sesiones activas» de la web.
+
+### Endurecimiento del WebView
+
+- JavaScript y DOM storage activados; sin acceso a `file://` ni `content://` desde la web; contenido mixto prohibido; sin `addJavascriptInterface`; sin ventanas nuevas ni geolocalización; permisos de cámara/micrófono denegados.
+- **Navegación**: solo el origen de la cuenta en el nivel superior. El origen del widget de Turnstile y `https://challenges.cloudflare.com` solo dentro de iframes. Cualquier otra navegación de nivel superior (https, http, mailto) se abre en el navegador del sistema; `intent:`, `javascript:`, `file:` y similares se bloquean. Toda petición a otro origen se corta en `shouldInterceptRequest` y, para el service worker, en un `ServiceWorkerClient` por perfil (defensa en profundidad además de la CSP del servidor).
+- Safe Browsing activado; sin métricas del WebView; solo HTTPS con las autoridades del sistema (`network_security_config.xml`); sin copia de seguridad en la nube ni transferencia entre dispositivos.
+- User agent con el sufijo ` FersDriveAndroid/<versionName>` (semver), que la web usa para detectar la app.
+- `<input type=file>` abre el selector del sistema (varios archivos si la web lo pide). Una descarga que no pase por el puente muestra un aviso.
+- Atrás: historial de la web y luego salir. Rotación sin recargar (`configChanges`) y, tras la muerte del proceso, se vuelve a la cuenta activa.
+- Opción «Impedir capturas de pantalla» (`FLAG_SECURE`, desactivada por defecto).
+
+## Puente nativo (contrato v1)
+
+Contrato fijo compartido con la web (lado web: `apps/web/src/native/`, descrito en [puente-nativo.md](puente-nativo.md)). Mensajes JSON en cadenas:
+
+- petición web→nativo: `{v:1, id, type, ...}`; respuesta: `{v:1, id, ok:true, result}` o `{v:1, id, ok:false, error:{code}}`;
+- evento nativo→web: `{v:1, type:'event', event, ...}`.
+
+La app valida todo de forma estricta (tipo conocido, solo los campos esperados, tamaños acotados; un mensaje de más de 1 000 000 caracteres o sin `id` válido se descarta; anidamiento JSON de más de 4 niveles, como mucho 8 peticiones de archivos en curso por cuenta) y nunca registra nombres, usuarios ni contenidos.
+
+| Tipo | Campos | Respuesta / efecto |
+| --- | --- | --- |
+| `hello` | — | `{appVersion, platform:'android', features:[...]}`; desde aquí la app puede mandar eventos |
+| `save.begin` | `name`, `mime`, `size`, `mode: download\|open\|share` | `{handle}` |
+| `save.chunk` | `handle`, `seq`, `dataB64` (≤ 512 KiB de claro) | acuse; rechaza huecos en `seq` o pasar de `size` |
+| `save.end` / `save.abort` | `handle` | `{ok:true}` / borra lo parcial |
+| `accounts.open` | — | muestra el selector de cuentas |
+| `session.changed` | `state: signed_in\|signed_out`, `username?`, `serverName?` | actualiza la tarjeta de la cuenta |
+| `upload.activity` | `active`, `done`, `total` | inicia, actualiza o para la notificación de subida |
+| `incoming.read` | `token`, `offset`, `length ≤ 512 KiB` | `{dataB64, eof}` |
+| `incoming.done` | `batch` | libera el lote compartido |
+| `external.open` | `url` (solo https) | abre el navegador del sistema |
+| evento `incoming.files` | `batch`, `files:[{token, name, mime, size}]` | lote compartido desde otra app (tras `hello`) |
+
+`download` escribe en Descargas (MediaStore en Android 10+, carpeta pública con permiso en 8-9) con el nombre saneado. En Android 8-9, si falta el permiso, `save.begin` responde `permission_required` al momento y la app lo pide aparte (ninguna petición espera a un diálogo); `save.begin` sin respuesta en 25 s se aborta. Peticiones que abren cosas (`external.open`, `accounts.open`) y las navegaciones externas: como mucho una por segundo (`rate_limited`); `session.changed` se aplica como mucho una vez por segundo, siempre el último estado. `open` y `share` escriben en la caché y lanzan `ACTION_VIEW`/`ACTION_SEND` con un `FileProvider` y un selector; esos temporales se borran al arrancar y a los 10 minutos. Como mucho 4 guardados a la vez por cuenta; uno inactivo 5 minutos o interrumpido por una recarga se aborta.
+
+Compartir hacia la app: `ACTION_SEND` y `ACTION_SEND_MULTIPLE` de cualquier tipo (hasta 200 archivos; un texto se sube como `.txt`). Si hay varias cuentas se pregunta a cuál (por defecto, la activa); la app cambia a ella y manda `incoming.files` cuando la web ha dicho `hello`. Tokens y lotes aleatorios, de un solo lote; el permiso sobre las URI dura lo que la actividad que recibió el intent. Un lote solo se vuelve a mandar (tras una recarga) si la web aún no ha leído nada de él. Si el tamaño que declara el proveedor no coincide con lo que hay, la lectura falla con `size_mismatch` en vez de truncar el archivo. Nunca se aceptan URI del propio `FileProvider` de la app.
+
+## Compilar
+
+Requisitos: JDK 17 o posterior (probado con 21) y el SDK de Android (plataforma `android-37.2`, build-tools 37). Con `ANDROID_HOME` definido o un `local.properties` con `sdk.dir=…`:
+
+```bash
+cd apps/android
+./gradlew :app:testDebugUnitTest :app:lintDebug   # pruebas JVM y lint
+./gradlew :app:assembleDebug                      # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease                    # app/build/outputs/apk/release/
+```
+
+La versión se fija con `-PfdVersionName=x.y.z -PfdVersionCode=N` (por defecto `0.2.0`/1). El build de depuración usa el id `io.github.marcosalcaraz.fersdrive.debug`, así que convive con el de release.
+
+### Firma
+
+El release se firma solo si se indica un archivo de propiedades con `storeFile`, `storePassword`, `keyAlias` y `keyPassword`, por la variable de entorno `FD_ANDROID_KEYSTORE_PROPERTIES` o por la propiedad de Gradle `fdKeystoreProperties` (por ejemplo en el `gradle.properties` de tu usuario, fuera del repositorio). El build no tiene ninguna ruta por defecto: sin ninguna de las dos sale sin firmar. El almacén de claves y sus contraseñas **nunca** van al repositorio (`.gitignore` excluye `*.jks`, `*.keystore` y `keystore.properties`).
+
+Quien distribuya su propia compilación debe usar su propia clave y su propio `applicationId`: una APK firmada con otra clave no puede actualizar la app instalada.
+
+## CI y publicación
+
+- `.github/workflows/android.yml`: en PR y push que toquen `apps/android/`, verifica el `gradle-wrapper.jar`, ejecuta las pruebas, la lint y construye debug y release sin firmar; sube la APK de depuración como artefacto.
+- `.github/workflows/android-release.yml`: con una etiqueta `android-v<x.y.z>` y solo si la variable del repositorio `FD_PUBLISH_ANDROID` es `true`, construye la release firmada con los secretos `ANDROID_KEYSTORE_B64` (el `.jks` en base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` y `ANDROID_KEY_PASSWORD`, y la adjunta (con su SHA-256) a una GitHub Release. `versionCode = mayor·100000 + menor·100 + parche`.
+
+El aviso de actualizaciones de la app consulta las releases `android-v*` del repositorio de referencia (`UPDATE_REPO` en `app/build.gradle.kts`); una distribución propia debe cambiarlo o dejarlo vacío para desactivarlo.
+
+## Prueba manual en un teléfono
+
+Las pruebas automáticas cubren la lógica sin dispositivo (validación del puente, URLs, trozos, navegación, versiones, cuentas). Lo que depende del WebView y del sistema se prueba a mano con la APK instalada (el servidor necesita la web con el puente, change `21-web-movil`):
+
+1. **Añadir servidor**: escribir el dominio sin `https://` → muestra «Fer's Drive x.y.z»; probar también `http://…` (rechazado) y un dominio que no sea Fer's Drive (aviso).
+2. **Login con Turnstile**: iniciar sesión; el widget se resuelve dentro de la página y no se abre el navegador. Cerrar la app y volver: la sesión sigue.
+3. **Cuentas**: añadir una segunda cuenta en el mismo servidor y otra en un servidor distinto; cambiar entre ellas desde el selector (y desde el botón de cuentas de la web) sin cerrar sesión; cada una ve solo sus archivos; renombrar y quitar una (pide confirmación; al volver a añadirla pide login).
+4. **Compartir una foto hacia la app**: desde la galería, Compartir → Fer's Drive → elegir cuenta → la web sube la foto; probar también varias fotos y un texto.
+5. **Descargar**: guardar un archivo → aparece en Descargas con su nombre y se abre bien.
+6. **Abrir con / Compartir**: abrir un PDF con otra app y compartir una imagen por otra app; a los 10 minutos (o al reiniciar la app) no quedan temporales.
+7. **Subir desde la web**: botón de subir → selector del sistema con varios archivos.
+8. **Bloqueo**: activado por defecto; al abrir pide huella o PIN; con 1 minuto, salir 2 minutos y volver → bloqueada y sin contenido visible; cancelar el diálogo deja la pantalla de bloqueo.
+9. **Subida larga con la pantalla apagada**: subir un archivo de varios GB, apagar la pantalla 10 minutos → la notificación «Subiendo a Fer's Drive» sigue y la subida termina.
+10. **Enlaces externos**: «Código fuente» del pie abre el navegador; atrás vuelve por el historial de la web y luego sale.
+11. **Ajustes**: idioma inglés/español, «Impedir capturas» (la captura sale negra), acerca de con licencia, atribución y código fuente.
+12. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
+
+## Licencia
+
+AGPLv3 o posterior con el término 7(b): los ajustes muestran la licencia, la atribución «Fer's Drive, por Fernando Alcaraz» (enlazada a <https://github.com/MarcosAlcaraz>) y el enlace al código fuente. El icono es propio (derivado del logo de la web); no hay recursos de Google más allá de los componentes Material.

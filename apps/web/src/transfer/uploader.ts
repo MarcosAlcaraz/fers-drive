@@ -53,13 +53,32 @@ export interface UploadTask {
 export type UploadTarget =
   { kind: 'new'; parentId: string; name: string } | { kind: 'version'; nodeId: string };
 
+/**
+ * Archivo que no es un `File` del navegador (change 21: compartido desde la app nativa). Se lee por
+ * rangos al cifrar cada grupo de trozos, sin cargarlo entero en memoria.
+ */
+export interface RemoteFile {
+  readonly remote: true;
+  readonly name: string;
+  readonly size: number;
+  readonly type: string;
+  readonly lastModified: number;
+  /** Bytes `[start, end)` del archivo. */
+  readRange(start: number, end: number): Promise<Blob>;
+}
+
+export type UploadFile = File | RemoteFile;
+
+export const isRemoteFile = (f: UploadFile): f is RemoteFile =>
+  (f as Partial<RemoteFile>).remote === true;
+
 export interface UploadRequest {
-  file: File;
+  file: UploadFile;
   target: UploadTarget;
 }
 
 interface Job extends UploadTask {
-  file: File | null;
+  file: UploadFile | null;
   target: UploadTarget;
   upload: UploadState | null;
   cvk: KeyHandle | null;
@@ -181,10 +200,14 @@ export class UploadManager {
     return this.jobs.find((j) => j.id === id);
   }
 
-  enqueue(requests: UploadRequest[]): void {
+  /** Encola las subidas y devuelve sus ids (para seguirlas, p. ej. un lote compartido). */
+  enqueue(requests: UploadRequest[]): string[] {
+    const ids: string[] = [];
     for (const r of requests) {
+      const id = newId();
+      ids.push(id);
       this.jobs.push({
-        id: newId(),
+        id,
         name: r.target.kind === 'new' ? r.target.name : r.file.name,
         size: r.file.size,
         sent: 0,
@@ -204,6 +227,12 @@ export class UploadManager {
     }
     this.emit();
     this.pump();
+    return ids;
+  }
+
+  /** Estado de una subida (o undefined si ya no está en la lista). */
+  statusOf(id: string): UploadStatus | undefined {
+    return this.job(id)?.status;
   }
 
   /** Recupera las subidas sin terminar de sesiones anteriores (requiere el árbol sincronizado). */
@@ -445,13 +474,15 @@ export class UploadManager {
       job.sent = job.size;
       const finished = job.upload!;
       job.upload = null;
-      if (this.afterComplete && job.cvk && job.file) {
+      // Un archivo remoto (app nativa) no se relee para las miniaturas: se generan bajo demanda.
+      if (this.afterComplete && job.cvk && job.file && !isRemoteFile(job.file)) {
+        const file = job.file;
         const cvk = job.cvk;
         job.cvk = null;
         void this.afterComplete({
-          file: job.file,
+          file,
           node: done.node,
-          name: job.target.kind === 'new' ? job.target.name : job.file.name,
+          name: job.target.kind === 'new' ? job.target.name : file.name,
           versionId: finished.versionId,
           blobId: finished.blobId,
           cvk,
@@ -591,15 +622,31 @@ export class UploadManager {
         }
       }
     })(this);
-    const encrypt = (g: readonly [number, number]) =>
-      getCrypto().call('encryptFileChunks', {
+    const encrypt = async (g: readonly [number, number]) => {
+      if (!isRemoteFile(file)) {
+        return getCrypto().call('encryptFileChunks', {
+          cvk: job.cvk!,
+          blobId: upload.blobId,
+          file,
+          from: g[0],
+          count: g[1],
+          totalChunks: upload.totalChunks,
+        });
+      }
+      // Remoto: solo los bytes de este grupo, con su posición y el tamaño total.
+      const offset = g[0] * UPLOAD_CHUNK_BYTES;
+      const end = Math.min(file.size, (g[0] + g[1]) * UPLOAD_CHUNK_BYTES);
+      const part = await file.readRange(offset, end);
+      return getCrypto().call('encryptFileChunks', {
         cvk: job.cvk!,
         blobId: upload.blobId,
-        file,
+        file: part,
+        base: { offset, size: file.size },
         from: g[0],
         count: g[1],
         totalChunks: upload.totalChunks,
       });
+    };
     let current = groups.next();
     let pending = current.done ? null : encrypt(current.value);
     while (!current.done && pending) {

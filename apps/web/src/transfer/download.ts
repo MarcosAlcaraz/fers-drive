@@ -1,7 +1,8 @@
 /**
  * Descargas (change 05, docs/criptografia.md §2.12). El worker pide el blob cifrado por rangos,
  * verifica la cabecera y descifra; aquí se monta un `ReadableStream` en claro que va a un destino:
- * File System Access (Chromium), un stream servido por el Service Worker, o un Blob (≤ 1 GB).
+ * File System Access (Chromium), un stream servido por el Service Worker, o un Blob (≤ 1 GB); dentro
+ * de la app nativa (change 21), la propia app por el puente (`native/transfer.ts`).
  * Varios archivos o una carpeta → zip generado en el navegador en streaming (`client-zip`).
  */
 import { makeZip, predictLength } from 'client-zip';
@@ -9,6 +10,8 @@ import { type FileVersion, fromBase64Url } from '@fers-drive/shared';
 import { getCrypto } from '../crypto/instance';
 import type { BlobSource, KeyHandle, VersionInfo } from '../crypto/protocol';
 import { keepBothName, safeName } from '../drive/naming';
+import { NativeError, type NativeSaveMode } from '../native/bridge';
+import { nativeSave, nativeSaveAvailable } from '../native/transfer';
 import { swDownload, swAvailable, supportsTransferableStreams } from './sw-bridge';
 
 /** Lectura de claro por petición: 4 trozos de 1 MiB. */
@@ -179,7 +182,8 @@ function plainStream(
   return Object.assign(stream, { ready: readyPromise });
 }
 
-export type SaveMode = 'fsa' | 'sw' | 'blob';
+export type SaveMode = 'fsa' | 'sw' | 'blob' | 'native';
+export type { NativeSaveMode };
 
 interface SavePickerWindow {
   showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<{
@@ -188,13 +192,14 @@ interface SavePickerWindow {
 }
 
 /**
- * Destino según el navegador: File System Access si existe; si no, el Service Worker (si controla
- * la página y admite streams transferibles); si no, Blob. `localStorage['fd.saveMode']` lo fuerza
- * (pruebas y diagnóstico).
+ * Destino según el navegador: la app nativa si la web corre dentro de ella; si no, File System
+ * Access si existe; si no, el Service Worker (si controla la página y admite streams
+ * transferibles); si no, Blob. `localStorage['fd.saveMode']` lo fuerza (pruebas y diagnóstico).
  */
 export function pickSaveMode(): SaveMode {
   const forced = globalThis.localStorage?.getItem('fd.saveMode');
   if (forced === 'fsa' || forced === 'sw' || forced === 'blob') return forced;
+  if (nativeSaveAvailable()) return 'native';
   if (typeof (window as SavePickerWindow).showSaveFilePicker === 'function') return 'fsa';
   if (swAvailable() && supportsTransferableStreams()) return 'sw';
   return 'blob';
@@ -207,13 +212,39 @@ export class SaveError extends Error {
   }
 }
 
+export interface SaveOptions {
+  /** Tipo MIME (para la app nativa). */
+  mime?: string;
+  /** En la app nativa: guardar en Descargas, abrir con otra app o compartir. */
+  nativeMode?: NativeSaveMode;
+}
+
 /** Guarda un stream en claro como archivo descargado. */
 export async function saveStream(
   name: string,
   size: number | null,
   makeStream: () => ReadableStream<Uint8Array>,
   mode: SaveMode = pickSaveMode(),
+  opts: SaveOptions = {},
 ): Promise<SaveMode> {
+  if (mode === 'native') {
+    const stream = makeStream();
+    // Como con el Service Worker: nada llega a la app si la cabecera no se verifica.
+    if ('ready' in stream) await (stream as PlainStream).ready;
+    try {
+      await nativeSave(
+        { name, mime: opts.mime ?? 'application/octet-stream', size: size ?? 0 },
+        stream,
+        opts.nativeMode ?? 'download',
+      );
+    } catch (error) {
+      if (error instanceof NativeError && error.code === 'cancelled') {
+        throw new SaveError('save_cancelled');
+      }
+      throw error;
+    }
+    return mode;
+  }
   if (mode === 'fsa') {
     let handle;
     try {
@@ -260,6 +291,8 @@ export interface DownloadOptions {
    * En los demás modos el error llega como rechazo de la promesa.
    */
   onError?: (error: unknown) => void;
+  /** En la app nativa: descargar (por defecto), abrir con otra app o compartir. */
+  nativeMode?: NativeSaveMode;
 }
 
 /** Descarga un archivo descifrándolo en streaming. */
@@ -277,6 +310,7 @@ export async function downloadFile(
       file.size,
       () => file.stream(mode === 'sw' ? opts.onError : undefined),
       mode,
+      { mime: file.meta.mime ?? 'application/octet-stream', nativeMode: opts.nativeMode },
     );
   } catch (error) {
     await file.close();
@@ -358,5 +392,8 @@ export async function downloadZip(
       yield { name: i.path, input: opened.stream(), size: i.size, lastModified: i.lastModified };
     }
   }
-  return saveStream(zipName, length, () => makeZip(entries(), { length }), mode);
+  return saveStream(zipName, length, () => makeZip(entries(), { length }), mode, {
+    mime: 'application/zip',
+    nativeMode: opts.nativeMode,
+  });
 }

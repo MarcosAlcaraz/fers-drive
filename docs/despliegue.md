@@ -195,9 +195,47 @@ Montar discos es tarea del operador; la app solo lee la ruta indicada.
 
 Una llamada colgada en el kernel (disco que no responde) no se puede cancelar: si el disco se queda colgado, desmóntalo y reinicia el contenedor de la app.
 
-## Añadir un disco al pool
+## Discos automáticos (recomendado)
 
-La app nunca monta, formatea ni toca discos.
+Con una instalación de una sola vez en el host, un disco con la etiqueta `FDRIVE-<nombre>` se monta solo al conectarlo y aparece en **Admin → Almacenamiento → Asistente**: sin editar archivos ni recrear el contenedor. El contenedor sigue sin privilegios (`cap_drop: ALL`, sin acceso a dispositivos): **la app nunca monta, etiqueta ni formatea discos**; lo hace el host.
+
+Cómo funciona: el host monta cada disco en `<dir>/<nombre>` (por defecto `/srv/fdrive-disks`); ese directorio es un montaje compartido y el contenedor lo ve en `/disks` con propagación `rslave`, así que los discos que se montan o desmontan después aparecen y desaparecen solos. La app (`FD_DISKS_ROOT=/disks`) ofrece cada subdirectorio, pero **solo si es un punto de montaje** (otro sistema de archivos que `/disks`): un disco desconectado deja un directorio vacío del disco del sistema, que sale «Sin montar» y donde nunca se escribe (además es de root y 0755, y cada destino lleva su marcador `.fers-drive-target`).
+
+1. **Instalar la parte del host** (systemd y udev; una vez). Primero mira qué haría y el estado actual, sin cambiar nada:
+   ```bash
+   sudo deploy/host/install-disks.sh --status     # solo lectura
+   deploy/host/install-disks.sh --dry-run          # lo que escribiría y ejecutaría
+   sudo deploy/host/install-disks.sh               # instala (idempotente)
+   ```
+   El directorio de discos debe ser nuevo (o tener solo subdirectorios vacíos), queda siempre en root:root 0755 y ni él ni sus ancestros pueden ser enlaces o escribibles por otros usuarios. Instala una unidad `.mount` que monta el directorio de discos sobre sí mismo con propagación compartida, una regla udev que, para cada sistema de archivos con etiqueta `FDRIVE-*`, arranca `fd-disk-mount@<dispositivo>.service`, el ayudante que, si el disco está autorizado, lo monta con `systemd-mount` (`nosuid,nodev,noexec,noatime`), y la orden `fd-disk`. No toca `/etc/fstab`: el arranque nunca espera a un disco que falta, y al desconectar un disco su montaje se quita solo. Opciones: `--disks-dir`, `--uid`/`--gid` (dueño de un disco nuevo y vacío al montarlo la primera vez; 1000 = usuario `node` de la imagen) y `--uninstall`.
+2. **Activarlo en Compose**, en el `.env`:
+   ```bash
+   FD_DISKS_DIR=/srv/fdrive-disks
+   COMPOSE_FILE=docker-compose.example.yml:deploy/compose.disks.yml
+   ```
+   y `docker compose up -d app` (recrea la app una vez). Sin estas líneas todo sigue como antes. Si usas `-f`, añade `-f deploy/compose.disks.yml`.
+3. **Etiquetar el disco** (no borra nada; se niega con discos montados o del sistema):
+   ```bash
+   sudo fd-disk list                       # solo lectura: dispositivo, sistema de archivos, etiqueta, tamaño
+   sudo fd-disk label /dev/sdX1 disco1     # pide confirmación; --dry-run solo muestra la orden
+   sudo fd-disk allow /dev/sdX1            # en vez de label, si ya tiene etiqueta FDRIVE-<nombre>
+   ```
+   **Solo se montan los discos autorizados**: `label` y `allow` anotan el UUID del sistema de archivos en `/etc/fers-drive/disks.allow` (`fd-disk forget` lo quita). Un disco que aparece en `/etc/fstab`, `/etc/crypttab` o en una unidad `.mount` de systemd (sistema, otros discos del host) nunca se etiqueta ni se monta aquí, y reemplazar una etiqueta que no sea `FDRIVE-*` exige `--force`. La lista no es autenticación: evita montar discos por error, pero quien tenga acceso físico y conozca un UUID autorizado puede imitarlo. Sistemas de archivos admitidos: ext4, xfs y btrfs. El nombre: minúsculas, números, `-` y `_`, hasta 9 caracteres (5 en xfs).
+4. **Conectarlo**: se monta en `/srv/fdrive-disks/disco1` y el asistente lo muestra «Listo para añadir» con su espacio. Añádelo, elige el modo del pool (repartir, espejo o llenar en orden), revisa el plan y aplícalo con contraseña + TOTP.
+
+> **Formatear es aparte y BORRA TODO EL DISCO.** `fd-disk` nunca formatea. Solo con un disco nuevo o que quieras vaciar, y tras comprobar tres veces el dispositivo con `fd-disk list` (un error aquí borra otro disco, incluido el del sistema):
+>
+> ```bash
+> sudo mkfs.ext4 -L FDRIVE-disco1 /dev/sdX1    # ⚠ DESTRUCTIVO: borra todo lo que hay en /dev/sdX1
+> ```
+>
+> Un disco recién formateado y vacío pasa al uid de la app al montarlo la primera vez. Un disco con datos no se toca: el asistente lo muestra «Sin permiso de escritura»; crea dentro una carpeta del uid 1000 y usa la alternativa manual de abajo, o vacíalo.
+
+Un espejo exige discos físicos distintos: dos particiones del mismo disco cuentan como sistemas de archivos distintos, pero fallan juntas (`lsblk -no PKNAME /dev/sdX1` muestra el disco físico).
+
+## Añadir un disco a mano (alternativa)
+
+Sigue funcionando para rutas que no estén bajo la raíz de discos.
 
 1. Diagnóstico de solo lectura:
    ```bash
@@ -209,9 +247,11 @@ La app nunca monta, formatea ni toca discos.
    Un espejo en el mismo disco físico (aunque sean particiones distintas) no protege de nada.
 2. Monta la partición con `nosuid,nodev,noexec` (en `/etc/fstab` por `UUID=` con `nofail`) y crea un directorio dedicado: `sudo install -d -o 1000 -g 1000 -m 700 /media/disco2/fers-drive`.
 3. Override: `- /media/disco2/fers-drive:/disks/disco2`; en `.env`: `FD_STORAGE_MOUNTS=disco2=/disks/disco2`. `dc up -d app`.
-4. **Admin → Almacenamiento → Asistente de configuración**: añade el disco, elige el modo del pool (repartir, espejo o llenar en orden), revisa el plan y aplícalo con contraseña + TOTP.
+4. **Admin → Almacenamiento → Asistente de configuración**: añade el disco, elige el modo del pool, revisa el plan y aplícalo con contraseña + TOTP.
 
-Si un disco se desconecta, sus archivos dejan de leerse (salvo copia en espejo) y las migraciones lo saltan y reintentan; al volver a montarlo en la misma ruta, el marcador `.fers-drive-target` lo identifica. Nunca borres el marcador ni copies a mano entre destinos.
+Si un disco se desconecta, sus archivos dejan de leerse (salvo copia en espejo) y las migraciones lo saltan y reintentan; al volver a montarlo en la misma ruta (con los discos automáticos, al reconectarlo), el marcador `.fers-drive-target` lo identifica. Nunca borres el marcador ni copies a mano entre destinos.
+
+**Primera instalación**: mientras haya un solo destino y ningún archivo, el panel de almacenamiento propone «Elige dónde guardar los archivos»: quedarte con `/data/storage` o elegir un disco detectado en el asistente (añádelo y deja solo ese disco en el pool). Desaparece al descartarlo o en cuanto hay datos.
 
 ## Convivir con otros servicios
 

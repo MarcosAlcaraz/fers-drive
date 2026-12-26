@@ -227,6 +227,93 @@ test('modo «solo admin»: cierra y reabre con un mensaje', async ({ browser }) 
   await ctx.close();
 });
 
+/** Espera a que `.fd-main` deje de desplazarse (desplazamientos suaves en curso). */
+async function scrollIdle(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const main = document.querySelector('.fd-main')!;
+        let last = -1;
+        let still = 0;
+        const tick = () => {
+          still = main.scrollTop === last ? still + 1 : 0;
+          last = main.scrollTop;
+          if (still >= 10) resolve();
+          else requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+  );
+}
+
+/** Desplaza `.fd-main` con la rueda (como el usuario) hasta dejar `selector` a `offset` px de arriba. */
+async function wheelTo(page: Page, selector: string, offset: number) {
+  await scrollIdle(page);
+  const main = (await page.locator('.fd-main').boundingBox())!;
+  await page.mouse.move(main.x + main.width / 2, main.y + main.height / 2);
+  const top = await page.locator(selector).evaluate((el) => el.getBoundingClientRect().top);
+  await page.mouse.wheel(0, top - main.y - offset);
+  await scrollIdle(page);
+}
+
+test('índice del panel: clic, sección activa al desplazarse, enlace profundo y puntos', async () => {
+  await root.goto('/admin');
+  const index = root.getByTestId('admin-index');
+  const link = (slug: string) => root.getByTestId(`admin-index-${slug}`);
+  await expect(index.getByRole('link')).toHaveCount(8);
+  await expect(link('estado')).toHaveAttribute('aria-current', 'location');
+  // Columna propia a la izquierda del contenido.
+  const nav = (await index.boundingBox())!;
+  const content = (await root.locator('.fd-admin__content').boundingBox())!;
+  expect(nav.x + nav.width).toBeLessThanOrEqual(content.x);
+  // Puntos: el aviso por defecto tiene marcadores (error) y no hay destino de respaldo (ámbar).
+  await expect(root.getByTestId('admin-index-dot-estado')).toHaveAttribute('data-level', 'error');
+  await expect(link('estado')).toHaveAccessibleName(/Estado y seguridad.*errores/);
+  await expect(root.getByTestId('admin-index-dot-respaldos')).toHaveAttribute('data-level', 'warn');
+  await expect(link('respaldos')).toHaveAccessibleName(/Respaldos.*ningún destino/);
+  await expect(root.getByTestId('admin-index-dot-usuarios')).toHaveCount(0);
+
+  // Clic: hash, foco en el título, sección activa y el índice sigue a la vista (fijo).
+  await link('respaldos').click();
+  await expect(root).toHaveURL(/\/admin#respaldos$/);
+  await expect(root.locator('#backups-title')).toBeFocused();
+  await scrollIdle(root);
+  if (process.env.FD_SCREENS) {
+    await root.screenshot({ path: `${process.env.FD_SCREENS}/admin-index-desktop.png` });
+  }
+  await expect(root.locator('#backups-title')).toBeInViewport();
+  await expect(link('respaldos')).toHaveAttribute('aria-current', 'location');
+  await expect(link('estado')).not.toHaveAttribute('aria-current');
+  await expect(index).toBeInViewport();
+  // Con el teclado: Tab hasta un enlace del índice e Intro.
+  await link('invitaciones').focus();
+  await root.keyboard.press('Enter');
+  await expect(root.locator('#inv-title')).toBeFocused();
+  await expect(root).toHaveURL(/\/admin#invitaciones$/);
+
+  // Desplazarse con la rueda: el título que entra en el tercio superior pasa a ser el activo.
+  await wheelTo(root, '#users-title', 120);
+  await expect(link('usuarios')).toHaveAttribute('aria-current', 'location');
+  await wheelTo(root, '#storage-title', 120);
+  await expect(link('almacenamiento')).toHaveAttribute('aria-current', 'location');
+  // Al final de la página, la última sección (aunque su título no llegue arriba).
+  await root.mouse.wheel(0, 100_000);
+  await expect(link('aviso')).toHaveAttribute('aria-current', 'location');
+
+  // Enlace profundo en una carga nueva (las secciones de arriba cargan después).
+  await root.goto('about:blank');
+  await root.goto('/admin#respaldos');
+  await expect(link('respaldos')).toHaveAttribute('aria-current', 'location');
+  await expect(root.getByTestId('admin-backups')).toBeVisible();
+  await expect(root.getByTestId('storage-used')).toBeVisible();
+  await root.waitForLoadState('networkidle');
+  await expect(root.locator('#backups-title')).toBeInViewport();
+  const title = await root
+    .locator('#backups-title')
+    .evaluate((el) => el.getBoundingClientRect().top);
+  expect(title).toBeLessThan(900 / 3);
+});
+
 test('«Acerca de»: versión, licencia y créditos', async () => {
   await tere.getByTestId('about-link').click();
   await expect(tere.getByTestId('about-version')).not.toContainText('…');

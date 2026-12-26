@@ -153,3 +153,25 @@ El bloqueo por nombre de usuario MUST no aplicarse a un navegador con la cookie 
 #### Scenario: Límites de ritmo
 - **WHEN** el integrador ejecuta `locks clear --all`
 - **THEN** en ≤ 10 s se borran todos los contadores, también los de ritmo por IP
+
+### Requirement: Retención de los registros técnicos
+Las filas de la auditoría de seguridad MUST purgarse en el mantenimiento periódico cuando superen `FD_AUDIT_RETENTION_DAYS` días (por defecto 90, nunca menos de 7), por lotes acotados y sin bloquear las escrituras nuevas. La purga MUST NOT alterar los bloqueos por intentos fallidos, el contador de intentos fallidos del usuario ni el reconocimiento de dispositivos.
+
+#### Scenario: Filas antiguas
+- **WHEN** el mantenimiento corre con filas de la auditoría más antiguas que el plazo y otras más recientes
+- **THEN** se borran las antiguas y se conservan las recientes
+
+#### Scenario: Muchas filas
+- **WHEN** hay más filas antiguas de las que caben en una pasada
+- **THEN** se borran las más antiguas por lotes y el resto en las pasadas siguientes
+
+#### Scenario: Cuenta bloqueada
+- **WHEN** se purga toda la auditoría mientras una cuenta está bloqueada por intentos fallidos
+- **THEN** el bloqueo sigue vigente y el usuario sigue viendo sus intentos fallidos al entrar
+
+### Requirement: Plazos de conservación junto al aviso
+El panel de admin SHALL mostrar junto al editor del aviso de privacidad los días que se conservan los registros técnicos y los días de retención de los respaldos de la BD según la configuración de respaldos, indicando si hay un destino de respaldo habilitado.
+
+#### Scenario: Editar el aviso
+- **WHEN** el admin abre el editor del aviso con respaldos configurados
+- **THEN** ve «registros técnicos: N días · respaldos de la BD: M días (configurado)» con los valores de la configuración

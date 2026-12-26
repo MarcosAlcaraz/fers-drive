@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { toBase64Url } from '@fers-drive/shared';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashAuthKey, randomToken } from '../src/auth/primitives.js';
 import { encryptTotpSecret, generateTotp, newTotpSecret } from '../src/auth/totp.js';
 import { BackupService } from '../src/backup/service.js';
@@ -140,6 +140,18 @@ class FakeDisk extends LocalBackend {
 }
 
 /** Contenido de un blob con cabecera v1 válida (magic + blobId) y relleno aleatorio. */
+/**
+ * Plazos de E/S de las pruebas. El plazo de una llamada se mide con un temporizador: si el proceso
+ * se para (carga del runner de CI, GC) mientras la llamada está en vuelo, el temporizador vence antes
+ * de entregar la respuesta del disco y el destino se da por colgado aunque el disco haya respondido.
+ * Por eso las pruebas usan un plazo holgado y solo las que simulan un disco colgado o una cola de
+ * E/S llena lo acortan (`shortDeadline`). La espera de turno interactiva sí es corta: solo vence
+ * cuando una prueba retiene los turnos.
+ */
+const IO_TIMEOUT_MS = 10_000;
+const IO_BUSY_WAIT_MS = 300;
+const IO_HANG_TIMEOUT_MS = 300;
+
 function blobBytes(blobId: string, size: number): Buffer {
   const buf = Buffer.alloc(size);
   randomBytes(size).copy(buf);
@@ -191,7 +203,7 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
   }
 
   async function makeService(minFreeBytes = 0, maxBytes = 150e9) {
-    io = new TargetIo({ timeoutMs: 300 });
+    io = new TargetIo({ timeoutMs: IO_TIMEOUT_MS, interactiveWaitMs: IO_BUSY_WAIT_MS });
     storage = new StorageService({
       db: handle.db,
       settings: createSettingsStore(handle.db),
@@ -278,6 +290,15 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
     }
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
+
+  /**
+   * Plazo (y espera de turno) cortos para las pruebas que simulan un disco colgado o retienen los
+   * turnos de E/S: lo que se espera que venza no responde nunca, así que vence siempre.
+   */
+  function shortDeadline() {
+    io.timeoutMs = IO_HANG_TIMEOUT_MS;
+    io.longTimeoutMs = IO_HANG_TIMEOUT_MS * 10;
+  }
 
   function principalId(): string {
     return storage.loadedTargets().find((t) => t.row.rootPath === primary)!.row.id;
@@ -695,6 +716,7 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
   it('origen colgado (fs lento): plazo, destino «io_timeout» y sin bloquear el resto', async () => {
     const dest = await addTarget('destino', 2);
     for (let i = 0; i < 2; i++) await putVersion(principalId(), 2000);
+    shortDeadline();
     let release!: () => void;
     disks.get(primary)!.hang = new Promise<void>((r) => (release = r));
     const row = await jobs.apply(
@@ -713,8 +735,8 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
     // El disco responde: vuelve y el trabajo termina.
     disks.get(primary)!.hang = null;
     release();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(io.isStuck(principalId())).toBe(false);
+    // La llamada colgada termina cuando el disco responde (E/S real): se espera a eso, no un tiempo fijo.
+    await vi.waitFor(() => expect(io.isStuck(principalId())).toBe(false), { timeout: 10_000 });
     await storage.refresh();
     await jobs.maintenance();
     await jobs.idle();
@@ -1128,7 +1150,6 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
   it('M2: cancelar con un disco colgado no espera a que responda; la copia a medias se limpia después', async () => {
     const dest = await addTarget('destino', 2);
     for (let i = 0; i < 2; i++) await putVersion(principalId(), 3000);
-    io.timeoutMs = 5_000;
     let release!: () => void;
     let hung!: () => void;
     const reached = new Promise<void>((r) => (hung = r));
@@ -1154,7 +1175,6 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
     disks.get(primary)!.hangRead = null;
     release();
     await jobs.idle();
-    io.timeoutMs = 300;
     // Cada blob sigue en su sitio (nada cambió de destino tras cancelar).
     for (const v of await handle.db.select().from(fileVersions))
       expect(v.storageTargetId).toBe(principalId());
@@ -1167,6 +1187,7 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
   it('M2: una escritura colgada en el destino vence, lo marca «no responde» y el trabajo espera', async () => {
     const dest = await addTarget('destino', 2);
     await putVersion(principalId(), 3000);
+    shortDeadline();
     let release!: () => void;
     disks.get(storage.targetInfo(dest)!.row.rootPath)!.hangWrite = new Promise<void>(
       (r) => (release = r),
@@ -1180,8 +1201,8 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
     expect(io.isStuck(dest)).toBe(true);
     disks.get(storage.targetInfo(dest)!.row.rootPath)!.hangWrite = null;
     release();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(io.isStuck(dest)).toBe(false);
+    // La llamada colgada termina cuando el disco responde (E/S real): se espera a eso, no un tiempo fijo.
+    await vi.waitFor(() => expect(io.isStuck(dest)).toBe(false), { timeout: 10_000 });
     await storage.refresh();
     await jobs.maintenance();
     await jobs.idle();
@@ -1618,6 +1639,7 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
   });
 
   it('MB: sin turno de E/S (carga), una lectura responde «ocupado» y no marca el destino', async () => {
+    shortDeadline(); // la espera de turno vence pronto: los turnos están retenidos
     const v = await putVersion(principalId(), 2000);
     const hold: (() => void)[] = [];
     const busy = [1, 2].map(() =>
@@ -1640,6 +1662,7 @@ describe.skipIf(!hasDb)('pool de destinos y migración (PostgreSQL)', () => {
   });
 
   it('D-036: reservar con la cola de E/S llena: «ocupado» si no hay otro destino, el tope sigue decidiendo y otro miembro libre sirve', async () => {
+    shortDeadline(); // la espera de turno vence pronto: los turnos están retenidos
     const hold: (() => void)[] = [];
     const saturate = (targetId: string) =>
       Array.from({ length: io.concurrency }, () =>

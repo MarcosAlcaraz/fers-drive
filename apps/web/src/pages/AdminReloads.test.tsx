@@ -4,7 +4,7 @@ import type {
   AdminMetrics,
   AdminStatus,
   AdminStorage,
-  Notice,
+  AdminNotice,
 } from '@fers-drive/shared';
 import { DEFAULT_BACKUP_CONFIG, DEFAULT_LIMITS_POLICY } from '@fers-drive/shared';
 import { act, render, waitFor } from '@testing-library/react';
@@ -21,8 +21,11 @@ import { AdminPage } from './Admin';
  */
 
 vi.mock('../auth/flows', () => ({ reauthKey: vi.fn(async () => 'AUTHKEY') }));
+const auth = vi.hoisted(() => ({ totpEnabled: true }));
 vi.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ me: { id: 'admin-id', username: 'admin', role: 'admin', totpEnabled: true } }),
+  useAuth: () => ({
+    me: { id: 'admin-id', username: 'admin', role: 'admin', totpEnabled: auth.totpEnabled },
+  }),
 }));
 
 const ADMIN_ID = '00000000-0000-4000-8000-000000000001';
@@ -64,7 +67,12 @@ const backups: AdminBackups = {
   nextRunAt: null,
   alerts: ['no_destination'],
 };
-const notice: Notice = { es: 'Aviso', en: 'Notice', version: 1 };
+const notice: AdminNotice = {
+  es: 'Aviso',
+  en: 'Notice',
+  version: 1,
+  retention: { auditLogDays: 90, backupDbDays: 14, backupConfigured: true },
+};
 const zero = { bytesUp: 0, bytesDown: 0, requests: 0, limited: 0 };
 const windows = { hour: zero, day: zero, month: zero };
 const metrics: AdminMetrics = {
@@ -192,7 +200,10 @@ beforeAll(() => {
     this.removeAttribute('open');
   };
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  auth.totpEnabled = true;
+});
 
 describe('AdminPage: recargas', () => {
   it('al montar pide cada recurso una sola vez y no vuelve a pedir nada sin interacción', async () => {
@@ -257,5 +268,75 @@ describe('AdminPage: recargas', () => {
     await settle();
     expect(calls).toEqual([]);
     expect(notice).toHaveValue('Borrador');
+  });
+
+  it('junto al editor del aviso muestra los días de registros técnicos y de respaldos (D-038)', async () => {
+    stubApi();
+    render(
+      <I18nextProvider i18n={createI18n('es')}>
+        <AdminPage />
+      </I18nextProvider>,
+    );
+    const hint = await waitFor(() => {
+      const el = document.querySelector('[data-testid="notice-retention"]');
+      if (!el) throw new Error('sin pista de conservación');
+      return el;
+    });
+    expect(hint).toHaveTextContent(
+      'registros técnicos: 90 días · respaldos de la BD: 14 días (configurado)',
+    );
+  });
+});
+
+describe('AdminPage: índice de secciones (change 23)', () => {
+  it('puntos de Estado (error) y Respaldos (sin destino) con los datos ya cargados, sin peticiones extra', async () => {
+    const calls = stubApi();
+    render(
+      <I18nextProvider i18n={createI18n('es')}>
+        <AdminPage />
+      </I18nextProvider>,
+    );
+    const index = document.querySelector('[data-testid="admin-index"]')!;
+    expect(index).toHaveAttribute('aria-label', 'Secciones de administración');
+    expect(index.querySelectorAll('a')).toHaveLength(8);
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="admin-index-dot-estado"]')).toHaveAttribute(
+        'data-level',
+        'error',
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="admin-index-dot-respaldos"]')).toHaveAttribute(
+        'data-level',
+        'warn',
+      ),
+    );
+    expect(document.querySelector('[data-testid="admin-index-estado"]')).toHaveTextContent(
+      'Estado y seguridad (hay comprobaciones con errores)',
+    );
+    await settle();
+    // Las mismas peticiones que sin índice: una por recurso.
+    expect(calls.filter((c) => c === 'GET /api/admin/status')).toHaveLength(1);
+    expect(calls.filter((c) => c === 'GET /api/admin/backups')).toHaveLength(1);
+    // Los títulos de las secciones reciben el foco del índice.
+    for (const id of ['status-title', 'inv-title', 'users-title', 'usage-title', 'storage-title']) {
+      expect(document.getElementById(id)).toHaveAttribute('tabindex', '-1');
+    }
+    for (const id of ['backups-title', 'import-title', 'notice-edit-title']) {
+      expect(document.getElementById(id)).toHaveAttribute('tabindex', '-1');
+    }
+  });
+
+  it('un admin sin TOTP ve solo el aviso, sin índice', () => {
+    auth.totpEnabled = false;
+    const calls = stubApi();
+    render(
+      <I18nextProvider i18n={createI18n('es')}>
+        <AdminPage />
+      </I18nextProvider>,
+    );
+    expect(document.querySelector('[role="alert"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="admin-index"]')).toBeNull();
+    expect(calls).toEqual([]);
   });
 });

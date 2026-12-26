@@ -10,6 +10,7 @@ A self-hosted, Google-Drive-style file service with **end-to-end encryption** an
 
 - **End-to-end encrypted**: file contents *and* names are encrypted in the browser (Argon2id, XChaCha20-Poly1305, AES-GCM, X25519 sealed boxes and Ed25519 signatures via WebCrypto and libsodium). The server and its administrator never see plaintext or keys. Design and threat model: [docs/criptografia.md](docs/criptografia.md).
 - **Drive-like web app (PWA)**: grid/list views, drag and drop, context menus, multi-select, move/copy/rename, stars, recents, search over names decrypted locally, previews and thumbnails generated in the browser and stored encrypted.
+- **Android app**: a thin shell around the web app with several isolated accounts, sharing into Fer's Drive, saving and opening decrypted files and biometric lock ([docs/android.md](docs/android.md), in Spanish).
 - **Sharing**: with other users (viewer/editor, public-key sealed), public links with the key in the URL fragment (expiry, password, revocation), and file requests for anonymous uploads with limits.
 - **Storage**: resumable chunked uploads (≤ 50 MB per request, works behind tunnels that cap request size), Range downloads, trash (30 days), versions, quotas, multiple storage targets and a disk pool (spread, mirror, fill in order) with verified migration.
 - **Operations**: invitation-only accounts, mandatory TOTP for admins, recovery keys, rate limiting and lockouts, per-user bandwidth and concurrency limits adjustable live, signed and verifiable backups with tested restore, read-only USB import for the admin, optional Cloudflare Turnstile, admin-only maintenance mode.
@@ -50,7 +51,9 @@ All settings are `FD_*` environment variables validated at startup; an invalid v
 | `FD_SOURCE_URL` | — | Source code of this instance (AGPLv3 §13) |
 | `FD_TURNSTILE_SITE_KEY` / `FD_TURNSTILE_SECRET` / `FD_TURNSTILE_ORIGIN` | — | Optional Cloudflare Turnstile, ideally on a dedicated origin |
 | `FD_STORAGE_MAX_GB` / `FD_STORAGE_MIN_FREE_GB` | `150` / `50` | Global storage cap and minimum free disk space |
+| `FD_DISKS_ROOT` / `FD_DISKS_DIR` | — | Automatic disks: plug in a disk labelled `FDRIVE-<name>` and it shows up in the admin wizard (one-time host setup with `deploy/host/install-disks.sh`, Compose file `deploy/compose.disks.yml`; see [docs/despliegue.md](docs/despliegue.md#discos-automáticos-recomendado)) |
 | `FD_DEFAULT_QUOTA_BYTES` | 20 GB | Default per-user quota |
+| `FD_AUDIT_RETENTION_DAYS` | `90` | Days security audit logs are kept before the maintenance job purges them (minimum `7`). State this number under «Retention» in the privacy notice; the admin panel shows it next to the notice editor, together with the database backup retention |
 | `FD_CPU_LIMIT` / `FD_MEM_LIMIT` / `FD_CPU_SHARES` | `2` / `2g` / `512` | Container limits in the example Compose |
 
 ## Development

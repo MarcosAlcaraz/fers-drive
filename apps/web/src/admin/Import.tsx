@@ -505,7 +505,9 @@ export function ImportAdmin() {
   const paths = [...selected];
   return (
     <section className="fd-card" aria-labelledby="import-title" data-testid="admin-import">
-      <h2 id="import-title">{t('admin.import.title')}</h2>
+      <h2 id="import-title" tabIndex={-1}>
+        {t('admin.import.title')}
+      </h2>
       <p className="fd-hint">{t('admin.import.intro')}</p>
       <ErrorAlert message={error} />
       {!unlocked ? (

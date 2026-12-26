@@ -1,0 +1,19 @@
+# Discos automáticos (change 20): raíz de discos del host montada en /disks con propagación rslave.
+# Se activa en el .env, junto al Compose principal (sin esto, todo queda como antes):
+#   FD_DISKS_DIR=/srv/fdrive-disks
+#   COMPOSE_FILE=docker-compose.example.yml:deploy/compose.disks.yml
+# Antes, una vez en el host: sudo deploy/host/install-disks.sh (ver docs/despliegue.md).
+# Los discos con etiqueta FDRIVE-<nombre> se montan solos en FD_DISKS_DIR/<nombre> y, por la
+# propagación, aparecen en /disks/<nombre> sin recrear el contenedor, que sigue sin privilegios
+# (sin capacidades ni acceso a dispositivos): la app nunca monta nada.
+services:
+  app:
+    environment:
+      FD_DISKS_ROOT: /disks
+    volumes:
+      - type: bind
+        source: ${FD_DISKS_DIR:?set FD_DISKS_DIR in .env (see deploy/compose.disks.yml)}
+        target: /disks
+        bind:
+          propagation: rslave
+          create_host_path: false

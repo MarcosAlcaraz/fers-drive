@@ -5,10 +5,10 @@
  */
 import type { SyncNode } from '@fers-drive/shared';
 import type { DriveStore } from '../drive/store';
-import { type UploadRequest, keepBothName } from './uploader';
+import { type UploadFile, type UploadRequest, keepBothName } from './uploader';
 
 export interface PickedFile {
-  file: File;
+  file: UploadFile;
   /** Carpetas desde el destino hasta el archivo (vacío si va directo). */
   dirs: string[];
 }
@@ -70,7 +70,7 @@ export async function filesFromDataTransfer(dt: DataTransfer): Promise<PickedFil
 }
 
 export interface PlannedFile {
-  file: File;
+  file: UploadFile;
   parentId: string;
   name: string;
   /** Nodo con el mismo nombre en esa carpeta (conflicto), si lo hay. */

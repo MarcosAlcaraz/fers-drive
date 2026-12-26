@@ -184,3 +184,50 @@ El servidor SHALL revisar a diario, fuera del mantenimiento, los objetos de un d
 #### Scenario: Mismo sistema de archivos
 - **WHEN** la copia sin fila está en el mismo sistema de archivos que la principal
 - **THEN** no se adopta; se encola solo si la principal se lee entera y coincide
+
+### Requirement: Discos automáticos bajo una raíz de discos
+Con `FD_DISKS_ROOT` configurada, el asistente SHALL ofrecer como disco candidato cada subdirectorio inmediato con nombre válido, indicando si está montado, su espacio y su estado, con toda la E/S con plazo. Sin `FD_DISKS_ROOT`, el comportamiento MUST ser el anterior y `FD_STORAGE_MOUNTS` MUST seguir funcionando.
+
+#### Scenario: Disco conectado
+- **WHEN** un subdirectorio de la raíz de discos es un punto de montaje escribible sin marcador
+- **THEN** el asistente lo muestra `ready` con su espacio y se puede añadir
+
+#### Scenario: Instancia sin raíz de discos
+- **WHEN** no hay `FD_DISKS_ROOT` ni `FD_STORAGE_MOUNTS`
+- **THEN** el asistente no ofrece candidatas, los destinos no cambian y el panel muestra cómo instalar la parte del host
+
+### Requirement: Nunca escribir en un disco sin montar
+Un subdirectorio en el mismo sistema de archivos que la raíz de discos MUST mostrarse `not_mounted` y el servidor MUST NOT darlo de alta como destino ni escribir en él; tampoco la raíz de discos ni una ruta que la contenga.
+
+#### Scenario: Disco desconectado
+- **WHEN** un subdirectorio de la raíz de discos está vacío en el mismo sistema de archivos
+- **THEN** sale `not_mounted`, el alta se rechaza y el directorio sigue vacío
+
+### Requirement: Sin escrituras tras perder el marcador
+Un destino de almacenamiento MUST NOT crear directorios en su raíz si su marcador ya no está (p. ej. el disco se desmontó y queda el punto de montaje vacío); la operación MUST fallar como no disponible.
+
+#### Scenario: Disco desmontado bajo la app
+- **WHEN** el disco de un destino desaparece y llega una escritura antes del siguiente sondeo
+- **THEN** la escritura falla y no se crea `tmp/` ni `objects/` en el punto de montaje
+
+### Requirement: Comando de etiquetado y aviso de primera instalación
+El asistente (es/en) SHALL mostrar el comando exacto `fd-disk label` para el nombre elegido, ya que la app no puede etiquetar, montar ni formatear. Mientras haya un único destino y ningún dato, el panel SHALL proponer de forma descartable elegir dónde guardar los archivos; con datos o con varios destinos MUST NOT mostrarlo.
+
+#### Scenario: Instalación nueva
+- **WHEN** el admin abre el almacenamiento con un solo destino y cero bytes usados
+- **THEN** ve el aviso y puede abrir el asistente o descartarlo
+
+#### Scenario: Instancia en uso
+- **WHEN** hay datos guardados
+- **THEN** el aviso no aparece
+
+### Requirement: Objetos que no son archivos normales
+Al abrir un objeto de un destino, el servidor MUST NOT bloquearse ante un FIFO o dispositivo y MUST rechazar todo lo que no sea un archivo normal. El marcador que permite crear directorios en un destino MUST ser el de su id, y un respaldo MUST comprobar su propio marcador antes de crear directorios.
+
+#### Scenario: FIFO plantado
+- **WHEN** en la ruta de un objeto hay un FIFO
+- **THEN** abrirlo falla enseguida sin leer
+
+#### Scenario: Marcador de otro destino
+- **WHEN** la raíz de un destino tiene el marcador de otro destino y falta un directorio
+- **THEN** la escritura falla sin crear directorios

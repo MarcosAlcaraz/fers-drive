@@ -84,8 +84,20 @@ describe('loadConfig', () => {
         versionKeepDays: 30,
         trashRetentionDays: 30,
       },
+      auditRetentionDays: 90,
     });
     expect(config.totpEncKey).toHaveLength(32);
+  });
+
+  it('FD_AUDIT_RETENTION_DAYS: días enteros, mínimo 7 (D-038)', () => {
+    expect(loadConfig({ ...REQUIRED, FD_AUDIT_RETENTION_DAYS: '30' }).auditRetentionDays).toBe(30);
+    expect(loadConfig({ ...REQUIRED, FD_AUDIT_RETENTION_DAYS: '7' }).auditRetentionDays).toBe(7);
+    expect(loadConfig({ ...REQUIRED, FD_AUDIT_RETENTION_DAYS: '' }).auditRetentionDays).toBe(90);
+    for (const bad of ['6', '0', '-1', '1.5', 'abc', '3651']) {
+      expect(configError({ ...REQUIRED, FD_AUDIT_RETENTION_DAYS: bad }).message).toContain(
+        'FD_AUDIT_RETENTION_DAYS',
+      );
+    }
   });
 
   it('reads the storage policy (change 07)', () => {

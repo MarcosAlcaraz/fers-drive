@@ -38,6 +38,9 @@ body {
 
 .fd-app {
   display: grid;
+  /* Una columna del ancho de la pantalla: con la implícita (`auto`) el contenido de ancho mínimo
+     mayor (la cabecera con el buscador) ensanchaba la página en un teléfono estrecho. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   min-height: 100vh;
   min-height: 100dvh;
@@ -616,6 +619,7 @@ body {
   inset: 0;
   z-index: 70;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   background: rgb(0 0 0 / 0.4);
 }
@@ -705,6 +709,9 @@ body {
 }
 
 .fd-table-scroll {
+  /* Bloque contenedor de lo posicionado dentro (textos ocultos de las cabeceras): si no, escapa del
+     recorte y ensancha la página en un teléfono. */
+  position: relative;
   overflow-x: auto;
 }
 

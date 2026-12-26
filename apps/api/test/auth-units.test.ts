@@ -226,6 +226,48 @@ describe('Turnstile', () => {
     expect(await slow.verify('tok', '1.2.3.4', 'login')).toBe(false);
   });
 
+  it('informa del motivo de cada rechazo sin incluir el token', async () => {
+    const reasons: string[] = [];
+    const report = (r: string) => reasons.push(r);
+    const answer = (status: number, body: Record<string, unknown>) => async () =>
+      new Response(JSON.stringify(body), { status });
+    const opts = { hostname: 'turnstile-drive.example.test' };
+    await createTurnstileVerifier('s', answer(200, {})).verify(undefined, 'ip', 'login', report);
+    await createTurnstileVerifier('s', answer(500, {})).verify('t', 'ip', 'login', report);
+    await createTurnstileVerifier(
+      's',
+      answer(200, { success: false, 'error-codes': ['timeout-or-duplicate', 'bad code!'] }),
+    ).verify('t', 'ip', 'login', report);
+    await createTurnstileVerifier('s', answer(200, { success: false })).verify(
+      't',
+      'ip',
+      'login',
+      report,
+    );
+    await createTurnstileVerifier(
+      's',
+      answer(200, { success: true, action: 'login', hostname: 'x.example' }),
+      opts,
+    ).verify('t', 'ip', 'register', report);
+    await createTurnstileVerifier(
+      's',
+      answer(200, { success: true, action: 'login', hostname: 'x.example' }),
+      opts,
+    ).verify('t', 'ip', 'login', report);
+    await createTurnstileVerifier('s', async () => {
+      throw new Error('down');
+    }).verify('t', 'ip', 'login', report);
+    expect(reasons).toEqual([
+      'missing',
+      'http_500',
+      'timeout-or-duplicate',
+      'rejected',
+      'action_mismatch',
+      'hostname_mismatch',
+      'network',
+    ]);
+  });
+
   it('exige la acción del flujo y el hostname del widget (salvo claves de prueba)', async () => {
     const answer = (body: Record<string, unknown>) => async () =>
       new Response(JSON.stringify({ success: true, ...body }));

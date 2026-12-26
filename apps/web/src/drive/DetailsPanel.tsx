@@ -24,7 +24,7 @@ export function DetailsPanel({
   retention,
 }: {
   store: DriveStore;
-  ids: string[];
+  ids: readonly string[];
   /** Sin selección: la carpeta actual (o nada en las vistas sin carpeta). */
   fallbackId: string | null;
   label: (id: string) => string;

@@ -42,10 +42,15 @@ export default defineConfig({
       },
       {
         resolve: { alias },
+        define: {
+          __FD_DEFAULT_BRAND_NAME__: JSON.stringify("Fer's Drive"),
+          __FD_DEFAULT_BRAND_COLOR__: JSON.stringify('#0b7a6e'),
+        },
         test: {
           name: 'web-browser',
           root: './apps/web',
-          include: ['src/**/*.browser.test.ts'],
+          // `.tsx`: componentes en un navegador real (p. ej. el índice del panel, change 23).
+          include: ['src/**/*.browser.test.{ts,tsx}'],
           testTimeout: 60_000,
           browser: browser(),
         },

@@ -11,3 +11,4 @@ openspec
 LICENSE
 packages/crypto/test-vectors
 e2e-logs
+apps/android

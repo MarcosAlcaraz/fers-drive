@@ -62,7 +62,7 @@ export function poolRoutes(
   app.get('/api/admin/storage/wizard', async (_request, reply) => {
     await storage.refresh();
     reply.header('cache-control', 'no-store');
-    return { candidates: await storage.candidates() };
+    return storage.wizard();
   });
 
   app.post('/api/admin/storage/pool/plan', async (request) => {

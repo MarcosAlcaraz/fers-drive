@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.kotlin/
+# Firma: nunca en el repositorio (viven fuera, ver docs/android.md)
+*.jks
+*.keystore
+keystore.properties

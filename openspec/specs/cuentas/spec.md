@@ -102,3 +102,18 @@ Un usuario SHALL poder activar TOTP con su contraseña y confirmando un primer c
 #### Scenario: Admin
 - **WHEN** el admin intenta desactivar su TOTP
 - **THEN** el servidor responde 403
+
+### Requirement: Confirmación tolerante del grupo de la clave de recuperación
+Al confirmar la clave de recuperación, la web MUST normalizar el grupo tecleado igual que la clave al usarla (mayúsculas, sin espacios, guiones, guiones bajos ni puntos, y O→0, I/L→1) y MUST indicar en la etiqueta que el prefijo `FDRK` no cuenta como grupo.
+
+#### Scenario: Letra O en lugar de cero
+- **WHEN** el grupo pedido contiene un `0` y el usuario teclea una `o` (o `l`/`I` por `1`, con espacios o guiones)
+- **THEN** la confirmación se acepta
+
+#### Scenario: Grupo equivocado
+- **WHEN** el usuario teclea otro grupo
+- **THEN** la web muestra que no coincide y no continúa
+
+#### Scenario: Numeración de grupos
+- **WHEN** la web pide el grupo n.º 1
+- **THEN** la etiqueta aclara que se cuenta sin el prefijo `FDRK`

@@ -1,0 +1,109 @@
+# Puente con la app nativa (Android)
+
+La app Android de Fer's Drive es una capa nativa fina: por cada cuenta (servidor + usuario) abre la propia web del servidor en un WebView con un perfil aislado. La web es, por tanto, la interfaz móvil. Para lo que un WebView no hace bien solo (guardar o compartir archivos con otras apps, recibir archivos compartidos, la notificación de subidas, cambiar de cuenta), la web y la app hablan por un puente de mensajes. Este documento es el contrato de ese puente (versión 1); la implementación web está en `apps/web/src/native/`.
+
+En un navegador normal el puente no existe y la web se comporta exactamente igual que sin él.
+
+## Detección
+
+La web usa el puente solo si se cumplen las tres condiciones:
+
+1. El user agent del WebView **termina** en ` FersDriveAndroid/<semver>` (p. ej. ` FersDriveAndroid/1.4.0` o ` FersDriveAndroid/1.4.0-beta.2`).
+2. Existe `window.fersDriveNative`, con `postMessage(string)` y un manejador `onmessage` que recibe `{ data: string }`. La app lo inyecta con `WebViewCompat.addWebMessageListener` y `allowedOriginRules` igual al origen del servidor de la cuenta, de modo que solo existe en ese origen.
+3. El documento es el de **nivel superior** (`window.top === window`). Un iframe nunca usa el puente y la web nunca le reenvía nada.
+
+Al cargar, la web envía `hello`. Si la respuesta no llega o no es válida, la web sigue como en un navegador.
+
+## Mensajes
+
+Todos los mensajes son cadenas JSON.
+
+- Petición web→nativo: `{ "v": 1, "id": "…", "type": "…", …campos }`. El `id` lo genera la web y es único en la página (≤ 64 caracteres).
+- Respuesta nativo→web: `{ "v": 1, "id": "…", "ok": true, "result": … }` o `{ "v": 1, "id": "…", "ok": false, "error": … }`. `error` puede ser un código (`"cancelled"`) o un objeto `{ "code": "cancelled", "message": "…" }`; la web solo usa el código (letras, cifras, `_ . -`, ≤ 64 caracteres; otro valor se trata como `native_error`).
+- Evento nativo→web: `{ "v": 1, "type": "event", "event": "…", …campos }`.
+
+La web valida cada mensaje recibido (zod) e **ignora** lo que no entiende: JSON inválido, otra versión, `id` desconocido o ya caducado, eventos desconocidos o campos fuera de los límites. Un resultado con forma inválida hace fallar la petición (`invalid_message`).
+
+### Peticiones con respuesta
+
+La web espera respuesta a estas peticiones, como mucho **8 a la vez**. Cada una caduca a los **30 s**, salvo `save.begin` e `incoming.read`, que esperan **120 s** porque pueden depender de un diálogo de permisos o de que un proveedor en la nube descargue el archivo. Tras caducar, la petición falla con `timeout` y una respuesta tardía se ignora; la excepción es un `save.begin` correcto que llega tarde: la web responde enseguida con `save.abort` para ese `handle`, así la app libera lo reservado (la web sigue esperando como mucho 16 respuestas tardías, durante 10 minutos).
+
+| `type` | Campos | `result` esperado |
+| --- | --- | --- |
+| `hello` | — | `{ appVersion: string (≤ 64), platform: "android", features: string[] (≤ 64 × ≤ 64) }` |
+| `save.begin` | `name`, `mime` (tipo/subtipo sin parámetros; `application/octet-stream` si no se conoce), `size` (bytes, entero), `mode`: `"download" \| "open" \| "share"` | `{ handle: string (≤ 128) }` |
+| `save.chunk` | `handle`, `seq` (0, 1, 2…), `dataB64` | cualquiera (basta `ok: true`) |
+| `save.end` | `handle` | `{ ok: true }` |
+| `accounts.open` | — | cualquiera |
+| `incoming.read` | `token`, `offset`, `length` (≤ 524 288) | `{ dataB64: string, eof: boolean }` |
+| `external.open` | `url` (https, ≤ 2048) | cualquiera |
+
+`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Futuras funciones opcionales se anunciarán ahí.
+
+### Avisos sin respuesta
+
+La web envía estos mensajes con el mismo sobre (llevan `id`) pero **no espera** respuesta; si la app responde, se ignora:
+
+| `type` | Campos |
+| --- | --- |
+| `save.abort` | `handle` |
+| `session.changed` | `state`: `"signed_in" \| "signed_out"`, y con `signed_in` también `username` y `serverName` (el nombre de la instancia) |
+| `upload.activity` | `active`: boolean, `done`, `total` (número de archivos) |
+| `incoming.done` | `batch` |
+
+### Eventos
+
+| `event` | Campos |
+| --- | --- |
+| `incoming.files` | `batch` (≤ 128), `files`: de 1 a 200 × `{ token (≤ 256), name (≤ 1024), mime (≤ 255), size (entero ≥ 0, exacto) }` |
+
+Un mensaje recibido de más de 1 000 000 de caracteres se descarta.
+
+## Flujos
+
+### Guardar, abrir o compartir un archivo
+
+Solo tras una acción explícita del usuario: «Descargar» (`mode: "download"`), «Abrir con…» (`"open"`) o «Enviar a otra app…» (`"share"`).
+
+1. La web descifra en el navegador como siempre y verifica la cabecera del archivo antes de enviar nada.
+2. `save.begin` → `{ handle }`. Si el usuario cancela en la app, la app responde `ok: false` con `error: "cancelled"` y la web no envía nada más.
+3. `save.chunk` con el claro en trozos de **512 KiB** (el último puede ser menor; un archivo vacío no lleva trozos), en orden (`seq` desde 0) y **uno a uno**: la web espera la confirmación de cada trozo antes de enviar el siguiente.
+4. `save.end` → `{ ok: true }`. La app escribe en Descargas, abre el selector de apps o la hoja de compartir según `mode`.
+5. Si algo falla a mitad (descifrado, red, un trozo rechazado o caducado), la web envía `save.abort` y la app debe descartar lo recibido.
+
+Varios archivos o una carpeta se guardan como un único zip (`mime: "application/zip"`).
+
+### Archivos compartidos con la app
+
+1. La app envía el evento `incoming.files`. La web los guarda en cola (como mucho 4 lotes sin atender; uno más se libera enseguida con `incoming.done`).
+2. Con el explorador abierto y la sesión iniciada, la web muestra «Subir a…» con el selector de carpetas (por defecto la carpeta actual, solo carpetas donde se puede escribir). Cancelar envía `incoming.done`.
+3. Al confirmar, cada archivo entra en la cola normal de subidas: duplicados, cuota, cifrado por trozos, reanudación tras errores y avisos funcionan igual que con un archivo elegido en el navegador. El nombre se limpia (sin `/`, `\`, caracteres de control ni caracteres de formato invisibles, ≤ 255 caracteres).
+4. La web lee el contenido con `incoming.read` en piezas de 512 KiB **cuando cifra cada grupo de trozos** (hasta 32 MiB seguidos), sin cargar el archivo entero en memoria. Las lecturas van de una en una y cada grupo se lee seguido, pero la app debe admitir lecturas en **cualquier desplazamiento**: con dos subidas a la vez se alternan archivos entre grupos, un grupo puede volver a leerse tras un error y, tras pausar y reanudar, la lectura puede saltar a otro punto. `dataB64` nunca puede traer más bytes de los pedidos; `eof: true` indica el final del archivo (con menos bytes de los pedidos solo al final). Si el archivo termina antes de su `size`, la subida falla con «el archivo cambió».
+5. Cuando todas las subidas del lote terminan (completadas o canceladas), la web envía `incoming.done { batch }` y la app puede liberar los tokens. Mientras alguna está en error, el lote sigue abierto para poder reintentarla. Al cerrar sesión, la web libera todos los lotes abiertos.
+
+### Sesión y cuentas
+
+- `session.changed` se envía cuando la sesión queda abierta (inicio de sesión, recarga con sesión) y cuando se cierra o caduca (o la página carga sin sesión), una vez por cambio. Nunca lleva claves, tokens ni nombres de archivos.
+- Con la app presente, el menú de la cuenta muestra «Cuentas», que envía `accounts.open` para que la app muestre su selector de cuentas.
+
+### Actividad de subidas
+
+`upload.activity` permite a la app mostrar u ocultar la notificación de progreso en primer plano. La web lo envía como mucho **una vez por segundo**, sin repetir el mismo estado y entregando siempre el último (al terminar, `active: false`). `done` y `total` cuentan archivos de la bandeja de subidas (sin los cancelados).
+
+### Enlaces externos
+
+Dentro de la app, un enlace https a otro origen (p. ej. «Código fuente») no navega el WebView: la web envía `external.open { url }` y la app lo abre en el navegador del sistema. Si la app rechaza la URL (p. ej. `url_not_allowed`, porque la analiza de forma más estricta) o no responde, el toque no se queda sin efecto: la web la abre con `window.open(url, '_blank', 'noopener')` y decide la política de navegación de la app. Un enlace `http:` no se intercepta: sigue la navegación normal y la app decide (abrirlo fuera o bloquearlo).
+
+## Instancias usadas desde la app
+
+Si la instancia usa Turnstile, se recomienda configurar su origen dedicado (`FD_TURNSTILE_ORIGIN`, ver `docs/despliegue.md`). En el modo compatible, el iframe de Turnstile es del mismo origen que la web: la app lo admite solo como subdocumento y descarta los mensajes del puente que no vengan del documento de nivel superior, pero con un origen dedicado el widget queda fuera del origen al que la app concede el puente.
+
+## Seguridad
+
+- El puente solo existe en el origen del servidor de la cuenta y solo lo usa el documento de nivel superior; nada se reenvía a iframes.
+- Todo mensaje entrante se valida y se acota (tamaño, número de archivos, peticiones en vuelo, caducidad).
+- La detección no acepta como puerto un elemento del DOM ni una ventana (protección contra «DOM clobbering»): solo un objeto con `postMessage` invocable.
+- Los nombres de archivos compartidos se limpian: sin `/`, `\`, caracteres de control ni caracteres de formato invisibles (categoría Cf, incluidos los de anulación y aislamiento bidireccional U+202A–U+202E y U+2066–U+2069, que permiten disfrazar una extensión).
+- El claro solo sale hacia la app tras una acción explícita del usuario (descargar, abrir, compartir). Subir lo compartido también exige confirmar el destino.
+- La web no registra nombres ni contenidos de archivos en la consola ni en errores. `session.changed` solo lleva el nombre de usuario y el nombre de la instancia.
+- El cifrado de extremo a extremo no cambia: lo que se sube desde la app se cifra en la web antes de salir hacia el servidor, igual que cualquier otra subida.

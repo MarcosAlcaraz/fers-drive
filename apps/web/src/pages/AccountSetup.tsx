@@ -65,6 +65,32 @@ export function AccountSetupPage({ mode }: { mode: 'invite' | 'setup' }) {
 
   const usernameValid = USERNAME_RE.test(username.trim().toLowerCase());
   const needsTurnstile = Boolean(config?.turnstileSiteKey);
+  // Mientras no ha cargado la configuración no se sabe si hace falta Turnstile: se espera.
+  const turnstilePending = (config === null || needsTurnstile) && !turnstile;
+  // Si la comprobación no termina (fallo interactivo, navegador estricto), se ofrece reiniciarla
+  // sin recargar: recargar perdería el enlace y la clave de recuperación ya preparada.
+  // Ronda del widget (turnstileKey) en la que se agotó la espera; se compara para no tener que
+  // reiniciar el estado dentro del efecto.
+  const [stuckRound, setStuckRound] = useState<number | null>(null);
+  const waiting = needsTurnstile && !turnstile && step === 'recovery';
+  useEffect(() => {
+    if (!waiting) return;
+    const round = turnstileKey;
+    const id = setTimeout(() => setStuckRound(round), 15_000);
+    return () => clearTimeout(id);
+  }, [waiting, turnstileKey]);
+  const turnstileStuck = waiting && stuckRound === turnstileKey;
+  const retryTurnstile = useCallback(() => {
+    setTurnstile(null);
+    setTurnstileKey((k) => k + 1);
+  }, []);
+  const turnstileRetry = turnstileStuck ? (
+    <div className="fd-actions fd-actions--start">
+      <button type="button" className="fd-button fd-button--tonal" onClick={retryTurnstile}>
+        {t('turnstile.retry')}
+      </button>
+    </div>
+  ) : null;
 
   async function prepare() {
     if (!password) return;
@@ -231,7 +257,28 @@ export function AccountSetupPage({ mode }: { mode: 'invite' | 'setup' }) {
             username={username.trim().toLowerCase()}
             appName={instance.brand.name}
             onConfirmed={() => void afterRecovery()}
-          />
+            blocked={!link.totpRequired && turnstilePending}
+          >
+            {!link.totpRequired && (
+              <Turnstile
+                action={mode === 'invite' ? 'register' : 'setup'}
+                key={turnstileKey}
+                siteKey={config?.turnstileSiteKey ?? null}
+                origin={config?.turnstileOrigin ?? null}
+                onToken={onToken}
+              />
+            )}
+            {!link.totpRequired && needsTurnstile && !turnstile && (
+              <p className="fd-hint">{t('turnstile.wait')}</p>
+            )}
+            {!link.totpRequired && turnstileRetry}
+          </RecoveryKeyStep>
+          <ErrorAlert message={error} />
+        </>
+      )}
+
+      {step === 'recovery' && !prepared && account.current && (
+        <>
           {!link.totpRequired && (
             <Turnstile
               action={mode === 'invite' ? 'register' : 'setup'}
@@ -244,22 +291,15 @@ export function AccountSetupPage({ mode }: { mode: 'invite' | 'setup' }) {
           {!link.totpRequired && needsTurnstile && !turnstile && (
             <p className="fd-hint">{t('turnstile.wait')}</p>
           )}
-          <ErrorAlert message={error} />
-        </>
-      )}
-
-      {step === 'recovery' && !prepared && account.current && (
-        <>
-          <Turnstile
-            action={mode === 'invite' ? 'register' : 'setup'}
-            key={turnstileKey}
-            siteKey={config?.turnstileSiteKey ?? null}
-            origin={config?.turnstileOrigin ?? null}
-            onToken={onToken}
-          />
+          {!link.totpRequired && turnstileRetry}
           <ErrorAlert message={error} />
           <div className="fd-actions">
-            <button type="button" className="fd-button" onClick={() => void afterRecovery()}>
+            <button
+              type="button"
+              className="fd-button"
+              disabled={!link.totpRequired && turnstilePending}
+              onClick={() => void afterRecovery()}
+            >
               {t('register.retry')}
             </button>
           </div>

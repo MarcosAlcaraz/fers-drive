@@ -132,3 +132,30 @@ export function neighbour(
   if (!next || next.length === 0) return null;
   return next[Math.min(c, next.length - 1)]!;
 }
+
+/**
+ * Elementos sobre los que se pidió «Detalles» desde un menú (el «⋮» o el menú contextual de un
+ * elemento, o «Más acciones» de la barra de selección). `selected` es la selección de ese momento:
+ * en táctil «⋮» abre el menú sin seleccionar, así que el objetivo no se puede deducir de ella.
+ */
+export interface DetailsPin {
+  readonly ids: readonly string[];
+  readonly selected: ReadonlySet<string>;
+}
+
+/**
+ * Qué muestra el panel de detalles: lo pedido desde el menú mientras la selección siga siendo la
+ * de entonces (y exista); si no, la selección. Vacío = la carpeta actual (lo decide el panel).
+ */
+export function detailsTarget(
+  pin: DetailsPin | null,
+  selected: ReadonlySet<string>,
+  selectedIds: readonly string[],
+  exists: (id: string) => boolean,
+): readonly string[] {
+  if (pin && pin.selected === selected) {
+    const ids = pin.ids.filter(exists);
+    if (ids.length > 0) return ids;
+  }
+  return selectedIds;
+}

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { type BrowserContext, type Page, expect, test } from '@playwright/test';
 import { Secret, TOTP } from 'otpauth';
 import postgres from 'postgres';
-import { E2E_ENV, E2E_POOL_DIR } from '../playwright.config';
+import { E2E_DISKS_DIR, E2E_ENV, E2E_POOL_DIR } from '../playwright.config';
 
 test.describe.configure({ mode: 'serial' });
 test.use({ locale: 'es-ES' });
@@ -125,8 +125,17 @@ test('asistente: diagnóstico, espejo rechazado en el mismo disco, repartir vaci
   await expect(pool.getByTestId('pool-mode')).toHaveAttribute('data-mode', 'spread');
   await pool.getByTestId('pool-wizard-open').click();
   const wizard = page.getByTestId('pool-wizard');
+  // Raíz de discos (change 20): un disco sin montar sale como tal, sin «Añadir» y sin escribir nada.
+  const unplugged = wizard.locator('[data-testid="wizard-candidate"][data-source="disk"]');
+  await expect(unplugged).toHaveAttribute('data-state', 'not_mounted');
+  await expect(unplugged).toContainText('disco9');
+  await expect(unplugged.getByRole('button', { name: 'Añadir' })).toHaveCount(0);
+  await expect(wizard.getByTestId('disk-label-command')).toContainText(
+    'sudo fd-disk label /dev/sdX1',
+  );
+  expect(readdirSync(join(E2E_DISKS_DIR, 'disco9'))).toEqual([]);
   // Diagnóstico de solo lectura de la ruta montada.
-  const candidate = wizard.getByTestId('wizard-candidate');
+  const candidate = wizard.locator('[data-testid="wizard-candidate"][data-source="mount"]');
   await expect(candidate).toHaveAttribute('data-state', 'ready');
   await expect(candidate).toContainText('disco2');
   expect(objectFiles(E2E_POOL_DIR)).toEqual([]);
