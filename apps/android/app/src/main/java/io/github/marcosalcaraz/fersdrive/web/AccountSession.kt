@@ -194,12 +194,12 @@ class AccountSession(
     fun historyIndex(): Int = webView.copyBackForwardList().currentIndex
 
     private var onLeave: (Int) -> Unit = {}
-    private val visits = VisitQueue(controller.scope, ::navigate) { path ->
+    private val visits = VisitQueue(controller.scope, ::navigate) { path, wanted ->
         // No saludó a tiempo. Si aun así su enrutador está en marcha, tampoco se recarga.
         if (!destroyed) {
             val before = historyIndex()
             webView.evaluateJavascript("$ROUTER&&$NAVIGATE(${JSONObject.quote(path)})") { moved ->
-                if (destroyed) return@evaluateJavascript
+                if (destroyed || !wanted()) return@evaluateJavascript
                 onLeave(before)
                 if (moved != "true") webView.loadUrl(account.origin + path)
             }

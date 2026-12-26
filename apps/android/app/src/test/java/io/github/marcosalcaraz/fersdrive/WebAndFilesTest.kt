@@ -117,7 +117,7 @@ class WebAndFilesTest {
     // --- Ir a la web y volver ------------------------------------------------------------------
 
     @Test fun `la visita espera a la web, y solo la ultima`() = runTest {
-        val q = VisitQueue(backgroundScope, { log += "va $it" }, { log += "carga $it" })
+        val q = VisitQueue(backgroundScope, { log += "va $it" }, { p, _ -> log += "carga $p" })
         q.onReady()
         q.add("/1")
         q.add("/2")
@@ -134,6 +134,20 @@ class WebAndFilesTest {
         testScheduler.advanceTimeBy(VisitQueue.TIMEOUT_MS + 1)
         q.onReady()
         assertEquals(2, log.size)
+    }
+
+    @Test fun `volver al explorador anula tambien la visita que ya esperaba respuesta`() = runTest {
+        val wanted = ArrayList<() -> Boolean>()
+        val q = VisitQueue(backgroundScope, {}, { _, w -> wanted += w })
+        q.add("/1")
+        testScheduler.advanceTimeBy(VisitQueue.TIMEOUT_MS + 1)
+        assertTrue(wanted[0]())
+        q.cancel()
+        assertFalse(wanted[0]())
+        q.add("/2")
+        testScheduler.advanceTimeBy(VisitQueue.TIMEOUT_MS + 1)
+        q.add("/3")
+        assertFalse(wanted[1]())
     }
 
     @Test fun `atras vuelve al llegar a la entrada, o al pasarla de un salto`() {

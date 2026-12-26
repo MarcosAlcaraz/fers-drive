@@ -54,6 +54,8 @@ class BridgeHandler(
         val target: SaveTarget,
         val mode: BridgeProtocol.SaveMode,
         val mime: String,
+        /** La que lo empezó: si cambia mientras se guarda, el archivo no es de la nueva. */
+        val owner: String?,
     ) {
         var lastActivity = SystemClock.elapsedRealtime()
     }
@@ -243,6 +245,7 @@ class BridgeHandler(
         purgeIdle()
         if (controller.lock.locked.value) throw Rejected("locked")
         val gen = generation
+        val owner = withContext(Dispatchers.Main) { controller.sessionOf(accountId) }
         if (saves.size >= MAX_SAVES) throw Rejected("too_many_saves")
         // Lo que ya tienen reservado los guardados en curso cuenta como ocupado.
         val reserved = saves.values.sumOf { it.session.declaredSize - it.session.written }
@@ -281,7 +284,7 @@ class BridgeHandler(
             target.abort()
             throw Rejected(if (gen != generation) "document_changed" else "too_many_saves")
         }
-        saves[handle] = Save(SaveSession(handle, req.size, out), target, req.mode, req.mime)
+        saves[handle] = Save(SaveSession(handle, req.size, out), target, req.mode, req.mime, owner)
         return BridgeProtocol.ok(req.id, JSONObject().put("handle", handle))
     }
 
@@ -299,7 +302,7 @@ class BridgeHandler(
         }
         saves.remove(req.handle)
         val name = s.target.displayName
-        withContext(Dispatchers.Main) { controller.onSaved(accountId, controller.sessionOf(accountId), s.mode, uri, name, s.mime, s.target::abort) }
+        withContext(Dispatchers.Main) { controller.onSaved(accountId, s.owner, s.mode, uri, name, s.mime, s.target::abort) }
         return BridgeProtocol.ok(req.id, JSONObject().put("ok", true))
     }
 
