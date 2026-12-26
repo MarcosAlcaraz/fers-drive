@@ -1,21 +1,29 @@
 package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
+import io.github.marcosalcaraz.fersdrive.crypto.CHUNK_OVERHEAD
 import io.github.marcosalcaraz.fersdrive.crypto.ContentKeys
+import io.github.marcosalcaraz.fersdrive.crypto.HEADER_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.crypto.NodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.Prefs
 import io.github.marcosalcaraz.fersdrive.crypto.VersionMeta
+import io.github.marcosalcaraz.fersdrive.crypto.decryptNodeMeta
+import io.github.marcosalcaraz.fersdrive.crypto.decryptStream
+import io.github.marcosalcaraz.fersdrive.crypto.decryptVersionMeta
 import io.github.marcosalcaraz.fersdrive.crypto.encryptNodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.encryptPrefs
 import io.github.marcosalcaraz.fersdrive.crypto.encryptStream
 import io.github.marcosalcaraz.fersdrive.crypto.encryptVersionMeta
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapContentKey
+import io.github.marcosalcaraz.fersdrive.crypto.unwrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapRootNodeKey
+import io.github.marcosalcaraz.fersdrive.files.GrantStore
+import io.github.marcosalcaraz.fersdrive.files.Grants
 import io.github.marcosalcaraz.fersdrive.login.AccountKeys
 import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
@@ -24,8 +32,11 @@ import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.LoginResponse
 import io.github.marcosalcaraz.fersdrive.login.SignedIn
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -33,6 +44,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.text.Collator
 import java.util.Base64
+
+private const val CHUNK = (1 shl 20) + CHUNK_OVERHEAD
 
 /** Servidor con un árbol cifrado de verdad; las pruebas cambian [nodes] para portarse mal. */
 class FakeDrive : DriveTransport {
@@ -123,12 +136,43 @@ class FakeDrive : DriveTransport {
 
     fun versionOf(file: Id): Id = Id.parse(versions.getValue(file).getString("id"))
 
-    fun keyring(counter: Long, epochs: Map<Id, Long>) {
-        encPrefs = encryptPrefs(server.mk, Ids.user, Prefs(counter, mapOf("v" to 3L, "epochs" to epochs.mapKeys { it.key.toString() })))
+    fun keyring(counter: Long, epochs: Map<Id, Long>, rotations: Set<Id> = emptySet(), grants: Map<Id, String> = emptyMap()) {
+        val value = mapOf(
+            "v" to 3L,
+            "epochs" to epochs.mapKeys { it.key.toString() },
+            "rotations" to rotations.associate { it.toString() to 1L },
+            "grants" to grants.entries.associate { (node, who) -> Id.random().toString() to mapOf("nodeId" to node.toString(), "granteeId" to who) },
+        )
+        encPrefs = encryptPrefs(server.mk, Ids.user, Prefs(counter, value))
         prefsVersion++
     }
 
+    /** `MÉTODO ruta` de lo que cambia algo. */
+    val writes = ArrayList<String>()
+
+    /** Respuesta en vez de la del servidor, o un efecto justo antes. */
+    var before: (String) -> LoginResponse? = { null }
+
+    /** true: el servidor lo hizo, pero la respuesta se pierde. */
+    var lose: (String) -> Boolean = { false }
+    var pending: Set<Id> = emptySet()
+
+    /** Servidor anterior: no conoce `sourceVersionId`. */
+    var strictCopy = false
+
+    /** Servidor que copia la vigente aunque se le pida otra. */
+    var blindCopy = false
+
     override fun send(method: String, path: String, json: String?): LoginResponse {
+        val call = "$method $path"
+        if (!offline && !revoked) before(call)?.let { return it }
+        val res = handle(method, path, json)
+        if (method != "GET" && listOf("nodes", "files", "uploads").any { path.startsWith("/api/$it") }) writes += call
+        if (lose(call)) throw IOException("lost")
+        return res
+    }
+
+    private fun handle(method: String, path: String, json: String?): LoginResponse {
         calls += path
         if (offline) throw IOException("offline")
         if (revoked) return FakeServer.error(401, "unauthorized")
@@ -138,9 +182,213 @@ class FakeDrive : DriveTransport {
             path == "/api/me/prefs" -> FakeServer.ok(
                 JSONObject().put("encPrefs", encPrefs?.let(::encodeB64Url) ?: JSONObject.NULL).put("version", prefsVersion).toString(),
             )
+            path == "/api/rotations/pending" -> FakeServer.ok(JSONObject().put("nodeIds", JSONArray(pending.map { it.toString() })).toString())
+            path.startsWith("/api/uploads") || path == "/api/files" || path.startsWith("/api/nodes") && method != "GET" ->
+                try {
+                    FakeServer.ok(write(method, path.substringBefore('?').split('/').drop(2), JSONObject(json ?: "{}")))
+                } catch (e: LoginError) {
+                    FakeServer.error(e.status, e.code)
+                }
             path.endsWith("/versions") -> FakeServer.ok(JSONArray().put(versions.getValue(Id.parse(path.split('/')[3]))).toString())
             else -> account.send(method, path, json)
         }
+    }
+
+    // --- Escrituras, con las comprobaciones del servidor de verdad ------------------------------
+
+    class Pushed(val id: Id, val node: Id, val body: JSONObject, val chunks: Long) {
+        val data = java.util.TreeMap<Long, ByteArray>()
+        val version get() = Id.parse(body.getString("id"))
+    }
+
+    val uploads = LinkedHashMap<Id, Pushed>()
+
+    /** Trozos recibidos, también repetidos. */
+    var received = 0
+    var completed = 0
+
+    private fun fail(code: String, status: Int = 409): Nothing = throw LoginError(code, status = status)
+    private fun JSONObject.id(key: String) = Id.parse(getString(key))
+    private fun JSONObject.bytes(key: String) = Base64.getUrlDecoder().decode(getString(key))
+    private fun epochOf(id: Id) = nodes.getValue(id).getLong("keyEpoch")
+
+    private fun parentFor(o: JSONObject): Id {
+        val parent = o.id("parentId")
+        val p = nodes[parent] ?: fail("not_found", 404)
+        if (!p.isNull("trashedAt")) fail("trashed")
+        if (epochOf(parent) != o.getLong("parentKeyEpoch")) fail("stale_key")
+        return parent
+    }
+
+    private fun insert(o: JSONObject, folder: Boolean): JSONObject {
+        val parent = parentFor(o)
+        val id = o.id("id")
+        if (id in nodes) fail("conflict")
+        // Con su AAD: otro id, otra carpeta u otra epoch no se abriría.
+        nk[id] = unwrapNodeKey(nk.getValue(parent), o.bytes("wrappedKey"), id, parent, 0)
+        nodes[id] = JSONObject()
+            .put("id", id.toString()).put("parentId", parent.toString()).put("type", if (folder) "folder" else "file")
+            .put("encMeta", o.getString("encMeta")).put("wrappedKey", o.getString("wrappedKey")).put("wrapKind", "parent")
+            .put("keyEpoch", 0).put("currentVersionId", JSONObject.NULL).put("cipherBytes", 0)
+            .put("starred", false).put("shared", false).put("trashedAt", JSONObject.NULL).put("updatedAt", "2026-01-02T03:04:05.678Z")
+        return touch(id)
+    }
+
+    private fun rehang(id: Id, o: JSONObject): JSONObject {
+        val to = parentFor(o)
+        if (epochOf(id) != o.getLong("keyEpoch")) fail("stale_key")
+        assertArrayEquals(nk.getValue(id), unwrapNodeKey(nk.getValue(to), o.bytes("wrappedKey"), id, to, epochOf(id)))
+        nodes.getValue(id).put("parentId", to.toString()).put("wrappedKey", o.getString("wrappedKey"))
+        return touch(id)
+    }
+
+    private fun begin(node: Id, body: JSONObject): JSONObject {
+        if (epochOf(node) != body.getLong("keyEpoch")) fail("stale_key")
+        val chunks = maxOf(1, (body.getLong("cipherSize") - HEADER_BYTES + CHUNK - 1) / CHUNK)
+        val u = Pushed(Id.random(), node, body, chunks)
+        uploads[u.id] = u
+        return json(u)
+    }
+
+    fun json(u: Pushed): JSONObject {
+        val ranges = JSONArray()
+        for (i in u.data.keys) ranges.put(JSONArray(listOf(i, i + 1)))
+        return JSONObject().put("id", u.id.toString()).put("nodeId", u.node.toString()).put("versionId", u.version.toString())
+            .put("blobId", u.body.getString("blobId")).put("keyEpoch", u.body.getLong("keyEpoch"))
+            .put("wrappedCvk", u.body.getString("wrappedCvk")).put("encVmeta", u.body.getString("encVmeta"))
+            .put("chunkLog2", 20).put("totalChunks", u.chunks).put("received", ranges)
+    }
+
+    private fun write(method: String, path: List<String>, o: JSONObject): String {
+        if (path == listOf("files")) {
+            val node = insert(o, folder = false)
+            return JSONObject().put("node", node).put("upload", begin(o.id("id"), o.getJSONObject("version"))).toString()
+        }
+        if (path[0] == "uploads") {
+            if (path.size == 1) return JSONArray(uploads.values.map(::json)).toString()
+            val u = uploads[Id.parse(path[1])] ?: fail("not_found", 404)
+            return when {
+                path.size == 3 -> {
+                    if (epochOf(u.node) != u.body.getLong("keyEpoch")) fail("stale_key")
+                    if (u.data.size.toLong() != u.chunks) fail("upload_incomplete")
+                    val blob = u.body.bytes("header") + u.data.values.fold(ByteArray(0)) { a, b -> a + b }
+                    assertEquals(u.body.getLong("cipherSize"), blob.size.toLong())
+                    blobs[u.version] = blob
+                    versions[u.node] = JSONObject(u.body.toString()).put("formatVersion", 1).put("chunkLog2", 20).put("current", true)
+                    nodes.getValue(u.node).put("currentVersionId", u.version.toString()).put("cipherBytes", blob.size)
+                    uploads.remove(u.id)
+                    completed++
+                    JSONObject().put("node", touch(u.node)).toString()
+                }
+                method == "DELETE" -> {
+                    uploads.remove(u.id)
+                    if (nodes[u.node]?.isNull("currentVersionId") == true) purge(u.node)
+                    "{}"
+                }
+                else -> json(u).toString()
+            }
+        }
+        if (path.size == 1) return insert(o, folder = true).toString()
+        val id = Id.parse(path[1])
+        val n = nodes[id] ?: fail("not_found", 404)
+        when (path.getOrNull(2)) {
+            null -> {
+                if (o.has("parentId")) {
+                    if (n.getString("parentId") != o.getString("expectedParentId")) fail("conflict")
+                    return rehang(id, o).toString()
+                }
+                if (epochOf(id) != o.getLong("keyEpoch")) fail("stale_key")
+                n.put("encMeta", o.getString("encMeta"))
+            }
+            "star" -> n.put("starred", method == "PUT")
+            "trash" -> n.put("trashedAt", "2026-01-02T03:04:05.678Z")
+            "restore" -> {
+                if (n.isNull("trashedAt")) fail("not_trashed")
+                if (o.has("parentId")) rehang(id, o)
+                else if (nodes[n.id("parentId")]?.isNull("trashedAt") != true) fail("parent_unavailable")
+                n.put("trashedAt", JSONObject.NULL)
+            }
+            "versions" -> return JSONObject().put("upload", begin(id, o)).toString()
+            "copy" -> {
+                if (strictCopy) fail("invalid_request", 400)
+                val from = o.getString("sourceVersionId")
+                if (!blindCopy && versions.getValue(id).getString("id") != from) fail("version_changed")
+                val copy = insert(o, folder = false)
+                val source = versions.getValue(id)
+                val version = o.id("versionId")
+                blobs[version] = blobs.getValue(Id.parse(source.getString("id")))
+                versions[o.id("id")] = JSONObject(source.toString()).put("id", version.toString()).put("wrappedCvk", o.getString("wrappedCvk"))
+                copy.put("currentVersionId", version.toString()).put("cipherBytes", n.getLong("cipherBytes"))
+                return copy.toString()
+            }
+            else -> fail("not_found", 404)
+        }
+        return touch(id).toString()
+    }
+
+    var onPut: () -> LoginResponse? = { null }
+
+    override fun put(path: String, body: ByteArray, sha256: String) = object : PutCall {
+        @Volatile var cancelled = false
+        override fun cancel() {
+            cancelled = true
+        }
+        override fun send(): LoginResponse {
+            onPut()?.let { return it }
+            if (offline || cancelled) throw IOException("offline")
+            if (revoked) return FakeServer.error(401, "unauthorized")
+            val (id, from, count) = Regex("/api/uploads/(.+)/chunks\\?from=(\\d+)&count=(\\d+)").matchEntire(path)!!.destructured
+            val u = uploads[Id.parse(id)] ?: return FakeServer.error(404, "not_found")
+            assertEquals(java.security.MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }, sha256)
+            for (i in 0 until count.toInt()) {
+                u.data[from.toLong() + i] = body.copyOfRange(i * CHUNK, minOf(body.size, (i + 1) * CHUNK))
+                received++
+            }
+            if (lose("PUT $path")) throw IOException("lost")
+            return FakeServer.ok("{}")
+        }
+    }
+
+    /** Otro dispositivo rota las claves de un nodo. */
+    fun rotate(id: Id): Long {
+        val o = nodes.getValue(id)
+        val epoch = o.getLong("keyEpoch") + 1
+        val parent = Id.parse(o.getString("parentId"))
+        val old = nk.getValue(id)
+        nk[id] = randomBytes(32)
+        o.put("keyEpoch", epoch).put("wrappedKey", encodeB64Url(wrapNodeKey(nk.getValue(parent), nk.getValue(id), id, parent, epoch)))
+            .put("encMeta", encodeB64Url(encryptNodeMeta(nk.getValue(id), id, NodeMeta(mapOf("name" to decryptNodeMeta(old, id, o.bytes("encMeta")).name)))))
+        for (c in nodes.values.filter { it.optString("parentId") == id.toString() }) {
+            val child = c.id("id")
+            c.put("wrappedKey", encodeB64Url(wrapNodeKey(nk.getValue(id), nk.getValue(child), child, id, c.getLong("keyEpoch"))))
+            touch(child)
+        }
+        touch(id)
+        return epoch
+    }
+
+    // --- Lo que vería otro dispositivo ----------------------------------------------------------
+
+    fun nameOf(id: Id): String = decryptNodeMeta(nk.getValue(id), id, nodes.getValue(id).bytes("encMeta")).name
+
+    fun childNames(parent: Id): List<String> = childrenOf(parent).map(::nameOf).sorted()
+
+    fun childrenOf(parent: Id): List<Id> =
+        nodes.values.filter { it.optString("parentId") == parent.toString() && it.isNull("trashedAt") }.map { it.id("id") }
+
+    fun cvkOf(file: Id): ByteArray = versions.getValue(file).let {
+        unwrapContentKey(nk.getValue(file), it.bytes("wrappedCvk"), it.id("id"), file, epochOf(file))
+    }
+
+    fun metaOf(file: Id): VersionMeta = versions.getValue(file).let { decryptVersionMeta(cvkOf(file), it.id("blobId"), it.bytes("encVmeta")) }
+
+    fun contentOf(file: Id): ByteArray {
+        val v = versions.getValue(file)
+        val out = ByteArrayOutputStream()
+        ContentKeys(cvkOf(file), v.id("blobId"), v.getInt("chunkLog2")).use {
+            decryptStream(it, ByteArrayInputStream(blobs.getValue(versionOf(file))), out)
+        }
+        return out.toByteArray()
     }
 
     private fun sync(since: Long): String {
@@ -246,4 +494,63 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     override fun sessionLost() {
         lost++
     }
+    override fun copyName(name: String) = "Copia de $name"
+
+    /** Cola guardada en el teléfono. */
+    var queue: ByteArray? = null
+    val sources = HashMap<String, FakeSource>()
+
+    /** Permisos de Android que se conservan. */
+    val held = HashSet<String>()
+    val grants = Grants(
+        object : GrantStore {
+            override fun held() = held.toSet()
+            override fun take(uri: String) = held.add(uri)
+            override fun drop(uri: String) {
+                held -= uri
+            }
+        },
+    ) { it }
+    var refs: () -> Set<String>? = { null }
+    var loadMs = 0L
+    var unreadable = false
+    var queueFull = false
+    override suspend fun loadUploads(): ByteArray? {
+        delay(loadMs)
+        if (unreadable) throw IOException("EIO")
+        return queue
+    }
+    override suspend fun saveUploads(sealed: ByteArray?): Boolean {
+        if (!queueFull) queue = sealed
+        return !queueFull
+    }
+    override fun source(ref: String): UploadSource = sources[ref] ?: FakeSource(ByteArray(0), ref = ref).apply { gone = true }
+    override fun sweep() = grants.sweep(grants.epoch, listOf(refs()))
+}
+
+/** Archivo del teléfono que puede cambiar o desaparecer. */
+class FakeSource(var bytes: ByteArray, val name: String = "foto.jpg", override val ref: String? = null, var mtime: Long? = 1000) : UploadSource {
+    var gone = false
+    var open = 0
+    override fun info(w: Watch): SourceInfo = info()
+    private fun info(): SourceInfo {
+        if (gone) throw SourceError("source_gone")
+        return SourceInfo(name, bytes.size.toLong(), mtime)
+    }
+    override fun open(w: Watch): SourceReader {
+        info()
+        open++
+        return object : SourceReader {
+            override fun read(at: Long, into: ByteArray, length: Int) {
+                if (gone) throw SourceError("source_gone")
+                if (at + length > bytes.size) throw SourceError("source_changed")
+                bytes.copyInto(into, 0, at.toInt(), at.toInt() + length)
+            }
+            override fun endsAt(size: Long) = size == bytes.size.toLong()
+            override fun close() {
+                open--
+            }
+        }
+    }
+    fun picked(vararg dirs: String) = Picked(this, info(), "image/jpeg", dirs.toList())
 }

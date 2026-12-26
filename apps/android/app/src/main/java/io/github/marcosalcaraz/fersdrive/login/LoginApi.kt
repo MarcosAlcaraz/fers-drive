@@ -106,25 +106,25 @@ class LoginHttp(
                 if (name.equals("Set-Cookie", ignoreCase = true)) list.forEach(jar::accept)
             }
             val stream = if (status >= 400) conn.errorStream else conn.inputStream
-            return LoginResponse(status, stream?.use(::readBounded) ?: "")
+            return LoginResponse(status, stream?.use { readBounded(it, maxBody) } ?: "")
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun readBounded(input: InputStream): String {
-        val out = ByteArrayOutputStream()
-        val chunk = ByteArray(8192)
-        while (true) {
-            val n = input.read(chunk)
-            if (n < 0) return out.toString("UTF-8")
-            out.write(chunk, 0, n)
-            if (out.size() > maxBody) throw IOException("too_large")
-        }
-    }
+    internal companion object {
+        private const val MAX_BODY = 256 * 1024
 
-    private companion object {
-        const val MAX_BODY = 256 * 1024
+        fun readBounded(input: InputStream, maxBody: Int): String {
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) return out.toString("UTF-8")
+                out.write(chunk, 0, n)
+                if (out.size() > maxBody) throw IOException("too_large")
+            }
+        }
     }
 }
 
@@ -273,12 +273,15 @@ class LoginApi(private val transport: LoginTransport) {
         }
     }
 
-    internal fun <T> call(method: String, path: String, body: JSONObject? = null, read: (JSONObject) -> T): T {
-        val res = transport.send(method, path, body?.toString())
+    internal fun <T> call(method: String, path: String, body: JSONObject? = null, read: (JSONObject) -> T): T =
+        read(transport.send(method, path, body?.toString())) { read(JSONObject(it)) }
+
+    /** Comprueba el estado y lee el cuerpo, tenga la forma que tenga. */
+    internal fun <T> read(res: LoginResponse, read: (String) -> T): T {
         if (res.status in 300..399) throw LoginError("redirected")
         if (res.status !in 200..299) throw errorOf(res)
         return try {
-            read(JSONObject(res.body))
+            read(res.body)
         } catch (e: LoginError) {
             throw e
         } catch (_: Exception) {

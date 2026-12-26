@@ -50,7 +50,7 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 | Entrega | Contenido |
 | --- | --- |
 | **2a** (hecha; falta probarla en teléfonos) | Desbloqueo nativo, sincronización del árbol propio, nombres descifrados, recorrer «Mi unidad», descargar, abrir con y enviar a otra app |
-| **2b** | Crear, renombrar, mover, papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas) |
+| **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves (p. ej. mover algo fuera de una carpeta compartida) se hace en la web |
 | **2c** | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
 
 Hasta 2c es optativo: Ajustes → «Explorador nativo (en pruebas)», apagado por defecto. Apagado, la app no cambia. Encendido, lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador. Cómo funciona: [android.md](android.md#explorador-nativo-en-pruebas).

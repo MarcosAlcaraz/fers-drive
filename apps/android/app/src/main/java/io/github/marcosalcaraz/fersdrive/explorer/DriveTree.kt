@@ -1,14 +1,26 @@
 package io.github.marcosalcaraz.fersdrive.explorer
 
+import io.github.marcosalcaraz.fersdrive.crypto.ContentKeys
 import io.github.marcosalcaraz.fersdrive.crypto.CryptoError
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.LocalPurpose
+import io.github.marcosalcaraz.fersdrive.crypto.NodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.VersionMeta
+import io.github.marcosalcaraz.fersdrive.crypto.cipherSize
+import io.github.marcosalcaraz.fersdrive.crypto.createHeader
+import io.github.marcosalcaraz.fersdrive.crypto.decryptLocal
 import io.github.marcosalcaraz.fersdrive.crypto.decryptNodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.decryptVersionMeta
+import io.github.marcosalcaraz.fersdrive.crypto.encryptLocal
+import io.github.marcosalcaraz.fersdrive.crypto.encryptNodeMeta
+import io.github.marcosalcaraz.fersdrive.crypto.encryptVersionMeta
+import io.github.marcosalcaraz.fersdrive.crypto.generateKey
 import io.github.marcosalcaraz.fersdrive.crypto.memzero
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapRootNodeKey
+import io.github.marcosalcaraz.fersdrive.crypto.wrapContentKey
+import io.github.marcosalcaraz.fersdrive.crypto.wrapNodeKey
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import java.util.IdentityHashMap
 
@@ -34,7 +46,7 @@ sealed interface NodeName {
  * reglas que `apps/web/src/drive/store.ts` (docs/criptografia.md §2.18). No es seguro entre hilos: todo
  * se llama desde el hilo de trabajo del explorador, y ninguna NK sale de aquí.
  */
-class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, val floors: EpochFloors) {
+class DriveTree(private val userId: Id, val rootId: Id, mk: ByteArray, val floors: EpochFloors) {
     private val mk = mk.copyOf()
     private val nodes = HashMap<Id, DriveNode>()
     private val children = HashMap<Id, LinkedHashMap<Id, DriveNode>>()
@@ -79,6 +91,16 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
         // El explorador poda al acabar; esto solo acota una sincronización larga.
         if (cached > 2 * nodes.size + MAX_NODES) prune()
         return !empty
+    }
+
+    /** Pone al día un nodo con la respuesta de un cambio, sin esperar a sincronizar. */
+    fun upsert(n: DriveNode) {
+        val old = nodes[n.id]
+        if (old != null && old.changeSeq > n.changeSeq) return
+        if (old == null && nodes.size >= MAX_NODES) throw LoginError("too_many_nodes")
+        nodes.put(n.id, n)?.let(::unlink)
+        n.parent?.let { children.getOrPut(it) { LinkedHashMap() }[n.id] = n }
+        stale = true
     }
 
     /** Claves y nombres en memoria. */
@@ -243,6 +265,166 @@ class DriveTree(private val userId: Id, private val rootId: Id, mk: ByteArray, v
                 memzero(cvk)
             }
         }
+    }
+
+    // --- Escribir --------------------------------------------------------------------------
+
+    /** Rotaciones que el servidor marca como pendientes. */
+    var pendingRotations: Set<Id> = emptySet()
+
+    /**
+     * `ensureWritable` de la web, menos completar una rotación pendiente (eso lo hace ella). Quien cifra
+     * lo llama en el mismo turno del hilo de trabajo: entre comprobar y cifrar no cambia nada.
+     */
+    fun assertWritable(id: Id) {
+        val chain = chain(id) ?: throw TreeError("no_key_path")
+        if (chain.any { it.wrapKind != WrapKind.PARENT && it.wrapKind != WrapKind.MASTER }) throw TreeError("request_pending")
+        if (!floors.fresh) throw TreeError("keyring_stale")
+        if (chain.any(::belowFloor)) throw TreeError("key_rollback")
+        if (chain.any { it.id in pendingRotations && it.id !in floors.intents }) throw TreeError("rotation_pending_owner")
+        if (chain.any { it.id in floors.intents }) throw TreeError("rotation_pending")
+    }
+
+    /** Clave de una carpeta donde se va a escribir. */
+    private fun destination(folder: Id): OpenKey {
+        assertWritable(folder)
+        path(folder) ?: throw TreeError("trashed")
+        return folderKey(folder)
+    }
+
+    private fun <T> newNode(parent: Id, id: Id, name: String, block: (NewNode, ByteArray) -> T): T {
+        val into = destination(parent)
+        val nk = generateKey()
+        try {
+            val meta = encryptNodeMeta(nk, id, NodeMeta(mapOf("name" to name)))
+            return block(NewNode(id, parent, into.node.epoch, meta, wrapNodeKey(into.nk, nk, id, parent, 0)), nk)
+        } finally {
+            memzero(nk)
+        }
+    }
+
+    fun newFolder(parent: Id, id: Id, name: String): NewNode = newNode(parent, id, name) { n, _ -> n }
+
+    /** Nombre nuevo cifrado y la epoch de su clave. */
+    fun rename(id: Id, name: String): Pair<ByteArray, Long> {
+        assertWritable(id)
+        val n = nodes.getValue(id)
+        return withKey(n) { encryptNodeMeta(it, id, NodeMeta(mapOf("name" to name))) } to n.epoch
+    }
+
+    /** ¿Pierde alguien el acceso heredado si [id] pasa a [to]? Entonces hay que rotar, y eso va en la web. */
+    private fun losesAccess(id: Id, to: Id): Boolean {
+        fun above(folder: Id?) = floors.grantees(folder?.let(::chain).orEmpty().mapTo(HashSet()) { it.id })
+        val before = above(nodes[id]?.parent)
+        return before.isNotEmpty() && !above(to).containsAll(before)
+    }
+
+    /** Lanza por qué no se puede mover (o restaurar) [id] a [to]. */
+    fun assertMovable(id: Id, to: Id) {
+        assertWritable(id)
+        destination(to)
+        if (nodes.getValue(id).parent == null) throw TreeError("forbidden")
+        if (chain(to)!!.any { it.id == id }) throw TreeError("cycle")
+        if (losesAccess(id, to)) throw TreeError("access_lost")
+    }
+
+    fun rewrap(id: Id, to: Id): Rewrapped {
+        assertMovable(id, to)
+        val n = nodes.getValue(id)
+        val into = destination(to)
+        return withKey(n) { Rewrapped(n.parent!!, to, wrapNodeKey(into.nk, it, id, to, n.epoch), n.epoch, into.node.epoch) }
+    }
+
+    /** Nombre descifrado; lanza si no se puede leer. */
+    fun nameOf(n: DriveNode): String {
+        decryptNames(listOf(n))
+        return (peekName(n) as? NodeName.Known)?.name ?: throw TreeError(if (n.wrapKind == WrapKind.SEALED) "request_pending" else "no_key_path")
+    }
+
+    /** Lanza si algo de [id] (o de dentro) no se puede copiar: así no queda media copia. */
+    fun assertCopyable(id: Id) {
+        val pending = ArrayDeque(listOf(nodes[id] ?: throw LoginError("not_found")))
+        while (pending.isNotEmpty()) {
+            val n = pending.removeLast()
+            nameOf(n)
+            if (n.folder) pending += childrenOf(n.id)
+        }
+    }
+
+    /** Copia de un archivo: nodo y clave nuevos, y la misma clave de contenido, que comparte blob. */
+    fun copyOf(source: Id, v: DriveVersion, parent: Id, id: Id, version: Id, name: String): Pair<NewNode, ByteArray> {
+        val chain = chain(source) ?: throw TreeError("no_key_path")
+        if (chain.any { it.wrapKind != WrapKind.PARENT && it.wrapKind != WrapKind.MASTER }) throw TreeError("request_pending")
+        return openVersion(source, v) { cvk, _ ->
+            newNode(parent, id, name) { n, nk -> n to wrapContentKey(nk, cvk, version, id, 0) }
+        }
+    }
+
+    private fun newVersion(nk: ByteArray, node: Id, epoch: Long, version: Id, blob: Id, meta: VersionMeta): Pair<NewVersion, ContentKeys> {
+        val cvk = generateKey()
+        try {
+            val keys = ContentKeys(cvk, blob)
+            return NewVersion(
+                version,
+                blob,
+                epoch,
+                cipherSize(meta.size),
+                wrapContentKey(nk, cvk, version, node, epoch),
+                encryptVersionMeta(cvk, blob, meta),
+                createHeader(keys),
+            ) to keys
+        } finally {
+            memzero(cvk)
+        }
+    }
+
+    /** Archivo nuevo con su primera versión. Quien recibe las claves las cierra. */
+    fun newFile(parent: Id, id: Id, name: String, version: Id, blob: Id, meta: VersionMeta): Triple<NewNode, NewVersion, ContentKeys> =
+        newNode(parent, id, name) { n, nk -> newVersion(nk, id, 0, version, blob, meta).let { (v, keys) -> Triple(n, v, keys) } }
+
+    fun newVersion(node: Id, version: Id, blob: Id, meta: VersionMeta): Pair<NewVersion, ContentKeys> {
+        assertWritable(node)
+        val n = nodes.getValue(node)
+        if (n.folder) throw TreeError("not_found")
+        if (path(n.parent!!) == null || n.trashed) throw TreeError("trashed")
+        return withKey(n) { newVersion(it, node, n.epoch, version, blob, meta) }
+    }
+
+    /** Claves y metadatos de una subida empezada: reanudar también es escribir. */
+    fun openUpload(u: UploadState): Pair<ContentKeys, VersionMeta> {
+        assertWritable(u.node)
+        val n = nodes.getValue(u.node)
+        if (n.folder) throw TreeError("not_found")
+        if (n.epoch != u.epoch) throw TreeError("stale_key")
+        return withKey(n) { nk ->
+            val cvk = unwrapContentKey(nk, u.wrappedCvk, u.version, n.id, n.epoch)
+            try {
+                val meta = decryptVersionMeta(cvk, u.blob, u.encVmeta)
+                ContentKeys(cvk, u.blob) to meta
+            } finally {
+                memzero(cvk)
+            }
+        }
+    }
+
+    /** Nombre de cada hijo, también de subidas sin terminar: `childNames` de la web. */
+    fun childNames(folder: Id): Map<String, DriveNode> {
+        folderKey(folder)
+        val all = children[folder]?.values?.filter { !it.trashed } ?: return emptyMap()
+        decryptNames(all)
+        val out = LinkedHashMap<String, DriveNode>()
+        for (n in all) (peekName(n) as? NodeName.Known)?.let { out.putIfAbsent(it.name, n) }
+        return out
+    }
+
+    fun sealLocal(purpose: LocalPurpose, value: Any?): ByteArray {
+        check(!wiped)
+        return encryptLocal(mk, userId, purpose, value)
+    }
+
+    fun openLocal(purpose: LocalPurpose, sealed: ByteArray): Any? {
+        check(!wiped)
+        return decryptLocal(mk, userId, purpose, sealed)
     }
 
     /** Suelos nuevos (llavero releído): lo abierto antes se vuelve a comprobar desde cero. */

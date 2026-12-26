@@ -85,31 +85,34 @@ class FloorMarks(
     }
 }
 
-/**
- * Marcas de cada cuenta en `files/floors/<cuenta>`. Sobreviven al cierre de sesión y se borran al
- * quitar la cuenta. Accesos a disco: fuera del hilo principal.
- */
-class FloorStore(private val dir: File) {
+/** Un archivo pequeño por cuenta, escrito entero o nada. Accesos a disco: fuera del hilo principal. */
+class AccountFiles(private val dir: File) {
     private fun file(accountId: String): File {
         require(ACCOUNT.matches(accountId))
         return File(dir, accountId)
     }
 
+    /** null si no hay o no se puede leer. */
     @Synchronized
-    fun load(accountId: String, userId: String): FloorMarks = try {
-        FloorMarks.parse(userId, file(accountId).readText())
+    fun load(accountId: String): ByteArray? = try {
+        read(accountId)
     } catch (_: IOException) {
-        FloorMarks(userId)
+        null
     }
 
-    /** false si no se pudo (sin espacio): valen las de memoria y se reintenta en el próximo guardado. */
+    /** null si no hay; lanza [IOException] si no se puede leer. */
     @Synchronized
-    fun save(accountId: String, text: String): Boolean {
+    @Throws(IOException::class)
+    fun read(accountId: String): ByteArray? = file(accountId).let { if (it.exists()) it.readBytes() else null }
+
+    /** false si no se pudo (sin espacio): queda lo que hubiera. */
+    @Synchronized
+    fun save(accountId: String, data: ByteArray): Boolean {
         val tmp = File(dir, "$accountId.tmp")
         return try {
             dir.mkdirs()
             FileOutputStream(tmp).use {
-                it.write(text.toByteArray())
+                it.write(data)
                 it.fd.sync()
             }
             tmp.renameTo(file(accountId)).also { ok -> if (!ok) tmp.delete() }
@@ -125,6 +128,8 @@ class FloorStore(private val dir: File) {
         File(dir, "$accountId.tmp").delete()
     }
 
+    fun ids(): Set<String> = dir.list()?.filterTo(HashSet()) { ACCOUNT.matches(it) } ?: emptySet()
+
     /** Solo las cuentas de [accountIds]; vacío = olvidarlo todo. */
     fun retain(accountIds: Set<String>) {
         dir.list()?.map { it.removeSuffix(".tmp") }?.distinct()
@@ -137,11 +142,47 @@ class FloorStore(private val dir: File) {
 }
 
 /**
+ * Marcas de cada cuenta en `files/floors/<cuenta>`. Sobreviven al cierre de sesión y se borran al
+ * quitar la cuenta.
+ */
+class FloorStore(dir: File) {
+    private val files = AccountFiles(dir)
+
+    fun load(accountId: String, userId: String): FloorMarks =
+        files.load(accountId)?.let { FloorMarks.parse(userId, String(it)) } ?: FloorMarks(userId)
+
+    /** false si no se pudo: valen las de memoria y se reintenta en el próximo guardado. */
+    fun save(accountId: String, text: String): Boolean = files.save(accountId, text.toByteArray())
+    fun delete(accountId: String) = files.delete(accountId)
+    fun retain(accountIds: Set<String>) = files.retain(accountIds)
+}
+
+/**
  * Suelos de epoch de la cuenta (docs/criptografia.md §2.18): los del llavero, que valen para todos los
- * dispositivos, y las marcas de este. Del llavero solo se usan `epochs` y el contador.
+ * dispositivos, y las marcas de este. Del llavero se usan además las rotaciones comprometidas y los
+ * grants, que deciden qué se puede escribir; la app nunca lo cambia.
  */
 class EpochFloors(private val marks: FloorMarks) {
     private var keyring: Map<Id, Long> = emptyMap()
+
+    /** Cargado, de fiar y sin otra versión anunciada: sin esto no se escribe nada. */
+    var fresh = false
+        private set
+
+    /** Nodos que esta cuenta se comprometió a rotar: no se escribe con su clave antigua. */
+    var intents: Set<Id> = emptySet()
+        private set
+
+    /** Grants que creó esta cuenta: nodo y destinatario. */
+    private var grants: List<Pair<Id, String>> = emptyList()
+
+    /** El servidor anuncia otra versión del llavero. */
+    fun outdated() {
+        fresh = false
+    }
+
+    /** Con quién se comparte algo de esa cadena, según el llavero y no el servidor. */
+    fun grantees(chain: Set<Id>): Set<String> = grants.filter { it.first in chain }.mapTo(HashSet()) { it.second }
 
     fun floor(id: Id): Long = maxOf(keyring[id] ?: 0, marks.epochs[id] ?: 0)
 
@@ -163,8 +204,10 @@ class EpochFloors(private val marks: FloorMarks) {
 
     /** Lee el llavero; lanza [KeyringError] si es más antiguo que el visto o no coincide con él. */
     fun load(mk: ByteArray, userId: Id, encPrefs: ByteArray?) {
+        fresh = false
         if (encPrefs == null) {
             if (marks.counter > 0) throw KeyringError("keyring_rollback")
+            fresh = true
             return
         }
         val prefs = decryptPrefs(mk, userId, encPrefs)
@@ -172,8 +215,21 @@ class EpochFloors(private val marks: FloorMarks) {
         if (prefs.counter < marks.counter) throw KeyringError("keyring_rollback")
         if (prefs.counter == marks.counter && marks.hash != null && marks.hash != sha) throw KeyringError("keyring_fork")
         marks.rememberCounter(prefs.counter, sha)
-        keyring = FloorMarks.readEpochs((prefs.value as? Map<*, *>)?.get("epochs"))
+        val value = prefs.value as? Map<*, *>
+        keyring = FloorMarks.readEpochs(value?.get("epochs"))
+        intents = (value?.get("rotations") as? Map<*, *>)?.keys?.mapNotNullTo(HashSet(), ::id) ?: emptySet()
+        grants = (value?.get("grants") as? Map<*, *>)?.values?.mapNotNull { g ->
+            val grant = g as? Map<*, *>
+            id(grant?.get("nodeId"))?.let { node -> (grant?.get("granteeId") as? String)?.let { node to it } }
+        } ?: emptyList()
+        fresh = true
     }
+}
+
+private fun id(value: Any?): Id? = try {
+    (value as? String)?.let(Id::parse)
+} catch (_: IllegalArgumentException) {
+    null
 }
 
 class KeyringError(val code: String) : Exception(code)

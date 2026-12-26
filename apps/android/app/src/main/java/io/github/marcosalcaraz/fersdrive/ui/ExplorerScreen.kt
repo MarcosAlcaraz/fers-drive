@@ -1,10 +1,8 @@
 package io.github.marcosalcaraz.fersdrive.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +35,6 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,11 +95,13 @@ import io.github.marcosalcaraz.fersdrive.explorer.ExplorerUi
 import io.github.marcosalcaraz.fersdrive.explorer.FileKind
 import io.github.marcosalcaraz.fersdrive.explorer.FileMeta
 import io.github.marcosalcaraz.fersdrive.explorer.FolderState
+import io.github.marcosalcaraz.fersdrive.explorer.Gathered
 import io.github.marcosalcaraz.fersdrive.explorer.NodeName
 import io.github.marcosalcaraz.fersdrive.explorer.Row as FileRow
 import io.github.marcosalcaraz.fersdrive.explorer.SortKey
 import io.github.marcosalcaraz.fersdrive.explorer.Step
 import io.github.marcosalcaraz.fersdrive.explorer.Transfer
+import io.github.marcosalcaraz.fersdrive.explorer.Watch
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -111,7 +110,7 @@ import kotlinx.coroutines.launch
 private const val REFRESH_MS = 60_000L
 
 /** Lo que hace la pantalla con la app: ir a la web, guardar y recordar la vista. */
-private class Actions(val controller: AppController, val accountId: String, val explorer: Explorer) {
+internal class Actions(val controller: AppController, val accountId: String, val explorer: Explorer) {
     fun web(path: String) = controller.explorers.openInWeb(accountId, path)
 
     private fun folderPath(): String {
@@ -124,12 +123,19 @@ private class Actions(val controller: AppController, val accountId: String, val 
     /** La web abre el archivo ([select] = false) o solo lo selecciona, con sus acciones. */
     fun webItem(row: FileRow, select: Boolean) = web("${folderPath()}#${if (select) "select" else "item"}=${row.id}")
 
+    /** Un cambio que hay que terminar allí. */
+    fun webChange(item: Id?) = if (item == null) webFolder() else web("${folderPath()}#select=$item")
+
     fun open(row: FileRow) = when {
         // Recibido sin aceptar: solo la web tiene cómo abrirlo.
         row.name == NodeName.Sealed -> webItem(row, select = true)
         row.folder -> explorer.openFolder(row.id)
         else -> webItem(row, select = false)
     }
+
+    fun trash(rows: List<FileRow>) = explorer.changes.trash(rows.map { it.id }, (rows.singleOrNull()?.name as? NodeName.Known)?.name)
+
+    fun pick(folder: Boolean, multiple: Boolean, add: ((Watch) -> Gathered) -> Unit) = controller.pickUploads(accountId, explorer, folder, multiple, add)
 
     fun save(row: FileRow, mode: SaveMode) {
         (row.name as? NodeName.Known)?.let { explorer.save(row.id, it.name, mode) }
@@ -231,6 +237,10 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val close = { scope.launch { drawer.close() } }
+    val selection by actions.explorer.selection.collectAsState()
+    val selected = remember(ui.rows, selection) { ui.rows.filter { it.id in selection } }
+    val edit = remember(actions) { EditState() }
+    BackHandler(selection.isNotEmpty()) { actions.explorer.select(emptySet()) }
     BackHandler(drawer.isOpen) { close() }
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -260,20 +270,19 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     ) {
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             Column(Modifier.fillMaxSize()) {
-                Header(actions, ui) { scope.launch { drawer.open() } }
+                if (selected.isEmpty()) Header(actions, ui) { scope.launch { drawer.open() } }
+                else SelectionBar(actions, selected, edit)
                 Banners(actions, ui)
-                Folder(actions, ui, Modifier.weight(1f))
+                Box(Modifier.weight(1f)) {
+                    Folder(actions, ui, selection, edit)
+                    if (selected.isEmpty() && ui.state == FolderState.READY) New(actions, ui, edit, Modifier.align(Alignment.BottomEnd).padding(16.dp))
+                }
+                ChangeBar(actions)
+                UploadsPanel(actions)
                 Transfers(actions)
             }
-            val transfers by actions.explorer.transfers.collectAsState()
-            if (transfers.isEmpty() && ui.state == FolderState.READY) {
-                val label = "${stringResource(R.string.explorer_new)}. ${stringResource(R.string.explorer_in_web)}"
-                FloatingActionButton(
-                    onClick = actions::webFolder,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                ) { Icon(painterResource(R.drawable.ic_plus), label) }
-            }
         }
+        EditDialogs(actions, ui, edit)
     }
 }
 
@@ -344,7 +353,7 @@ private fun sortLabel(k: SortKey) = when (k) {
 }
 
 @Composable
-private fun IconAction(icon: Int, label: Int, onClick: () -> Unit) {
+internal fun IconAction(icon: Int, label: Int, onClick: () -> Unit) {
     IconButton(onClick, Modifier.size(48.dp)) { Icon(painterResource(icon), stringResource(label)) }
 }
 
@@ -382,7 +391,7 @@ private fun Crumbs(actions: Actions, ui: ExplorerUi, modifier: Modifier) {
 }
 
 @Composable
-private fun nameText(name: NodeName): String = when (name) {
+internal fun nameText(name: NodeName): String = when (name) {
     is NodeName.Known -> name.name
     NodeName.Pending -> "…"
     NodeName.Sealed -> stringResource(R.string.explorer_pending)
@@ -420,7 +429,7 @@ private fun Banner(text: String) = Text(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Folder(actions: Actions, ui: ExplorerUi, modifier: Modifier) {
+private fun Folder(actions: Actions, ui: ExplorerUi, selection: Set<Id>, edit: EditState) {
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(ui.refreshing) { if (!ui.refreshing) pulled = false }
     // La sincronización de cada minuto no enseña el indicador: solo la que se pide con el gesto.
@@ -430,7 +439,7 @@ private fun Folder(actions: Actions, ui: ExplorerUi, modifier: Modifier) {
             pulled = true
             actions.explorer.refresh()
         },
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxSize(),
     ) {
         when (ui.state) {
             FolderState.LOADING ->
@@ -440,7 +449,7 @@ private fun Folder(actions: Actions, ui: ExplorerUi, modifier: Modifier) {
             FolderState.UNREADABLE -> Message(R.string.explorer_unreadable_title, null, actions)
             FolderState.READY ->
                 if (ui.rows.isEmpty()) Message(R.string.explorer_empty_title, R.string.explorer_empty_text, null)
-                else key(ui.folder) { Items(actions, ui) }
+                else key(ui.folder) { Items(actions, ui, selection, edit) }
         }
     }
 }
@@ -468,7 +477,7 @@ private fun Message(title: Int?, text: Int?, goRoot: Actions?) {
 }
 
 @Composable
-private fun Items(actions: Actions, ui: ExplorerUi) {
+private fun Items(actions: Actions, ui: ExplorerUi, selection: Set<Id>, edit: EditState) {
     val explorer = actions.explorer
     val folder = ui.folder!!
     val settings by actions.controller.settingsState.collectAsState()
@@ -508,19 +517,19 @@ private fun Items(actions: Actions, ui: ExplorerUi) {
         verticalArrangement = Arrangement.spacedBy(if (grid) 12.dp else 0.dp),
     ) {
         if (!grid) {
-            items(ui.rows, key = { it.key }, contentType = { 0 }) { row -> ListRow(actions, row, metas[row.metaKey], dates) }
+            items(ui.rows, key = { it.key }, contentType = { 0 }) { row -> ListRow(actions, row, metas[row.metaKey], dates, selection, edit) }
         } else {
             val (folders, files) = ui.rows.partition { it.folder }
             if (folders.isNotEmpty()) item("folders", { GridItemSpan(maxLineSpan) }) { SectionTitle(R.string.explorer_folders) }
-            items(folders, key = { it.key }, contentType = { 1 }) { row -> Card(actions, row, null, dates) }
+            items(folders, key = { it.key }, contentType = { 1 }) { row -> Card(actions, row, null, dates, selection, edit) }
             if (files.isNotEmpty()) item("files", { GridItemSpan(maxLineSpan) }) { SectionTitle(R.string.explorer_files) }
-            items(files, key = { it.key }, contentType = { 2 }) { row -> Card(actions, row, metas[row.metaKey], dates) }
+            items(files, key = { it.key }, contentType = { 2 }) { row -> Card(actions, row, metas[row.metaKey], dates, selection, edit) }
         }
     }
 }
 
 @Composable
-private fun rememberDates(): FileDates {
+internal fun rememberDates(): FileDates {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { FileDates(locale) }
 }
@@ -540,14 +549,14 @@ private fun describe(row: FileRow, kind: FileKind, meta: FileMeta?, dates: FileD
     (meta?.size ?: row.size)?.let(dates::bytes),
 ).joinToString(", ")
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ListRow(actions: Actions, row: FileRow, meta: FileMeta?, dates: FileDates) {
+private fun ListRow(actions: Actions, row: FileRow, meta: FileMeta?, dates: FileDates, selection: Set<Id>, edit: EditState) {
     var menu by remember { mutableStateOf(false) }
     val kind = kindOf(row, meta)
     val description = describe(row, kind, meta, dates)
     Row(
-        Modifier.fillMaxWidth().height(56.dp).combinedClickable(onLongClick = { menu = true }) { actions.open(row) }
+        Modifier.fillMaxWidth().height(56.dp).background(if (row.id in selection) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .pickable(actions, row, selection)
             .padding(start = 16.dp, end = 4.dp).semantics { contentDescription = description },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -564,19 +573,20 @@ private fun ListRow(actions: Actions, row: FileRow, meta: FileMeta?, dates: File
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        More(actions, row, menu) { menu = it }
+        if (selection.isEmpty()) More(actions, row, edit, menu) { menu = it }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Card(actions: Actions, row: FileRow, meta: FileMeta?, dates: FileDates) {
+private fun Card(actions: Actions, row: FileRow, meta: FileMeta?, dates: FileDates, selection: Set<Id>, edit: EditState) {
     var menu by remember { mutableStateOf(false) }
     val kind = kindOf(row, meta)
     val description = describe(row, kind, meta, dates)
     Column(
         Modifier.fillMaxWidth().height(if (row.folder) 56.dp else 196.dp).clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer).combinedClickable(onLongClick = { menu = true }) { actions.open(row) }
+            
+            .background(if (row.id in selection) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer)
+            .pickable(actions, row, selection)
             .semantics { contentDescription = description },
     ) {
         Row(Modifier.fillMaxWidth().height(if (row.folder) 56.dp else 48.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -585,7 +595,7 @@ private fun Card(actions: Actions, row: FileRow, meta: FileMeta?, dates: FileDat
                 Name(row, Modifier.weight(1f, fill = false).padding(start = 12.dp))
                 if (row.folder) Marks(row)
             }
-            More(actions, row, menu) { menu = it }
+            if (selection.isEmpty()) More(actions, row, edit, menu) { menu = it }
         }
         if (!row.folder) {
             Box(
@@ -624,7 +634,7 @@ private fun Marks(row: FileRow) {
 }
 
 @Composable
-private fun More(actions: Actions, row: FileRow, open: Boolean, setOpen: (Boolean) -> Unit) {
+private fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean, setOpen: (Boolean) -> Unit) {
     val label = stringResource(R.string.explorer_more, nameText(row.name))
     Box {
         IconButton({ setOpen(true) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_ellipsis_vertical), label) }
@@ -651,7 +661,13 @@ private fun More(actions: Actions, row: FileRow, open: Boolean, setOpen: (Boolea
                     item(R.drawable.ic_send, R.string.explorer_action_send) { actions.save(row, SaveMode.SHARE) }
                 }
                 HorizontalDivider()
+                item(R.drawable.ic_pencil, R.string.explorer_rename) { edit.renaming = row }
+                item(R.drawable.ic_folder_input, R.string.explorer_move) { edit.moving = listOf(row) }
+                item(R.drawable.ic_copy, R.string.explorer_copy) { actions.explorer.changes.copy(listOf(row.id)) }
             }
+            if (row.starred) item(R.drawable.ic_star_off, R.string.explorer_unstar) { actions.explorer.changes.star(listOf(row.id), false) }
+            else item(R.drawable.ic_star, R.string.explorer_star) { actions.explorer.changes.star(listOf(row.id), true) }
+            item(R.drawable.ic_trash_2, R.string.explorer_to_trash) { actions.trash(listOf(row)) }
             item(R.drawable.ic_share_2, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
         }
     }
@@ -712,6 +728,9 @@ private fun transferError(code: String) = stringResource(
         "version_mismatch" -> R.string.explorer_transfer_changed
         "insufficient_storage" -> R.string.explorer_transfer_space
         "write_failed" -> R.string.explorer_transfer_write
+        "stopped" -> R.string.explorer_error_stopped
+        "time_limit" -> R.string.explorer_error_time_limit
+        "no_service" -> R.string.explorer_error_no_service
         else -> R.string.login_error_generic
     },
 )
@@ -719,11 +738,11 @@ private fun transferError(code: String) = stringResource(
 // --- Tipos ---------------------------------------------------------------------------------
 
 /** El tipo sale del nombre; si no lo dice, del que se guardó al subirlo. */
-private fun kindOf(row: FileRow, meta: FileMeta?): FileKind =
+internal fun kindOf(row: FileRow, meta: FileMeta?): FileKind =
     if (row.kind != FileKind.GENERIC || meta?.mime == null) row.kind else FileKind.of(false, null, meta.mime)
 
 @Composable
-private fun KindIcon(kind: FileKind, size: Int = 24) {
+internal fun KindIcon(kind: FileKind, size: Int = 24) {
     val style = STYLES.getValue(kind)
     Icon(painterResource(style.icon), null, Modifier.size(size.dp), tint = if (isSystemInDarkTheme()) style.dark else style.light)
 }

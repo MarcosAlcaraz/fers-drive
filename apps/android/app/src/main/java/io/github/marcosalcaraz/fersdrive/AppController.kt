@@ -20,7 +20,13 @@ import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
 import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
+import io.github.marcosalcaraz.fersdrive.explorer.Activity
+import io.github.marcosalcaraz.fersdrive.explorer.Explorer
 import io.github.marcosalcaraz.fersdrive.explorer.Explorers
+import io.github.marcosalcaraz.fersdrive.explorer.Gathered
+import io.github.marcosalcaraz.fersdrive.explorer.SourceError
+import io.github.marcosalcaraz.fersdrive.explorer.Watch
+import io.github.marcosalcaraz.fersdrive.explorer.watched
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
 import io.github.marcosalcaraz.fersdrive.files.PendingOpens
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
@@ -33,6 +39,7 @@ import io.github.marcosalcaraz.fersdrive.login.ShownKey
 import io.github.marcosalcaraz.fersdrive.login.SignedIn
 import io.github.marcosalcaraz.fersdrive.settings.AppSettings
 import io.github.marcosalcaraz.fersdrive.update.UpdateChecker
+import io.github.marcosalcaraz.fersdrive.upload.Transfers
 import io.github.marcosalcaraz.fersdrive.upload.UploadService
 import io.github.marcosalcaraz.fersdrive.web.AccountSession
 import io.github.marcosalcaraz.fersdrive.web.Fullscreen
@@ -67,6 +74,9 @@ interface ActivityHost {
     fun launchFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     suspend fun requestPermission(permission: String): Boolean
     fun startActivitySafely(intent: Intent): Boolean
+
+    /** Selector del sistema para subir; responde en [AppController.onUploadsPicked]. */
+    fun pickUploads(folder: Boolean, multiple: Boolean): Boolean
 }
 
 enum class Screen { WEB, ADD_SERVER, SETTINGS }
@@ -130,7 +140,7 @@ class AppController(val app: Application) {
     val explorers = Explorers(this, vault, vaultIo)
 
     private var host: WeakReference<ActivityHost>? = null
-    private val uploads = HashMap<String, Triple<Boolean, Long, Long>>()
+    private val transfers = Transfers()
     private var shareTimeout: Job? = null
 
     val userAgent = "FersDriveAndroid/${BuildConfig.VERSION_NAME}"
@@ -486,7 +496,7 @@ class AppController(val app: Application) {
     /** Las claves guardadas y todo lo abierto con ellas. */
     fun forgetKeys(id: String) {
         pendingOpens.cancel(id)
-        explorers.close(id)
+        explorers.forget(id)
         scope.launch(vaultIo) { vault.delete(id) }
     }
 
@@ -656,8 +666,60 @@ class AppController(val app: Application) {
     fun chooseShareTarget(batch: IncomingShares.Batch, accountId: String) {
         _shareChoice.value = null
         batch.accountId = accountId
-        explorers.showWeb(accountId)
+        if (!settingsState.value.nativeExplorer) return switchTo(accountId)
+        // Lo sube el explorador si se abre sin pedir nada; si no, la web.
+        batch.routing = true
         switchTo(accountId)
+        scope.launch {
+            val explorer = explorers.ready(accountId)
+            val files = if (explorer == null) emptyList() else Watch().let { w ->
+                try {
+                    watched(scope, explorers.files, Dispatchers.IO, w, Explorer.SHARE_MS) { explorers.phone.shared(batch, w) }
+                } catch (_: SourceError) {
+                    // La otra app no responde: que lo intente la web.
+                    emptyList()
+                }
+            }
+            batch.routing = false
+            // La cuenta pudo quitarse, o la sesión cambiar, mientras tanto.
+            if (incoming.pendingFor(accountId).none { it === batch }) return@launch
+            if (files.isNotEmpty() && explorers.open.value[accountId] === explorer) {
+                incoming.release(batch.id)
+                explorers.backToExplorer(accountId)
+                explorer!!.offer(files)
+            } else {
+                explorers.showWeb(accountId)
+                deliverIncoming(accountId)
+            }
+        }
+    }
+
+    // --- Subidas del explorador nativo -----------------------------------------------------
+
+    private class Pick(val accountId: String, val explorer: Explorer, val folder: Boolean, val add: ((Watch) -> Gathered) -> Unit)
+    private var pick: Pick? = null
+
+    /** Elige con el selector del sistema lo que recibirá [add], si para entonces sigue el mismo explorador. */
+    fun pickUploads(accountId: String, explorer: Explorer, folder: Boolean, multiple: Boolean, add: ((Watch) -> Gathered) -> Unit) {
+        pick = Pick(accountId, explorer, folder, add)
+        if (host?.get()?.pickUploads(folder, multiple) == true) return
+        pick = null
+        toast(app.getString(R.string.explorer_no_picker))
+    }
+
+    fun onUploadsPicked(uris: List<Uri>) {
+        val p = pick
+        pick = null
+        if (uris.isEmpty()) return
+        scope.launch {
+            // Nada se sube mientras la app está bloqueada.
+            lock.locked.first { !it }
+            // Otra sesión, o Android cerró la app con el selector delante.
+            if (p == null || explorers.open.value[p.accountId] !== p.explorer) {
+                return@launch toast(app.getString(R.string.explorer_pick_lost))
+            }
+            p.add { w -> if (p.folder) explorers.phone.folder(uris[0], w) else explorers.phone.documents(uris, w) }
+        }
     }
 
     fun cancelShareChoice() {
@@ -668,7 +730,7 @@ class AppController(val app: Application) {
     fun onBridgeLost(id: String) {
         _bridgeReady.value = _bridgeReady.value - id
         // El documento que subía ya no existe: fuera la notificación y la prioridad.
-        if (uploads.containsKey(id)) onUploadActivity(id, false, 0, 0)
+        if (transfers.hasWeb(id)) onUploadActivity(id, false, 0, 0)
     }
 
     fun onBridgeReady(id: String) {
@@ -717,19 +779,44 @@ class AppController(val app: Application) {
 
     // --- Subidas ---------------------------------------------------------------------------
 
+    /** Subidas que hace la web de una cuenta. */
     fun onUploadActivity(id: String, active: Boolean, done: Long, total: Long) {
-        val hadUploads = uploads.isNotEmpty()
-        if (active) uploads[id] = Triple(true, done, total) else uploads.remove(id)
+        val before = transfers.notice() != null
+        transfers.web(id, active, done, total)
         pool.get(id)?.setUploading(active)
-        val anyActive = uploads.isNotEmpty()
-        if (anyActive) {
-            val d = uploads.values.sumOf { it.second }
-            val t = uploads.values.sumOf { it.third }
+        showTransfers(before)
+    }
+
+    private var alive: Job? = null
+
+    /** Transferencias del explorador nativo de una cuenta; null, ninguna. */
+    fun onNativeActivity(id: String, activity: Activity?) {
+        val before = transfers.notice() != null
+        transfers.native(id, activity)
+        if (!transfers.nativeActive) {
+            alive?.cancel()
+            alive = null
+            if (before) showTransfers(true)
+            return
+        }
+        showTransfers(before)
+        // Una petición lenta no avisa de nada y el servicio la daría por parada.
+        if (alive == null) alive = scope.launch {
+            while (true) {
+                delay(30_000)
+                showTransfers(true)
+            }
+        }
+    }
+
+    private fun showTransfers(before: Boolean) {
+        val notice = transfers.notice()
+        if (notice != null) {
             scope.launch {
                 requestPermission(android.Manifest.permission.POST_NOTIFICATIONS)
             }
-            UploadService.update(app, d, t)
-        } else if (hadUploads || UploadService.gate.wanted || UploadService.gate.userStopped) {
+            UploadService.update(app, notice)
+        } else if (before || UploadService.gate.wanted || UploadService.gate.userStopped) {
             UploadService.stop(app)
         }
     }

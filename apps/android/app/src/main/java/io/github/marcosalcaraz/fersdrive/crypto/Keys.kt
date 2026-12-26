@@ -7,7 +7,13 @@ enum class MasterKeyKind(internal val value: Int) { PW(1), REC(2) }
 enum class SecretKeyType(internal val value: Int) { ENC(1), SIGN(2) }
 
 /** Usos de K_local: cada uno con su AAD, para que un registro no pase por otro. */
-enum class LocalPurpose(internal val id: String) { SEARCH_INDEX("search-index"), RECENT("recent") }
+enum class LocalPurpose(internal val id: String) {
+    SEARCH_INDEX("search-index"),
+    RECENT("recent"),
+
+    /** Cola de subidas de la app; la web no lo usa. */
+    UPLOADS("uploads"),
+}
 
 enum class DerivativeKind { THUMB, PREVIEW }
 

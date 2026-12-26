@@ -1,6 +1,7 @@
 package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.crypto.CHUNK_OVERHEAD
+import io.github.marcosalcaraz.fersdrive.crypto.DEFAULT_CHUNK_LOG2
 import io.github.marcosalcaraz.fersdrive.crypto.HEADER_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.MAX_SAFE_INTEGER
@@ -8,8 +9,10 @@ import io.github.marcosalcaraz.fersdrive.login.FixedCookies
 import io.github.marcosalcaraz.fersdrive.login.LoginApi
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.LoginHttp
+import io.github.marcosalcaraz.fersdrive.login.LoginResponse
 import io.github.marcosalcaraz.fersdrive.login.LoginTransport
 import io.github.marcosalcaraz.fersdrive.login.b64
+import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import io.github.marcosalcaraz.fersdrive.login.optStringOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,8 +74,60 @@ interface BlobResponse {
     fun close()
 }
 
+/** Una petición que se puede cortar desde otro hilo, también antes de empezar. */
+interface PutCall {
+    @Throws(IOException::class)
+    fun send(): LoginResponse
+    fun cancel()
+}
+
+/** Subida sin terminar, tal como la da el servidor. Los rangos ya están dentro de `[0, chunks)`. */
+class UploadState(
+    val id: Id,
+    val node: Id,
+    val version: Id,
+    val blob: Id,
+    val epoch: Long,
+    val wrappedCvk: ByteArray,
+    val encVmeta: ByteArray,
+    val chunks: Long,
+    val received: List<Pair<Long, Long>>,
+) {
+    /** Rangos `[desde, hasta)` que faltan, en orden. */
+    fun missing(): List<Pair<Long, Long>> {
+        val out = ArrayList<Pair<Long, Long>>()
+        var pos = 0L
+        for ((a, b) in received.sortedBy { it.first }) {
+            if (a > pos) out += pos to a
+            pos = maxOf(pos, b)
+        }
+        if (pos < chunks) out += pos to chunks
+        return out
+    }
+}
+
+/** Nodo nuevo, ya cifrado para su carpeta. */
+class NewNode(val id: Id, val parent: Id, val parentEpoch: Long, val encMeta: ByteArray, val wrappedKey: ByteArray)
+
+/** Versión nueva: su clave envuelta, sus metadatos y la cabecera del blob. */
+class NewVersion(
+    val id: Id,
+    val blob: Id,
+    val epoch: Long,
+    val cipherSize: Long,
+    val wrappedCvk: ByteArray,
+    val encVmeta: ByteArray,
+    val header: ByteArray,
+)
+
+/** NK de un nodo envuelta para otra carpeta. */
+class Rewrapped(val from: Id, val to: Id, val wrappedKey: ByteArray, val epoch: Long, val parentEpoch: Long)
+
 /** Peticiones con la sesión que se fijó al abrir el explorador. Bloquean. */
 interface DriveTransport : LoginTransport {
+    /** `PUT` binario con su resumen SHA-256. */
+    fun put(path: String, body: ByteArray, sha256: String): PutCall
+
     /** `GET /api/blobs/:id` desde [from]; [size] es el tamaño cifrado total. */
     @Throws(IOException::class)
     fun blob(version: Id, from: Long, size: Long): BlobResponse
@@ -108,13 +163,50 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
         }
     }
 
+    override fun put(path: String, body: ByteArray, sha256: String): PutCall = object : PutCall {
+        @Volatile private var conn: HttpURLConnection? = null
+        @Volatile private var cancelled = false
+
+        override fun send(): LoginResponse {
+            require(origin.startsWith("https://"))
+            val c = URL(origin + path).openConnection() as HttpURLConnection
+            conn = c
+            try {
+                if (cancelled) throw Cancelled()
+                c.requestMethod = "PUT"
+                c.instanceFollowRedirects = false
+                c.connectTimeout = 15_000
+                c.readTimeout = 120_000
+                c.useCaches = false
+                c.setRequestProperty("User-Agent", userAgent)
+                c.setRequestProperty("Cookie", cookies)
+                c.setRequestProperty("Content-Type", "application/octet-stream")
+                c.setRequestProperty("x-fd-csrf", "1")
+                c.setRequestProperty("x-fd-sha256", sha256)
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+                val status = c.responseCode
+                val stream = if (status >= 400) c.errorStream else c.inputStream
+                return LoginResponse(status, stream?.use { LoginHttp.readBounded(it, MAX_BODY) } ?: "")
+            } finally {
+                c.disconnect()
+            }
+        }
+
+        override fun cancel() {
+            cancelled = true
+            conn?.disconnect()
+        }
+    }
+
     private companion object {
         /** Una página de 1000 nodos con los metadatos más largos que admite el servidor. */
         const val MAX_BODY = 16 * 1024 * 1024
     }
 }
 
-/** Lecturas del explorador. Valida forma y tamaños; la confianza la da el cifrado. */
+/** Peticiones del explorador. Valida forma y tamaños; la confianza la da el cifrado. */
 class DriveApi(private val transport: DriveTransport) {
     val account = LoginApi(transport)
 
@@ -136,19 +228,131 @@ class DriveApi(private val transport: DriveTransport) {
         if (o.optStringOrNull("encPrefs") == null) null else o.b64("encPrefs")
     }
 
+    /** `call` espera un objeto; esto, una lista. */
+    private fun list(path: String): List<JSONObject> =
+        account.read(transport.send("GET", path, null)) { JSONArray(it).objects() }
+
     /** Versión vigente de un archivo. */
     fun currentVersion(node: Id): DriveVersion {
-        val res = transport.send("GET", "/api/nodes/$node/versions", null)
-        // La respuesta es una lista: `call` espera un objeto.
-        if (res.status == 401) throw LoginError("unauthorized", status = 401)
-        if (res.status == 404) throw LoginError("not_found", status = 404)
-        if (res.status !in 200..299) throw LoginError("http_error", status = res.status)
-        val current = try {
-            JSONArray(res.body).objects().firstOrNull { it.getBoolean("current") }?.let(::version)
-        } catch (_: Exception) {
-            throw LoginError("bad_response")
+        val current = list("/api/nodes/$node/versions").firstOrNull { it.optBoolean("current") }
+            ?: throw LoginError("not_found", status = 404)
+        return read { version(current) }
+    }
+
+    fun versions(node: Id): List<DriveVersion> = list("/api/nodes/$node/versions").map { read { version(it) } }
+
+    /** Versiones completas de un archivo. */
+    fun versionIds(node: Id): List<Id> = list("/api/nodes/$node/versions").map { read { Id.parse(it.getString("id")) } }
+
+    private fun <T> read(block: () -> T): T = try {
+        block()
+    } catch (e: LoginError) {
+        throw e
+    } catch (_: Exception) {
+        throw LoginError("bad_response")
+    }
+
+    // --- Cambios ---------------------------------------------------------------------------
+
+    /** Nodos con una rotación de claves pendiente, según el servidor. */
+    fun pendingRotations(): Set<Id> = account.call("GET", "/api/rotations/pending") { o ->
+        val ids = o.getJSONArray("nodeIds")
+        List(ids.length()) { Id.parse(ids.getString(it)) }.toSet()
+    }
+
+    private fun change(method: String, path: String, body: JSONObject = JSONObject()): DriveNode =
+        account.call(method, path, body, ::node)
+
+    private fun JSONObject.put(n: NewNode) = put("id", n.id.toString()).put("parentId", n.parent.toString())
+        .put("encMeta", encodeB64Url(n.encMeta)).put("wrappedKey", encodeB64Url(n.wrappedKey)).put("parentKeyEpoch", n.parentEpoch)
+
+    private fun JSONObject.put(r: Rewrapped) = put("parentId", r.to.toString())
+        .put("wrappedKey", encodeB64Url(r.wrappedKey)).put("keyEpoch", r.epoch).put("parentKeyEpoch", r.parentEpoch)
+
+    fun createFolder(n: NewNode): DriveNode = change("POST", "/api/nodes", JSONObject().put(n))
+
+    fun rename(id: Id, encMeta: ByteArray, epoch: Long): DriveNode =
+        change("PATCH", "/api/nodes/$id", JSONObject().put("encMeta", encodeB64Url(encMeta)).put("keyEpoch", epoch))
+
+    fun move(id: Id, r: Rewrapped): DriveNode =
+        change("PATCH", "/api/nodes/$id", JSONObject().put(r).put("expectedParentId", r.from.toString()))
+
+    /**
+     * [from] es la versión cuya clave va envuelta: si ya no es la vigente, `version_changed`. Un servidor
+     * que no conoce ese campo lo rechaza, y sin él podría copiar otra: entonces no se copia.
+     */
+    fun copy(source: Id, n: NewNode, version: Id, wrappedCvk: ByteArray, from: Id): DriveNode = try {
+        copyFrom(source, n, version, wrappedCvk, from)
+    } catch (e: LoginError) {
+        throw if (e.status == 400 && e.code == "invalid_request") LoginError("server_outdated", status = 400) else e
+    }
+
+    private fun copyFrom(source: Id, n: NewNode, version: Id, wrappedCvk: ByteArray, from: Id): DriveNode = change(
+        "POST",
+        "/api/nodes/$source/copy",
+        JSONObject().put(n).put("versionId", version.toString()).put("wrappedCvk", encodeB64Url(wrappedCvk))
+            .put("sourceVersionId", from.toString()),
+    )
+
+    fun star(id: Id, on: Boolean) =
+        account.read(transport.send(if (on) "PUT" else "DELETE", "/api/nodes/$id/star", null)) { }
+
+    fun trash(id: Id): DriveNode = change("POST", "/api/nodes/$id/trash")
+
+    fun restore(id: Id, epoch: Long): DriveNode = change("POST", "/api/nodes/$id/restore", JSONObject().put("keyEpoch", epoch))
+
+    fun restore(id: Id, r: Rewrapped): DriveNode = change("POST", "/api/nodes/$id/restore", JSONObject().put(r))
+
+    // --- Subidas ---------------------------------------------------------------------------
+
+    private fun body(v: NewVersion) = JSONObject().put("id", v.id.toString()).put("blobId", v.blob.toString())
+        .put("cipherSize", v.cipherSize).put("keyEpoch", v.epoch).put("wrappedCvk", encodeB64Url(v.wrappedCvk))
+        .put("encVmeta", encodeB64Url(v.encVmeta)).put("header", encodeB64Url(v.header))
+
+    fun createFile(n: NewNode, v: NewVersion): Pair<DriveNode, UploadState> =
+        account.call("POST", "/api/files", JSONObject().put(n).put("version", body(v))) {
+            node(it.getJSONObject("node")) to upload(it.getJSONObject("upload"))
         }
-        return current ?: throw LoginError("not_found", status = 404)
+
+    fun createVersion(node: Id, v: NewVersion): UploadState =
+        account.call("POST", "/api/nodes/$node/versions", body(v)) { upload(it.getJSONObject("upload")) }
+
+    /** Subidas sin terminar de la cuenta que cumplen [wanted]; el resto ni se interpreta. */
+    fun uploads(wanted: Set<Id>): List<UploadState> = list("/api/uploads").mapNotNull { o ->
+        read { if (Id.parse(o.getString("versionId")) in wanted) upload(o) else null }
+    }
+
+    fun upload(id: Id): UploadState = account.call("GET", "/api/uploads/$id", read = ::upload)
+
+    fun chunks(upload: Id, from: Long, count: Int, body: ByteArray, sha256: String): PutCall =
+        transport.put("/api/uploads/$upload/chunks?from=$from&count=$count", body, sha256)
+
+    /** Lanza el error de la respuesta, si lo es. */
+    fun check(res: LoginResponse) = account.read(res) { }
+
+    fun complete(upload: Id): DriveNode =
+        account.call("POST", "/api/uploads/$upload/complete", JSONObject()) { node(it.getJSONObject("node")) }
+
+    fun cancelUpload(id: Id) = account.read(transport.send("DELETE", "/api/uploads/$id", null)) { }
+
+    private fun upload(o: JSONObject): UploadState {
+        require(o.getInt("chunkLog2") == DEFAULT_CHUNK_LOG2)
+        val chunks = o.count("totalChunks")
+        val received = o.getJSONArray("received")
+        return UploadState(
+            id = Id.parse(o.getString("id")),
+            node = Id.parse(o.getString("nodeId")),
+            version = Id.parse(o.getString("versionId")),
+            blob = Id.parse(o.getString("blobId")),
+            epoch = o.count("keyEpoch").also { require(it <= 0xffffffffL) },
+            wrappedCvk = o.bounded("wrappedCvk", MAX_KEY),
+            encVmeta = o.bounded("encVmeta", MAX_META),
+            chunks = chunks,
+            received = List(received.length()) { i ->
+                val r = received.getJSONArray(i)
+                (r.getLong(0) to r.getLong(1)).also { (a, b) -> require(a in 0..b && b <= chunks) }
+            },
+        )
     }
 
     fun blob(version: Id, from: Long, size: Long): BlobResponse = transport.blob(version, from, size)

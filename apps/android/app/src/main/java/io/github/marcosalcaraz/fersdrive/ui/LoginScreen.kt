@@ -225,7 +225,7 @@ private fun noticeText(code: String): String = stringResource(
 )
 
 @Composable
-private fun errorText(e: LoginError): String {
+internal fun errorText(e: LoginError): String {
     val wait = e.retryAfter
     return when (e.code) {
         "invalid_credentials" -> stringResource(R.string.login_error_credentials)
