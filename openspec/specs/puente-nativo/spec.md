@@ -147,7 +147,11 @@ Tras `login.completed` el worker SHALL generar un par X25519 efímero, válido 6
 
 #### Scenario: Entrega correcta
 - **WHEN** la app responde a `login.claim` con la caja sellada de esta sesión
-- **THEN** la web abre el explorador sin pedir la contraseña y envía `login.finish` con `ok: true`
+- **THEN** la web abre el explorador sin pedir la contraseña cuando la app acepta `login.finish` con `ok: true`
+
+#### Scenario: Confirmación tardía
+- **WHEN** la app ya había anulado la entrega y responde `no_handoff` a `login.finish`
+- **THEN** la web cierra la sesión y borra las claves y el registro del dispositivo
 
 #### Scenario: Caja de otro origen o repetida
 - **WHEN** la caja se selló para otro origen, otro nonce u otro usuario, o se intenta abrir por segunda vez

@@ -73,7 +73,7 @@ Compartir hacia la app: `ACTION_SEND` y `ACTION_SEND_MULTIPLE` de cualquier tipo
 
 ## Inicio de sesión nativo
 
-Cuando la web se queda sin sesión pide la pantalla nativa (`login.open`). La app habla con la API por su cuenta (`LoginHttp`, cookies en memoria), deriva la contraseña con Argon2id fuera del hilo principal, abre las claves y comprueba la identidad. Solo entonces instala la cookie en el perfil de la cuenta y entrega la clave maestra al worker de la web, sellada para su clave efímera ([criptografia.md](criptografia.md) §2.2). El vale de entrega (`HandoffTicket`) es de un solo uso, caduca a los 60 segundos y está ligado a la cuenta, su origen, el documento cargado y un nonce.
+Cuando la web se queda sin sesión pide la pantalla nativa (`login.open`). La app habla con la API por su cuenta (`LoginHttp`, cookies en memoria), deriva la contraseña con Argon2id fuera del hilo principal, abre las claves y comprueba la identidad. Solo entonces instala la cookie en el perfil de la cuenta y entrega la clave maestra al worker de la web, sellada para su clave efímera ([criptografia.md](criptografia.md) §2.2). El vale de entrega (`HandoffTicket`) es de un solo uso, caduca a los 60 segundos y está ligado a la cuenta, su origen, el documento que pidió la pantalla y un nonce: si la página cambia a mitad, el intento se anula. Deshacer un intento solo borra la cookie de su propia sesión.
 
 Es todo o nada: si la web no confirma, cambia de página o algo falla, la app cierra la sesión en el servidor y borra la cookie y las claves. «Usar el formulario web» está siempre a mano. Recuperación, registro y configuración se abren en la web.
 

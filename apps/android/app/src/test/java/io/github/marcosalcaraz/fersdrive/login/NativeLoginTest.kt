@@ -42,10 +42,13 @@ class NativeLoginTest : CryptoTestBase() {
             if (bridge) events += name to payload
             return bridge
         }
+        var onInstall: suspend () -> Unit = {}
         override suspend fun installCookies(setCookies: List<String>) {
+            onInstall()
             installed = setCookies
         }
-        override fun clearSession() {
+        override fun clearSession(session: String) {
+            if (installed?.any { CookieJar.sessionOf(it.substringBefore(';')) == session } != true) return
             installed = null
             stored = null
         }
@@ -99,7 +102,7 @@ class NativeLoginTest : CryptoTestBase() {
         val sealed = login.claim(host.nonce(), worker.publicKey)
         assertArrayEquals(server.mk, openAppHandoff(worker, sealed!!, HandoffContext(host.nonce(), ORIGIN, Ids.user)))
         assertNull(host.stored)
-        login.finish(host.nonce(), true)
+        assertTrue(login.finish(host.nonce(), true))
         assertNull(login.ui)
         assertNotNull(host.stored)
         assertNotNull(host.installed)
@@ -218,6 +221,9 @@ class NativeLoginTest : CryptoTestBase() {
             assertNotNull(host.installed)
             scope.advanceTimeBy(60_001)
             assertClean()
+            // La confirmación llega tarde: la web tiene que cerrar.
+            assertFalse(login.finish(host.nonce(), true))
+            assertNull(host.stored)
         }
     }
 
@@ -269,6 +275,72 @@ class NativeLoginTest : CryptoTestBase() {
             login.close()
             assertClean()
         }
+    }
+
+    @Test
+    fun `cambiar de página a mitad anula el intento para la página nueva`() {
+        case {
+            // Mientras el servidor responde a la contraseña.
+            login.open(false)
+            run()
+            login.submit("ana", PASSWORD, false, null)
+            host.document++
+            login.onNewDocument()
+            login.open(false)
+            assertClean()
+            assertTrue(host.events.isEmpty())
+            assertEquals(LoginUi.Step.CREDENTIALS, login.ui?.step)
+        }
+        case(totp = true) {
+            signIn()
+            host.document++
+            login.onNewDocument()
+            assertNull(login.ui)
+            login.submitTotp("123456")
+            assertClean()
+            assertFalse("totp" in server.calls)
+        }
+        case {
+            // Sin aviso de la página nueva, tampoco se envía la contraseña para ella.
+            login.open(false)
+            run()
+            host.document++
+            login.submit("ana", PASSWORD, false, null)
+            run()
+            assertEquals(listOf("config"), server.calls)
+        }
+    }
+
+    @Test
+    fun `tras una recarga se puede volver a entrar en la página nueva`() = case {
+        signIn()
+        host.document++
+        login.onNewDocument()
+        run()
+        login.open(false)
+        login.submit("ana", PASSWORD, false, null)
+        run()
+        assertNotNull(login.claim(host.nonce(), worker.publicKey))
+        assertTrue(login.finish(host.nonce(), true))
+    }
+
+    @Test
+    fun `deshacer un intento viejo no cierra una sesión posterior`() = case {
+        val other = listOf("__Host-fd_session=posterior; Path=/; Secure; HttpOnly")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        host.onInstall = { gate.await() }
+        signIn()
+        login.close()
+        gate.complete(Unit)
+        // La instalación pendiente se deshace al terminar.
+        assertClean()
+
+        host.onInstall = {}
+        signIn()
+        host.installed = other
+        login.close()
+        run()
+        assertEquals(other, host.installed)
     }
 
     @Test

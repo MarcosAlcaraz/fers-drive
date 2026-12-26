@@ -724,7 +724,12 @@ export class CryptoService {
       beginHandoff: async () => {
         memzero(this.takeHandoff()?.secretKey);
         const pair = await generateBoxKeyPair();
-        this.handoff = { ...pair, expires: this.now() + HANDOFF_TTL_MS };
+        const handoff = { ...pair, expires: this.now() + HANDOFF_TTL_MS };
+        this.handoff = handoff;
+        // Si nadie la usa, tampoco se queda en memoria.
+        setTimeout(() => {
+          if (this.handoff === handoff) memzero(this.takeHandoff()?.secretKey);
+        }, HANDOFF_TTL_MS);
         return { pk: pair.publicKey.slice() };
       },
       acceptHandoff: async ({ sealed, nonce, userId, identity }) => {

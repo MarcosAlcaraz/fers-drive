@@ -22,8 +22,9 @@ const KEYS = {
 
 describe('acceptNativeLogin()', () => {
   const claim = vi.fn();
+  const confirm = vi.fn();
   const done = vi.fn();
-  const run = () => acceptNativeLogin({ nonce: 'AAAA', remember: true, claim, done });
+  const run = () => acceptNativeLogin({ nonce: 'AAAA', remember: true, claim, confirm, done });
   beforeEach(() => {
     calls.length = 0;
     api.get.mockReset().mockResolvedValue(KEYS);
@@ -36,6 +37,7 @@ describe('acceptNativeLogin()', () => {
       return { pk: new Uint8Array(32) };
     });
     claim.mockReset().mockResolvedValue('BBBB');
+    confirm.mockReset().mockImplementation(async () => void calls.push('confirm'));
     done.mockReset().mockResolvedValue(undefined);
   });
 
@@ -47,6 +49,7 @@ describe('acceptNativeLogin()', () => {
       'acceptHandoff',
       '/api/session/unlock',
       'persistSession',
+      'confirm',
     ]);
     expect(done).toHaveBeenCalledOnce();
   });
@@ -60,6 +63,7 @@ describe('acceptNativeLogin()', () => {
 
   it.each([
     ['la app no entrega', () => claim.mockRejectedValue(new Error('no_handoff'))],
+    ['la app ya lo había anulado', () => confirm.mockRejectedValue(new Error('no_handoff'))],
     ['la interfaz no carga', () => done.mockRejectedValue(new ApiError(0, 'network'))],
   ])('si %s, no queda media sesión', async (_name, arrange) => {
     arrange();

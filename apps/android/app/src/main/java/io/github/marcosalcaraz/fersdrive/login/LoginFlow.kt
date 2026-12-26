@@ -33,6 +33,7 @@ class SignedIn(val userId: Id, val keys: AccountKeys, val sessionSecret: ByteArr
  */
 class LoginFlow(private val api: LoginApi) {
     val cookies: List<String> get() = api.jar.received()
+    val session: String? get() = api.jar.session
 
     /** El servidor ya dio la sesión completa: un fallo posterior no se arregla repitiendo el código. */
     @Volatile var authenticated = false

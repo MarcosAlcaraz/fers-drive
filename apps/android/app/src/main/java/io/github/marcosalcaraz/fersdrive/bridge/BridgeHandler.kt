@@ -179,7 +179,8 @@ class BridgeHandler(
                 BridgeProtocol.ok(req.id, JSONObject().put("sealed", encodeB64Url(sealed)))
             }
             is Request.LoginFinish -> withContext(Dispatchers.Main) {
-                login?.finish(req.nonce, req.ok)
+                val done = login?.finish(req.nonce, req.ok) ?: false
+                if (req.ok && !done) throw Rejected("no_handoff")
                 BridgeProtocol.ok(req.id)
             }
             is Request.SaveBegin -> try {

@@ -53,10 +53,16 @@ class CookieJar(initial: String?) {
     /** `Set-Cookie` recibidas, la última de cada nombre. */
     fun received(): List<String> = received.values.toList()
 
-    val hasSession: Boolean get() = SESSION_COOKIE in values
+    val session: String? get() = values[SESSION_COOKIE]
+    val hasSession: Boolean get() = session != null
 
     companion object {
         const val SESSION_COOKIE = "__Host-fd_session"
+
+        /** Valor de la cookie de sesión en una cabecera `Cookie`, o null. */
+        fun sessionOf(header: String?): String? = header?.split(';')?.map(String::trim)
+            ?.firstOrNull { it.startsWith("$SESSION_COOKIE=") }?.substringAfter('=')?.ifEmpty { null }
+
         const val CLEAR_SESSION = "$SESSION_COOKIE=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"
     }
 }

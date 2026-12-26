@@ -149,8 +149,9 @@ class AccountSession(
         withContext(Dispatchers.IO) { manager.flush() }
     }
 
-    override fun clearSession() {
+    override fun clearSession(session: String) {
         val manager = cookies
+        if (CookieJar.sessionOf(manager.getCookie(account.origin)) != session) return
         manager.setCookie(account.origin, CookieJar.CLEAR_SESSION)
         controller.scope.launch(Dispatchers.IO) {
             try {

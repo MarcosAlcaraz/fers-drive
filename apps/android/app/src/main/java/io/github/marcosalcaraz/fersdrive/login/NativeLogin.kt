@@ -39,8 +39,11 @@ interface LoginHost {
     fun sendEvent(name: String, payload: JSONObject): Boolean
     suspend fun installCookies(setCookies: List<String>)
 
-    /** Borra la cookie de sesión del perfil y las claves guardadas de la cuenta. */
-    fun clearSession()
+    /**
+     * Borra la cookie de sesión del perfil y las claves guardadas, solo si la sesión del perfil es
+     * [session]: deshacer un intento viejo no puede cerrar una sesión posterior.
+     */
+    fun clearSession(session: String)
 
     /** Envuelve las claves para guardarlas (fuera del hilo principal); null si no se puede. */
     suspend fun sealKeys(user: SignedIn): ByteArray?
@@ -71,10 +74,19 @@ class NativeLogin(
     private var flow: LoginFlow? = null
     private var pending: Pending? = null
     private var remember = false
+    /** Documento que pidió la pantalla: el único al que se entregan las claves. */
+    private var document = 0
+    /** Sesión que se está instalando o entregando. */
+    private var installing: String? = null
 
     /** La web está en su página de inicio de sesión. */
     fun open(expired: Boolean) {
-        if (ui != null) return
+        if (ui != null) {
+            // La página se recargó tras una entrega fallida: la pantalla sigue, para la nueva.
+            if (flow == null) document = host.document
+            return
+        }
+        document = host.document
         ui = LoginUi(expired = expired)
         loadConfig()
     }
@@ -101,6 +113,7 @@ class NativeLogin(
     fun submit(username: String, password: String, remember: Boolean, turnstile: String?) {
         val now = ui ?: return
         if (now.busy || !now.ready || now.step != LoginUi.Step.CREDENTIALS) return
+        if (document != host.document) return close()
         val f = LoginFlow(LoginApi(host.transport()))
         flow = f
         this.remember = remember
@@ -171,7 +184,9 @@ class NativeLogin(
     // --- Entrega a la web --------------------------------------------------------------------
 
     private suspend fun handOver(f: LoginFlow, user: SignedIn) {
-        val document = host.document
+        val document = document
+        val session = f.session
+        installing = session
         ui = ui?.copy(step = LoginUi.Step.OPENING, busy = true)
         val mk = user.keys.mk.copyOf()
         val sealedKeys = try {
@@ -183,7 +198,7 @@ class NativeLogin(
         if (flow !== f) {
             // La cuenta se cerró o la página cambió entretanto.
             memzero(mk)
-            host.clearSession()
+            session?.let(host::clearSession)
             return
         }
         val p = Pending(HandoffTicket(origin, user.userId, mk, document, clock), sealedKeys)
@@ -206,20 +221,31 @@ class NativeLogin(
         return sealed
     }
 
-    /** `login.finish`: la web quedó abierta (o no). */
-    fun finish(nonce: ByteArray, ok: Boolean) {
-        val p = pending ?: return
-        if (!p.ticket.matches(nonce)) return
-        if (!ok || !p.ticket.delivered) return fail()
+    /**
+     * `login.finish`: la web quedó abierta (o no). Solo con true puede la web dar la sesión por
+     * buena; si no (p. ej. llegó tarde y aquí ya se deshizo), tiene que cerrarla.
+     */
+    fun finish(nonce: ByteArray, ok: Boolean): Boolean {
+        val p = pending ?: return false
+        if (!p.ticket.matches(nonce)) return false
+        if (!ok || !p.ticket.delivered) {
+            fail()
+            return false
+        }
         pending = null
+        installing = null
         flow = null
         ui = null
         p.sealedKeys?.let(host::storeKeys)
+        return true
     }
 
-    /** Otra página en el WebView: la que esperaba las claves ya no existe. */
+    /**
+     * Otra página en el WebView: la que pidió la pantalla ya no existe y el intento no vale para la
+     * nueva, que la pedirá si la necesita.
+     */
     fun onNewDocument() {
-        if (ui?.step == LoginUi.Step.OPENING) fail()
+        if (ui?.step == LoginUi.Step.OPENING) fail() else if (ui != null) close()
     }
 
     /** La web abrió sesión por su cuenta (formulario web o sesión recuperada). */
@@ -237,7 +263,8 @@ class NativeLogin(
     private fun undo() {
         pending?.ticket?.revoke()
         pending = null
-        host.clearSession()
+        installing?.let(host::clearSession)
+        installing = null
     }
 
     /** Olvida el intento en curso y cierra su sesión en el servidor. */

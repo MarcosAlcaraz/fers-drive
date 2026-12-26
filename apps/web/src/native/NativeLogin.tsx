@@ -3,7 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../auth/AuthContext';
 import * as flows from '../auth/flows';
 import { ErrorAlert, Spinner, useErrorMessage } from '../components/Form';
-import { claimNativeLogin, finishNativeLogin, nativeBridge, openNativeLogin } from './bridge';
+import {
+  claimNativeLogin,
+  confirmNativeLogin,
+  nativeBridge,
+  openNativeLogin,
+  rejectNativeLogin,
+} from './bridge';
 
 /**
  * Inicio de sesión dentro de la app Android: la contraseña se escribe en la pantalla nativa, que
@@ -30,11 +36,11 @@ export function NativeLogin({ onForm }: { onForm: () => void }) {
         nonce,
         remember,
         claim: (pk) => claimNativeLogin(nonce, pk),
+        confirm: () => confirmNativeLogin(nonce),
         done: auth.refresh,
       });
-      finishNativeLogin(nonce, true);
     } catch (e) {
-      finishNativeLogin(nonce, false);
+      rejectNativeLogin(nonce);
       setError(errorMessage(e));
       setBusy(false);
     }

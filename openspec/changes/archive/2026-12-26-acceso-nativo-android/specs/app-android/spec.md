@@ -16,7 +16,7 @@ La app SHALL pedir usuario, contraseña y, si la cuenta lo tiene, el código TOT
 - **THEN** la app cierra la sesión en el servidor y no instala ninguna cookie
 
 ### Requirement: Entrega única de claves a la web
-La app SHALL entregar la MK a la web solo después de un inicio de sesión que el usuario acaba de completar en la app, sellada a la clave pública que envía la web. La entrega MUST estar ligada a la cuenta, el origen, el documento cargado, el usuario y un nonce, caducar a los 60 segundos y consumirse en el primer intento. MUST NOT existir otra forma de que la web obtenga claves de la app. Si la web no confirma, la app MUST cerrar la sesión y borrar la cookie.
+La app SHALL entregar la MK a la web solo después de un inicio de sesión que el usuario acaba de completar en la app, sellada a la clave pública que envía la web. La entrega MUST estar ligada a la cuenta, el origen, el documento que pidió la pantalla, el usuario y un nonce, caducar a los 60 segundos y consumirse en el primer intento. MUST NOT existir otra forma de que la web obtenga claves de la app. Si la página cambia o la web no confirma, el intento MUST anularse.
 
 #### Scenario: Petición sin inicio de sesión
 - **WHEN** la web envía `login.claim` sin un inicio de sesión nativo recién completado
@@ -25,6 +25,10 @@ La app SHALL entregar la MK a la web solo después de un inicio de sesión que e
 #### Scenario: Segundo intento
 - **WHEN** la web repite `login.claim` con el mismo nonce
 - **THEN** la app responde `no_handoff`
+
+#### Scenario: Intento anulado
+- **WHEN** la web no confirma o el intento se cancela a mitad
+- **THEN** la app cierra esa sesión en el servidor y borra su cookie, pero no la de una sesión posterior
 
 #### Scenario: La página se recarga
 - **WHEN** el documento cambia antes de recibir las claves

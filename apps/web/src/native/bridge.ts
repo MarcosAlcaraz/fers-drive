@@ -566,9 +566,16 @@ export async function claimNativeLogin(nonce: string, pk: string): Promise<strin
   return (await b.request('login.claim', { nonce, pk }, loginClaimSchema)).sealed;
 }
 
-/** Cuenta a la app si la web quedó con la sesión abierta (si no, la app también la cierra). */
-export function finishNativeLogin(nonce: string, ok: boolean): void {
-  nativeBridge()?.notify('login.finish', { nonce, ok });
+/** La web tiene las claves. Solo si la app lo acepta (no lo había anulado) vale la sesión. */
+export async function confirmNativeLogin(nonce: string): Promise<void> {
+  const b = nativeBridge();
+  if (!b) throw new NativeError('unavailable');
+  await b.request('login.finish', { nonce, ok: true }, ackSchema);
+}
+
+/** La web no pudo abrir la cuenta: la app también cierra la sesión. */
+export function rejectNativeLogin(nonce: string): void {
+  nativeBridge()?.notify('login.finish', { nonce, ok: false });
 }
 
 interface Activity {

@@ -153,6 +153,8 @@ export async function acceptNativeLogin(input: {
   nonce: string;
   remember: boolean;
   claim: (pk: string) => Promise<string>;
+  /** La app da la entrega por terminada; falla si ya la había anulado (tarde o cancelada). */
+  confirm: () => Promise<void>;
   /** Último paso (cargar la cuenta en la interfaz); si falla, también se deshace todo. */
   done: () => Promise<void>;
 }): Promise<void> {
@@ -170,6 +172,8 @@ export async function acceptNativeLogin(input: {
     });
     setLocalDataKept(keys.userId, input.remember);
     await persistDevice();
+    // Sin esta confirmación la app cierra la sesión: aquí tampoco puede quedar abierta.
+    await input.confirm();
     await input.done();
   } catch (error) {
     await logout().catch(() => undefined);
