@@ -318,7 +318,7 @@ private fun KeyStep(
             modifier = Modifier.padding(16.dp).semantics { contentDescription = "$label: ${shown.display}" },
         )
     }
-    Button(onClick = { controller.saveKit(accountId, shown, kit) }) { Text(stringResource(R.string.recovery_download)) }
+    Button(onClick = { controller.saveKit(shown, kit) }) { Text(stringResource(R.string.recovery_download)) }
     OutlinedButton(onClick = { controller.copySecret(shown.display) }) { Text(stringResource(R.string.copy)) }
     CheckRow(R.string.recovery_saved, saved, true) { saved = it }
     if (saved) {

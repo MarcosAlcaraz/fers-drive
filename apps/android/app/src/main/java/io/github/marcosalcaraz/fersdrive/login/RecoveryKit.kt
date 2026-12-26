@@ -8,6 +8,10 @@ import java.util.Locale
  * `toString` (registros, estado de Compose) no la enseña.
  */
 class ShownKey(val display: String, val username: String, val brand: String) {
+    /** El intento se anuló con la clave a la vista: no se debe guardar. */
+    @Volatile var discarded = false
+        internal set
+
     private val groups = display.split('-').drop(1)
 
     /** Grupo al azar que hay que teclear, contando desde 0 (8 grupos: sin sesgo). */

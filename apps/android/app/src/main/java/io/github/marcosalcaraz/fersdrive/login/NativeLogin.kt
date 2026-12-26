@@ -104,6 +104,9 @@ class NativeLogin(
 
     var ui: LoginUi? = null
         private set(value) {
+            // La clave deja la pantalla sin confirmarse: ya no sirve, tampoco para guardarla.
+            val old = field?.key
+            if (old != null && value?.key !== old && value?.step != LoginUi.Step.SUBMIT) old.discarded = true
             field = value
             host.show(value)
         }
@@ -281,7 +284,11 @@ class NativeLogin(
         f,
         // Medir una contraseña cualquiera deja el medidor cargado y comprueba que funciona.
         { f.load() to (host.scorePassword("x", emptyList()) != null) },
-        { now, e -> ui = if (e.code == "invalid_link") now.copy(step = LoginUi.Step.INVALID_LINK) else now.copy(error = e) },
+        { now, e ->
+            // Lo gastó un intento anterior de esta misma pantalla.
+            if (e.code == "invalid_link" && next != null) return@advance goSignIn()
+            ui = if (e.code == "invalid_link") now.copy(step = LoginUi.Step.INVALID_LINK) else now.copy(error = e)
+        },
     ) { now, (start, scored) ->
         // Lo que aquí no se puede hacer igual se hace en la página.
         if (!scored || (start.config.turnstile != null && !host.canIsolateTurnstile)) return@advance dismiss()
@@ -402,8 +409,19 @@ class NativeLogin(
     /** Aviso para el inicio de sesión: el que ya se ve sin usar, o el próximo. */
     private fun tellNext(notice: String, username: String) {
         val now = ui
-        if (now?.step == LoginUi.Step.CREDENTIALS && flow == null) ui = now.copy(notice = notice, username = username)
-        else next = notice to username
+        if (now?.step == LoginUi.Step.CREDENTIALS && flow == null) {
+            ui = now.copy(notice = notice, username = username)
+            return
+        }
+        next = notice to username
+        // Otra vez en el alta o la recuperación, que ya no se pueden repetir: a iniciar sesión.
+        if (now?.step in ACCOUNT_START) goSignIn()
+    }
+
+    /** Cierra la pantalla y abre la página de inicio de sesión, donde se verá [next]. */
+    private fun goSignIn() {
+        close()
+        host.openPage("/login")
     }
 
     private fun startOver(error: LoginError?) {
@@ -424,8 +442,7 @@ class NativeLogin(
     fun leave() {
         val now = ui ?: return
         if (now.busy && now.step != LoginUi.Step.LOADING) return
-        close()
-        host.openPage("/login")
+        goSignIn()
     }
 
     /** Atrás: true si se atiende aquí. Con la clave a la vista no hace nada: se perdería sin avisar. */
@@ -566,6 +583,8 @@ class NativeLogin(
     companion object {
         const val MIN_LENGTH = 12
         const val MIN_SCORE = 3
+        private val ACCOUNT_START =
+            setOf(LoginUi.Step.LOADING, LoginUi.Step.INVALID_LINK, LoginUi.Step.FORM, LoginUi.Step.RECOVER)
 
         fun tooShort(password: String) = password.codePointCount(0, password.length) < MIN_LENGTH
     }

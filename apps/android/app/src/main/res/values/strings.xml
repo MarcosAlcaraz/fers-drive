@@ -172,7 +172,7 @@
     <string name="recovery_type_group">To confirm, type group no. %1$d of your key (not counting «FDRK»)</string>
     <string name="register_accept">I have read and accept the notice</string>
     <string name="register_continue">Continue</string>
-    <string name="register_invalid_link">This link is invalid, already used or expired. Ask the administrator for a new one.</string>
+    <string name="register_invalid_link">This link is invalid, already used or expired. If you just created your account with it, sign in; otherwise ask the administrator for a new one.</string>
     <string name="register_notice_title">Privacy and use notice</string>
     <string name="register_preparing">Generating your keys on the phone…</string>
     <string name="register_step">Step %1$d of %2$d</string>

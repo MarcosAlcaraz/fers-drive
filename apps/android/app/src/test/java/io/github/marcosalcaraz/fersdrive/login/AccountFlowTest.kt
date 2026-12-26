@@ -289,6 +289,61 @@ class AccountFlowTest : CryptoTestBase() {
     }
 
     @Test
+    fun `anulada mientras se creaba y de vuelta en el alta - se va a iniciar sesión`() {
+        fun Case.lose() {
+            toKey(LoginMode.INVITE)
+            login.confirmKey(login.ui!!.key!!.let { it.display.split('-')[it.index + 1] }, null, "Mi unidad")
+            host.document++
+            login.onNewDocument()
+        }
+        case {
+            // El enlace se vuelve a abrir cuando ya se sabe que la cuenta existe.
+            lose()
+            run()
+            server.fail = { if (it.endsWith("link")) FakeServer.error(400, "invalid_link") else null }
+            open(LoginMode.INVITE)
+            assertEquals(listOf("/login"), host.pages)
+            assertNull(login.ui)
+            login.open(false)
+            assertEquals("account_ready", login.ui?.notice)
+            assertEquals("ana", login.ui?.username)
+        }
+        case {
+            // O antes: la página nueva ya enseña el formulario cuando llega la respuesta.
+            lose()
+            login.openAccount(LoginMode.INVITE, token)
+            run()
+            assertEquals(listOf("/login"), host.pages)
+            login.open(false)
+            assertEquals("account_ready", login.ui?.notice)
+        }
+    }
+
+    @Test
+    fun `la clave solo se descarta si el intento se anula, no al confirmarla`() {
+        case {
+            toKey(LoginMode.INVITE)
+            val key = login.ui!!.key!!
+            assertFalse(key.discarded)
+            confirm()
+            assertFalse(key.discarded)
+        }
+        case {
+            toKey(LoginMode.INVITE)
+            val key = login.ui!!.key!!
+            login.cancel()
+            assertTrue(key.discarded)
+        }
+        case {
+            toKey(LoginMode.INVITE)
+            val key = login.ui!!.key!!
+            host.document++
+            login.onNewDocument()
+            assertTrue(key.discarded)
+        }
+    }
+
+    @Test
     fun `creada pero sin poder abrirse - se deshace la sesión y se pide entrar`() {
         case {
             toKey(LoginMode.INVITE)

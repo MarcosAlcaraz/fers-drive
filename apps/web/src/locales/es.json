@@ -89,7 +89,7 @@
   },
   "register": {
     "title": "Crea tu cuenta en {{name}}",
-    "invalidLink": "Este enlace no es válido, ya se usó o ha caducado. Pide uno nuevo al administrador.",
+    "invalidLink": "Este enlace no es válido, ya se usó o ha caducado. Si acabas de crear la cuenta con él, inicia sesión; si no, pide uno nuevo al administrador.",
     "step": "Paso {{current}} de {{total}}",
     "usernameHint": "3–32 caracteres: letras minúsculas, números, «.», «_» o «-».",
     "usernameInvalid": "Nombre de usuario no válido.",

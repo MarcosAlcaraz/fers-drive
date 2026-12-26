@@ -339,12 +339,12 @@ class AppController(val app: Application) {
         if (_logins.value.values.none { it.mode != LoginMode.LOGIN }) scope.launch { strength.close() }
     }
 
-    private class Kit(val account: String, val key: ShownKey, val text: String)
+    private class Kit(val key: ShownKey, val text: String)
     private var kit: Kit? = null
 
     /** Guarda el kit de emergencia donde elija el usuario. */
-    fun saveKit(id: String, key: ShownKey, text: String) {
-        kit = Kit(id, key, text)
+    fun saveKit(key: ShownKey, text: String) {
+        kit = Kit(key, text)
         if (host?.get()?.createTextDocument(key.fileName) != true) {
             kit = null
             toast(app.getString(R.string.recovery_save_failed))
@@ -352,20 +352,20 @@ class AppController(val app: Application) {
     }
 
     /**
-     * Destino elegido (o null). Solo se escribe si esa clave sigue en pantalla: si el intento se
+     * Destino elegido (o null). Solo se escribe si esa clave sigue valiendo: si el intento se
      * anuló o el proceso se reinició, el documento vacío que creó el selector se borra.
      */
     fun onKitDestination(uri: Uri?) {
         val k = kit
         kit = null
         if (uri == null) return
-        val text = k?.takeIf { logins.value[it.account]?.key === it.key }?.text
         scope.launch {
-            val saved = text != null && withContext(Dispatchers.IO) {
+            val saved = k != null && withContext(Dispatchers.IO) {
                 try {
                     val out = app.contentResolver.openOutputStream(uri, "wt") ?: return@withContext false
-                    out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                    true
+                    // Abrirlo puede tardar (nube): se mira justo antes y después de escribir.
+                    out.use { if (!k.key.discarded) it.write(k.text.toByteArray(Charsets.UTF_8)) }
+                    !k.key.discarded
                 } catch (_: Exception) {
                     false
                 }
