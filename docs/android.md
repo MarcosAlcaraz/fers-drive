@@ -1,6 +1,6 @@
 # App Android
 
-Cliente Android de Fer's Drive (`apps/android/`). Es una **capa nativa fina** en Kotlin: para cada cuenta (servidor + usuario) abre la propia interfaz web del servidor en un WebView. La web es el producto: la misma experiencia, las mismas funciones y el mismo cifrado de extremo a extremo. El inicio de sesión sí es nativo: la contraseña se escribe en la app, que entrega la clave maestra a la web una sola vez. Lo nativo añade lo que un navegador no da:
+Cliente Android de Fer's Drive (`apps/android/`). Es una **capa nativa fina** en Kotlin: para cada cuenta (servidor + usuario) abre la propia interfaz web del servidor en un WebView. La web es el producto: la misma experiencia, las mismas funciones y el mismo cifrado de extremo a extremo. El inicio de sesión sí es nativo: la contraseña se escribe en la app, que entrega la clave maestra a la web una sola vez. Hay además un explorador nativo en pruebas, apagado por defecto. Lo nativo añade lo que un navegador no da:
 
 - elegir servidor y tener **varias cuentas** (incluso en el mismo servidor) con cambio instantáneo, sin cerrar sesión;
 - **compartir hacia la app** desde otras apps (fotos, documentos, texto);
@@ -78,7 +78,7 @@ Cuando la web se queda sin sesión pide la pantalla nativa (`login.open`). La ap
 
 Es todo o nada: si la web no confirma, cambia de página o algo falla, la app cierra la sesión en el servidor y borra la cookie y las claves. «Usar el formulario web» está siempre a mano.
 
-- **Claves en el teléfono** (`KeyVault`): tras una entrega confirmada, en `files/keys/<cuenta>`, envueltas con una clave AES-GCM de Android Keystore y con el secreto de la sesión. Se borran al cerrar o caducar la sesión y al quitar la cuenta. Las usará la fase 2; no reabren la web por sí solas.
+- **Claves en el teléfono** (`KeyVault`): tras una entrega confirmada, en `files/keys/<cuenta>`, envueltas con una clave AES-GCM de Android Keystore y con el secreto de la sesión. Se borran al cerrar o caducar la sesión y al quitar la cuenta. Las usa el explorador nativo; no reabren la web por sí solas.
 - **Turnstile** (`TurnstileBox`): un WebView pequeño en el perfil `fd-turnstile`, sin puente ni datos de ninguna cuenta, que solo puede cargar el documento del widget y `challenges.cloudflare.com`. Sin perfiles de WebView se usa el formulario web.
 - **Límite conocido**: la contraseña pasa por cadenas de Java, que no se pueden borrar de la memoria; las claves propias sí se borran.
 
@@ -92,9 +92,21 @@ Las páginas `/invite`, `/setup` y `/recover` piden su pantalla con `account.ope
 - **Medidor de contraseñas** (`PasswordStrength`): `assets/strength.js` es el medidor de la web en un solo archivo, que corre en `JavaScriptSandbox` (proceso aislado, sin red). Se regenera con `pnpm --filter @fers-drive/web build:strength` al actualizar zxcvbn-ts; una prueba web falla si no coincide. Sin soporte en el WebView se usa el formulario web.
 - El cambio de contraseña sigue en los ajustes de la web (ver el [plan](app-nativa.md)).
 
+## Explorador nativo (en pruebas)
+
+Ajustes → «Explorador nativo (en pruebas)», por dispositivo y apagado por defecto. Muestra «Mi unidad» sin usar la página del servidor: la app sincroniza, descifra y descarga con su propio código (`explorer/`, `ui/ExplorerScreen.kt`). Lo demás se abre en la web.
+
+- **Sesión**: usa la cookie del perfil de la cuenta, fijada al abrir. Si cambia, se abre de nuevo; si el servidor la rechaza, borra claves y datos y la web pide iniciar sesión.
+- **Claves**: las de `KeyVault`. Si no hay, pide la contraseña, la deriva en el teléfono y comprueba la identidad; no envía nada derivado de ella ni inicia otra sesión.
+- **Árbol** (`DriveTree`): propio, en memoria y en un solo hilo de trabajo. No se fía del servidor: aplica el camino de claves y los suelos de epoch de [criptografia.md](criptografia.md) §2.18, y acota ciclos, profundidad y tamaños. Tope de 100 000 elementos; por encima, la web.
+- **Marcas** (`files/floors/<cuenta>`): la mayor epoch abierta de cada nodo y el último llavero visto, solo ids y números. Sobreviven al cierre de sesión y se borran al quitar la cuenta. Si el administrador restaura un respaldo de la base de datos, se olvidan desde Ajustes.
+- **Descargas**: en streaming, dos a la vez, comprobando cada trozo antes de escribirlo. Un corte de red se reanuda con `Range`. Si falla o se cancela no queda nada. Solo baja la versión que el árbol da por actual. Al bloquear la app siguen, y «Abrir con» espera al desbloqueo; si antes se cierra o cambia la sesión, el archivo se borra sin abrirse. Todavía sin servicio en primer plano: Android puede pararlas en segundo plano, y en Android 8 y 9 un cierre forzado puede dejar el archivo parcial.
+- **Ir a la web**: con sus rutas, y `/folders/<carpeta>#item=<id>` (abre el elemento) o `#select=<id>` (lo selecciona). Si la página ya está cargada se navega con `history.pushState`, sin recargarla; si aún no está lista, espera hasta 8 segundos. Atrás vuelve al explorador al llegar al punto de entrada. Un servidor anterior a esto abre la carpeta sin más.
+- **Recibido sin aceptar** (solicitudes e importaciones): sale como «Recibido, sin aceptar» y se abre en la web.
+
 ## Cifrado nativo
 
-`crypto/` es la versión Kotlin de `packages/crypto` (formato v1 de [criptografia.md](criptografia.md)): claves, sobres, identidad, metadatos, enlaces, solicitudes y formato de archivo. Es la base de la app nativa ([plan](app-nativa.md)). De momento lo usa el inicio de sesión: el cifrado de los archivos sigue ocurriendo en la web.
+`crypto/` es la versión Kotlin de `packages/crypto` (formato v1 de [criptografia.md](criptografia.md)): claves, sobres, identidad, metadatos, enlaces, solicitudes y formato de archivo. Es la base de la app nativa ([plan](app-nativa.md)). Lo usan el inicio de sesión y el explorador nativo; en la web, los archivos se siguen cifrando y descifrando en la página.
 
 - libsodium 1.0.20 con lazysodium y JNA; AES-GCM y HMAC con `javax.crypto`. La APK lleva las bibliotecas nativas para `arm64-v8a`, `armeabi-v7a` y `x86_64`.
 - `proguard-rules.pro` conserva JNA y lazysodium: el código nativo busca sus clases por el nombre.
@@ -166,7 +178,19 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - con un vídeo a pantalla completa, dejar que la app se bloquee y cambiar de cuenta: deja de verse y de oírse;
     - uno que el teléfono no admita: mensaje, «Descargar» y «Abrir con…»;
     - los mismos archivos en Safari (Mac y iPhone), que las pruebas automáticas no cubren.
-14. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
+14. **Explorador nativo**, también con la APK de release:
+    - apagado: nada cambia. Encendido tras un inicio de sesión nativo: abre sin pedir nada; con una cuenta que entró por el formulario web: pide la contraseña una vez. Contraseña mala y sin red: mensaje claro;
+    - una carpeta con miles de archivos: desplazarse sin tirones mientras aparecen los nombres; orden, lista y cuadrícula se conservan al reabrir;
+    - tirar para actualizar; cambiar algo desde otro dispositivo y verlo; modo avión con la lista a la vista;
+    - atrás por varias carpetas (vuelve a la misma posición) y salir desde «Mi unidad»;
+    - tocar una foto → vista previa de la web → atrás vuelve a la carpeta. Repetir con «Compartir, mover y más…», «Nuevo», cada vista del menú lateral y un vídeo a pantalla completa (al volver, deja de sonar);
+    - empezar una subida en la web, volver al explorador y abrir otra cosa en la web: la subida sigue;
+    - descargar, abrir con y enviar: uno grande cortando la wifi a mitad (continúa), cancelar (no queda nada en Descargas), llenar el teléfono, y en Android 8 o 9 el permiso;
+    - bloquear la app durante «Abrir con»: el selector sale al desbloquear y no se ve ningún nombre, tampoco en Recientes;
+    - revocar la sesión desde otro dispositivo: desaparece la lista y se pide iniciar sesión; al entrar, vuelve el explorador;
+    - dos cuentas: cambiar entre ellas, y compartir una foto desde la galería (la sube la web);
+    - lector de pantalla (cada fila dice nombre, tipo, fecha y tamaño), texto grande, tema oscuro, inglés y girar.
+15. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
 
 ## Licencia
 

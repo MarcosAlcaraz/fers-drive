@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import io.github.marcosalcaraz.fersdrive.account.Account
+import io.github.marcosalcaraz.fersdrive.explorer.Sort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -24,6 +25,10 @@ data class Settings(
     val flagSecure: Boolean = false,
     /** Buscar versiones nuevas de la app en GitHub. */
     val updateCheck: Boolean = true,
+    /** «Explorador nativo (en pruebas)». */
+    val nativeExplorer: Boolean = false,
+    val explorerGrid: Boolean = false,
+    val explorerSort: Sort = Sort(),
 ) {
     companion object {
         const val NEVER = -1
@@ -42,6 +47,9 @@ class AppSettings(private val context: Context) {
         val lastUpdateCheck = longPreferencesKey("last_update_check")
         val updateTag = stringPreferencesKey("update_tag")
         val updateUrl = stringPreferencesKey("update_url")
+        val nativeExplorer = booleanPreferencesKey("native_explorer")
+        val explorerGrid = booleanPreferencesKey("explorer_grid")
+        val explorerSort = stringPreferencesKey("explorer_sort")
     }
 
     val settings: Flow<Settings> = context.store.data.map(::toSettings)
@@ -52,6 +60,9 @@ class AppSettings(private val context: Context) {
         lockTimeoutMinutes = p[K.lockTimeout]?.takeIf { it in Settings.TIMEOUTS } ?: 5,
         flagSecure = p[K.flagSecure] ?: false,
         updateCheck = p[K.updateCheck] ?: true,
+        nativeExplorer = p[K.nativeExplorer] ?: false,
+        explorerGrid = p[K.explorerGrid] ?: false,
+        explorerSort = Sort.parse(p[K.explorerSort]),
     )
 
     suspend fun snapshot(): Settings = settings.first()
@@ -72,6 +83,10 @@ class AppSettings(private val context: Context) {
     suspend fun setFlagSecure(v: Boolean) = context.store.edit { it[K.flagSecure] = v }
 
     suspend fun setUpdateCheck(v: Boolean) = context.store.edit { it[K.updateCheck] = v }
+
+    suspend fun setNativeExplorer(v: Boolean) = context.store.edit { it[K.nativeExplorer] = v }
+    suspend fun setExplorerGrid(v: Boolean) = context.store.edit { it[K.explorerGrid] = v }
+    suspend fun setExplorerSort(v: Sort) = context.store.edit { it[K.explorerSort] = v.toString() }
 
     suspend fun lastUpdateCheck(): Long = context.store.data.first()[K.lastUpdateCheck] ?: 0L
     suspend fun setLastUpdateCheck(at: Long) = context.store.edit { it[K.lastUpdateCheck] = at }

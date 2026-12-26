@@ -12,7 +12,7 @@ import java.net.URL
 import java.util.Base64
 
 /** Error del inicio de sesión con el código del servidor (o uno propio); sin datos del usuario. */
-class LoginError(val code: String, val retryAfter: Int? = null) : Exception(code)
+class LoginError(val code: String, val retryAfter: Int? = null, val status: Int = 0) : Exception(code)
 
 class LoginResponse(val status: Int, val body: String)
 
@@ -28,7 +28,7 @@ interface LoginTransport {
  * Cookies de un inicio de sesión en curso. Empieza con las del perfil (dispositivo conocido) menos la
  * de sesión, y guarda tal cual las que manda el servidor para instalarlas al final.
  */
-class CookieJar(initial: String?) {
+open class CookieJar(initial: String?) {
     private val values = LinkedHashMap<String, String>()
     private val received = LinkedHashMap<String, String>()
 
@@ -39,7 +39,7 @@ class CookieJar(initial: String?) {
         }
     }
 
-    fun accept(setCookie: String) {
+    open fun accept(setCookie: String) {
         val pair = setCookie.substringBefore(';')
         val name = pair.substringBefore('=').trim()
         if (name.isEmpty() || '=' !in pair) return
@@ -48,7 +48,7 @@ class CookieJar(initial: String?) {
         received[name] = setCookie
     }
 
-    fun header(): String? = values.entries.joinToString("; ") { "${it.key}=${it.value}" }.ifEmpty { null }
+    open fun header(): String? = values.entries.joinToString("; ") { "${it.key}=${it.value}" }.ifEmpty { null }
 
     /** `Set-Cookie` recibidas, la última de cada nombre. */
     fun received(): List<String> = received.values.toList()
@@ -67,8 +67,19 @@ class CookieJar(initial: String?) {
     }
 }
 
+/** Una sesión ya abierta: siempre las mismas cookies, aunque el servidor mande otras. Sin estado: vale entre hilos. */
+class FixedCookies(private val cookies: String) : CookieJar(null) {
+    override fun accept(setCookie: String) = Unit
+    override fun header(): String = cookies
+}
+
 /** HTTPS sin redirecciones, sin caché y con respuestas acotadas. */
-class LoginHttp(private val origin: String, private val userAgent: String, override val jar: CookieJar) : LoginTransport {
+class LoginHttp(
+    private val origin: String,
+    private val userAgent: String,
+    override val jar: CookieJar,
+    private val maxBody: Int = MAX_BODY,
+) : LoginTransport {
     override fun send(method: String, path: String, json: String?): LoginResponse {
         require(origin.startsWith("https://"))
         val conn = URL(origin + path).openConnection() as HttpURLConnection
@@ -108,7 +119,7 @@ class LoginHttp(private val origin: String, private val userAgent: String, overr
             val n = input.read(chunk)
             if (n < 0) return out.toString("UTF-8")
             out.write(chunk, 0, n)
-            if (out.size() > MAX_BODY) throw IOException("too_large")
+            if (out.size() > maxBody) throw IOException("too_large")
         }
     }
 
@@ -136,6 +147,9 @@ class ServerKeys(
     val pkSign: ByteArray,
     val pkSig: ByteArray,
     val keyVersion: Long,
+    /** Para volver a derivar la contraseña al desbloquear. */
+    val kdf: KdfParams? = null,
+    val rootId: Id? = null,
 )
 
 /** Enlace de invitación o de configuración (`POST /api/auth/link`). */
@@ -174,9 +188,11 @@ class LoginApi(private val transport: LoginTransport) {
 
     fun prelogin(username: String): KdfParams =
         call("POST", "/api/auth/prelogin", JSONObject().put("username", username)) { o ->
-            val k = o.getJSONObject("kdf")
-            KdfParams(k.getLong("memKiB"), k.getLong("iterations"), k.b64("salt"), k.getString("alg"), k.getInt("parallelism"))
+            kdf(o.getJSONObject("kdf"))
         }
+
+    private fun kdf(k: JSONObject) =
+        KdfParams(k.getLong("memKiB"), k.getLong("iterations"), k.b64("salt"), k.getString("alg"), k.getInt("parallelism"))
 
     /** true si falta el código TOTP. */
     fun login(username: String, authKey: ByteArray, remember: Boolean, turnstile: String?): Boolean {
@@ -205,6 +221,8 @@ class LoginApi(private val transport: LoginTransport) {
             pkSign = o.b64("pkSign"),
             pkSig = o.b64("pkSig"),
             keyVersion = o.getLong("identityKeyVersion"),
+            kdf = o.optJSONObject("kdf")?.let(::kdf),
+            rootId = o.optJSONObject("root")?.let { Id.parse(it.getString("id")) },
         )
     }
 
@@ -255,7 +273,7 @@ class LoginApi(private val transport: LoginTransport) {
         }
     }
 
-    private fun <T> call(method: String, path: String, body: JSONObject? = null, read: (JSONObject) -> T): T {
+    internal fun <T> call(method: String, path: String, body: JSONObject? = null, read: (JSONObject) -> T): T {
         val res = transport.send(method, path, body?.toString())
         if (res.status in 300..399) throw LoginError("redirected")
         if (res.status !in 200..299) throw errorOf(res)
@@ -273,10 +291,10 @@ class LoginApi(private val transport: LoginTransport) {
         val o = try {
             JSONObject(res.body)
         } catch (_: Exception) {
-            return LoginError("http_error")
+            return LoginError("http_error", status = res.status)
         }
         val code = o.optStringOrNull("error")?.takeIf(CODE::matches) ?: "http_error"
-        return LoginError(code, o.optInt("retryAfter", 0).takeIf { it in 1..86_400 })
+        return LoginError(code, o.optInt("retryAfter", 0).takeIf { it in 1..86_400 }, res.status)
     }
 
     private companion object {
@@ -286,8 +304,8 @@ class LoginApi(private val transport: LoginTransport) {
 }
 
 /** `optString` devuelve «null» para un null de JSON: aquí solo cadenas de verdad y no vacías. */
-private fun JSONObject.optStringOrNull(key: String): String? = (opt(key) as? String)?.ifEmpty { null }
+internal fun JSONObject.optStringOrNull(key: String): String? = (opt(key) as? String)?.ifEmpty { null }
 
-private fun JSONObject.b64(key: String): ByteArray = Base64.getUrlDecoder().decode(getString(key))
+internal fun JSONObject.b64(key: String): ByteArray = Base64.getUrlDecoder().decode(getString(key))
 
 internal fun encodeB64Url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)

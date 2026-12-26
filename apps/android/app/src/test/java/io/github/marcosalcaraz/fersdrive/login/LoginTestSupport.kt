@@ -34,6 +34,8 @@ class FakeServer(private val totp: Boolean = false, private val user: Id = Ids.u
     var config = """{"turnstileSiteKey":null,"turnstileOrigin":null,"maintenance":{"active":false,"message":null}}"""
     var memKiB = KdfParams.MEM_KIB
     var pkEnc = identity.enc.publicKey
+    /** Raíz del árbol en `/api/me/keys`. */
+    var root: JSONObject? = null
     var fail: (String) -> LoginResponse? = { null }
     val authKey = encodeB64Url(derived.authKey)
 
@@ -122,6 +124,11 @@ class FakeServer(private val totp: Boolean = false, private val user: Id = Ids.u
             .put("pkSign", b(identity.signPublicKey))
             .put("pkSig", b(signEncryptionKey(identity.signSeed, user, identity.enc.publicKey)))
             .put("identityKeyVersion", 1)
+            .put(
+                "kdf",
+                JSONObject().put("alg", "argon2id13").put("memKiB", memKiB).put("iterations", 3).put("parallelism", 1).put("salt", b(salt)),
+            )
+            .put("root", root ?: JSONObject.NULL)
             .toString()
     }
 

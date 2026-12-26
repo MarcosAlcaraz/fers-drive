@@ -20,8 +20,11 @@ import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
 import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
+import io.github.marcosalcaraz.fersdrive.explorer.Explorers
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
+import io.github.marcosalcaraz.fersdrive.files.PendingOpens
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
+import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.KeyVault
 import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import io.github.marcosalcaraz.fersdrive.login.LoginUi
@@ -45,7 +48,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,6 +123,12 @@ class AppController(val app: Application) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val vaultIo = Dispatchers.IO.limitedParallelism(1)
 
+    /** Lo guardado con la app bloqueada, a la espera del selector de apps. */
+    val pendingOpens = PendingOpens(scope, lock.locked, ::sessionOf)
+
+    /** Explorador nativo de cada cuenta (vacío con el ajuste apagado). */
+    val explorers = Explorers(this, vault, vaultIo)
+
     private var host: WeakReference<ActivityHost>? = null
     private val uploads = HashMap<String, Triple<Boolean, Long, Long>>()
     private var shareTimeout: Job? = null
@@ -130,7 +142,11 @@ class AppController(val app: Application) {
             if (!multiProfile) installSharedServiceWorkerPolicy()
             // Perfiles huérfanos (borrado interrumpido), antes de crear ningún WebView.
             cleanOrphanProfiles(list)
-            launch(vaultIo) { vault.retain(list.map { it.id }.toSet()) }
+            launch(vaultIo) {
+                val ids = list.map { it.id }.toSet()
+                vault.retain(ids)
+                explorers.retain(ids)
+            }
             val active = settings.activeAccountId()?.takeIf { id -> list.any { it.id == id } }
                 ?: list.maxByOrNull { it.lastUsedAt }?.id
             _activeId.value = active
@@ -139,6 +155,12 @@ class AppController(val app: Application) {
             }
             _loaded.value = true
             settings.accounts.collect { _accounts.value = it }
+        }
+        // Lo que decide si hay que abrir (o cerrar) el explorador nativo.
+        scope.launch {
+            combine(loaded, settingsState.map { it.nativeExplorer }, activeId, lock.locked, logins.map { it.keys }) { l, on, id, locked, open ->
+                listOf(l, on, id, locked, open)
+            }.distinctUntilChanged().collect { explorers.ensure() }
         }
         // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
         scope.launch {
@@ -170,10 +192,11 @@ class AppController(val app: Application) {
 
     /** También con cada página nueva: una recarga pierde la orden anterior. */
     fun applyMediaHold(session: AccountSession) =
-        session.holdMedia(lock.locked.value || session.account.id != _activeId.value)
+        session.holdMedia(lock.locked.value || session.account.id != _activeId.value || explorers.shown(session.account.id) != null)
 
     fun enterFullscreen(id: String, view: View, onHidden: () -> Unit) {
-        val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null
+        val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null &&
+            explorers.shown(id) == null
         fullscreen.enter(id, view, allowed, onHidden)
     }
 
@@ -234,6 +257,8 @@ class AppController(val app: Application) {
     /** Quita una cuenta y todos sus datos locales (perfil del WebView incluido). */
     fun removeAccount(id: String) = scope.launch {
         val acc = account(id) ?: return@launch
+        explorers.remove(id)
+        pendingOpens.cancel(id)
         incoming.releaseAccount(id)
         onUploadActivity(id, false, 0, 0)
         if (multiProfile) {
@@ -333,7 +358,12 @@ class AppController(val app: Application) {
     /** Como mucho una escritura por cuenta y segundo; siempre se aplica el último estado. */
     fun onSessionChanged(id: String, signedIn: Boolean, username: String?, serverName: String?) {
         // Sesión cerrada o caducada: sus claves ya no sirven.
-        if (!signedIn) forgetKeys(id)
+        if (signedIn) {
+            pendingOpens.check(id)
+            explorers.ensure(retry = true)
+        } else {
+            forgetKeys(id)
+        }
         val first = !sessionPending.containsKey(id)
         sessionPending[id] = Triple(signedIn, Labels.clean(username), Labels.clean(serverName))
         if (!first) return
@@ -427,6 +457,7 @@ class AppController(val app: Application) {
         scope.launch(vaultIo) {
             try {
                 vault.store(id, sealed)
+                withContext(Dispatchers.Main) { explorers.keysStored(id) }
             } catch (_: IOException) {
                 // Sin copia: la fase 2 pedirá la contraseña.
                 vault.delete(id)
@@ -434,7 +465,28 @@ class AppController(val app: Application) {
         }
     }
 
+    /** El servidor rechazó la sesión del explorador. */
+    fun onExplorerSessionLost(account: Account) {
+        val dead = explorers.open.value[account.id]?.session
+        if (CookieJar.sessionOf(cookies(account).getCookie(account.origin)) != dead) return explorers.ensure()
+        forgetKeys(account.id)
+        // La web comprueba la sesión al cargar y pide iniciarla de nuevo.
+        pool.get(account.id)?.openPage("/")
+    }
+
+    /** Cookie de sesión del perfil de una cuenta, o null. */
+    fun sessionOf(id: String): String? =
+        account(id)?.let { CookieJar.sessionOf(cookies(it).getCookie(it.origin)) }
+
+    /** Cookies del perfil de una cuenta (o las compartidas, sin perfiles). */
+    fun cookies(account: Account): CookieManager =
+        if (multiProfile) ProfileStore.getInstance().getOrCreateProfile(account.profileName).cookieManager
+        else CookieManager.getInstance()
+
+    /** Las claves guardadas y todo lo abierto con ellas. */
     fun forgetKeys(id: String) {
+        pendingOpens.cancel(id)
+        explorers.close(id)
         scope.launch(vaultIo) { vault.delete(id) }
     }
 
@@ -470,7 +522,10 @@ class AppController(val app: Application) {
             return true
         }
         if (fullscreen.exit()) return true
-        val session = pool.get(_activeId.value ?: return false) ?: return false
+        val id = _activeId.value ?: return false
+        explorers.shown(id)?.let { return it.back() }
+        if (id !in _logins.value && explorers.backFromWeb(id)) return true
+        val session = pool.get(id) ?: return false
         if (session.login.ui != null) return session.login.back()
         val wv = session.webView
         if (wv.canGoBack()) {
@@ -505,30 +560,30 @@ class AppController(val app: Application) {
 
     suspend fun requestPermission(permission: String): Boolean = host?.get()?.requestPermission(permission) ?: false
 
-    fun onSaved(mode: BridgeProtocol.SaveMode, uri: Uri, name: String, mime: String) {
-        when (mode) {
-            BridgeProtocol.SaveMode.DOWNLOAD -> toast(app.getString(R.string.saved_to_downloads))
-            BridgeProtocol.SaveMode.OPEN -> {
-                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                launchChooser(view, R.string.open_with)
-            }
-            BridgeProtocol.SaveMode.SHARE -> {
-                val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                launchChooser(send, R.string.share_with)
-            }
+    /**
+     * Guardado con la sesión [session]. «Abrir con» y «Enviar» esperan al desbloqueo; si esa sesión deja
+     * de estar, no se abre nada y [discard] borra el archivo.
+     */
+    fun onSaved(
+        accountId: String,
+        session: String?,
+        mode: BridgeProtocol.SaveMode,
+        uri: Uri,
+        name: String,
+        mime: String,
+        discard: () -> Unit,
+    ) {
+        val (intent, title) = when (mode) {
+            BridgeProtocol.SaveMode.DOWNLOAD -> return toast(app.getString(R.string.saved_to_downloads))
+            BridgeProtocol.SaveMode.OPEN -> Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime) to R.string.open_with
+            BridgeProtocol.SaveMode.SHARE ->
+                Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri) to R.string.share_with
         }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        pendingOpens.add(accountId, session, { scope.launch(Dispatchers.IO) { discard() } }) { launchChooser(intent, title) }
     }
 
     private fun launchChooser(intent: Intent, title: Int) {
-        // Bloqueada: el selector espera al desbloqueo.
-        if (lock.locked.value) {
-            scope.launch {
-                lock.locked.first { !it }
-                launchChooser(intent, title)
-            }
-            return
-        }
         val chooser = Intent.createChooser(intent, app.getString(title))
         val ok = host?.get()?.startActivitySafely(chooser) ?: false
         if (!ok) toast(app.getString(R.string.no_app_to_open))
@@ -601,6 +656,7 @@ class AppController(val app: Application) {
     fun chooseShareTarget(batch: IncomingShares.Batch, accountId: String) {
         _shareChoice.value = null
         batch.accountId = accountId
+        explorers.showWeb(accountId)
         switchTo(accountId)
     }
 
@@ -618,6 +674,7 @@ class AppController(val app: Application) {
     fun onBridgeReady(id: String) {
         pool.get(id)?.let(::applyMediaHold)
         _bridgeReady.value = _bridgeReady.value + id
+        pool.get(id)?.onBridgeReady()
         refreshServerInfo(id)
         deliverIncoming(id)
         if (_update.value != null) pool.get(id)?.let(::sendUpdate)
@@ -651,6 +708,8 @@ class AppController(val app: Application) {
             }
             return
         }
+        // Lo sube la web, que pregunta dónde.
+        explorers.showWeb(id)
         for (b in pending) {
             if (session.bridge.sendEvent("incoming.files", incoming.eventPayload(b))) b.delivered = true
         }

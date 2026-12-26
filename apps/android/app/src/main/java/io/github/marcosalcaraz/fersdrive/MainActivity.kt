@@ -104,6 +104,8 @@ class MainActivity : AppCompatActivity(), ActivityHost {
     override fun onStart() {
         super.onStart()
         app.checkForUpdate()
+        // En segundo plano pudo cambiar la sesión.
+        app.explorers.ensure()
     }
 
     override fun onResume() {

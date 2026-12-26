@@ -336,6 +336,42 @@ test('subir, abrir la vista previa y descargar tocando', async () => {
   expect(readFileSync((await (await download).path())!, 'utf8')).toBe('Hola desde el móvil\n');
 });
 
+test('enlace a un elemento: la app nativa lo abre o lo selecciona sin recargar la página', async () => {
+  const node = item(page, 'notas.txt');
+  const id = await node.getAttribute('data-item-id');
+  const path = new URL(page.url()).pathname;
+  // Como `AccountSession.visit` en la app: una entrada del historial para React Router.
+  const visit = (to: string) =>
+    page.evaluate((p) => {
+      (window as { fdSamePage?: boolean }).fdSamePage = true;
+      const idx = ((history.state as { idx?: number } | null)?.idx ?? 0) + 1;
+      const key = Math.random().toString(36).slice(2, 10);
+      history.pushState({ usr: null, key, idx }, '', p);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+    }, to);
+  for (let i = 0; i < 2; i++) {
+    await visit(`${path}#item=${id}`);
+    await expect(page.getByTestId('preview')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('preview')).toBeHidden();
+  }
+  // Con la vista previa abierta, atrás y otro enlace la cierran.
+  await page.goBack();
+  await expect(page.getByTestId('preview')).toBeVisible();
+  await visit(`${path}#select=${id}`);
+  await expect(node).toHaveAttribute('data-selected', 'true');
+  await expect(page.getByTestId('preview')).toBeHidden();
+  await visit(`${path}#item=${id}`);
+  await expect(page.getByTestId('preview')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('preview')).toBeHidden();
+  await visit(`${path}#item=00000000-0000-4000-8000-000000000000`);
+  await expect(page.getByTestId('preview')).toBeHidden();
+  expect(await page.evaluate(() => (window as { fdSamePage?: boolean }).fdSamePage)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(node).toHaveAttribute('data-selected', 'false');
+});
+
 test('pulsación larga: menú contextual y luego selección múltiple', async () => {
   await longPress(page, '[data-testid="drive-item"][data-name="notas.txt"]');
   await expect(page.getByTestId('context-menu')).toBeVisible();
@@ -392,6 +428,24 @@ test('cuadrícula, detalles con versiones y búsqueda', async () => {
   await expect(item(page, 'notas.txt')).toBeVisible({ timeout: 30_000 });
   await shot(page, 'search');
   await expectTouchFriendly(page, 'búsqueda');
+  // Cambiar un filtro sustituye la entrada del historial: la vista previa abierta sigue ahí. Volver
+  // atrás sí la cierra.
+  await item(page, 'notas.txt').tap();
+  await expect(page.getByTestId('preview')).toContainText('Hola desde el móvil');
+  const entry = () => page.evaluate(() => (history.state as { key: string }).key);
+  const before = await entry();
+  // Desde el código: la vista previa tapa los filtros.
+  const press = (e: HTMLElement) => e.click();
+  await page.getByTestId('chip-modified').evaluate(press);
+  await page
+    .getByRole('button', { name: 'Hoy', includeHidden: true })
+    .evaluate(press as (e: HTMLElement | SVGElement) => void);
+  await expect.poll(entry).not.toBe(before);
+  await expect(page.getByTestId('preview')).toContainText('Hola desde el móvil');
+  await page.goBack();
+  await expect(page.getByTestId('preview')).toBeHidden();
+  await page.goForward();
+  await expect(item(page, 'notas.txt')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Abrir menú' }).tap();
   await page.getByTestId('nav-drive').tap();
 });

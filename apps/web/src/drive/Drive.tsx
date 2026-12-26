@@ -42,7 +42,7 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { useErrorMessage } from '../components/Form';
 import { type DuplicateQuestion, DuplicateDialog, UploadTray } from '../transfer/components';
@@ -709,10 +709,21 @@ function Explorer({
     }
   };
 
+  // La vista previa es de la página en la que se abrió: ir a otra, o volver atrás, la cierra. Sustituir
+  // la entrada actual (p. ej. los filtros de la búsqueda) no es irse.
+  const navigation = useNavigationType();
+  const [previewAt, setPreviewAt] = useState(location);
+  if (previewAt.key !== location.key) {
+    setPreviewAt(location);
+    if (navigation !== 'REPLACE' || previewAt.pathname !== location.pathname) setPreview(null);
+  }
+
   // Abrir un archivo desde una sugerencia del buscador: llega a su carpeta con `state.reveal`.
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [revealedFile, setRevealedFile] = useState<string | null>(null);
-  const reveal = (location.state as { reveal?: unknown } | null)?.reveal;
+  // O desde la app nativa (y cualquier enlace propio): `#item=<id>` lo abre, `#select=<id>` lo marca.
+  const [, linkMode, linkId] = /^#(item|select)=([0-9a-f-]{36})$/.exec(location.hash) ?? [];
+  const reveal = (location.state as { reveal?: unknown } | null)?.reveal ?? linkId;
   if (
     ready &&
     typeof reveal === 'string' &&
@@ -721,7 +732,7 @@ function Explorer({
   ) {
     setRevealedKey(location.key);
     setSelection({ selected: new Set([reveal]), anchor: reveal, focus: reveal });
-    if (store.nodes.get(reveal)?.type === 'file') {
+    if (linkMode !== 'select' && store.nodes.get(reveal)?.type === 'file') {
       setRevealedFile(reveal);
       setPreview(reveal);
     }

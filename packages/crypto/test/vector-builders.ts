@@ -5,7 +5,7 @@
  * determinista no dependa de la planificación asíncrona.
  */
 import { fromHex, toHex } from '../src/bytes.js';
-import { createEncryptStream, deriveContentKeys } from '../src/file.js';
+import { cipherSize, createEncryptStream, deriveContentKeys } from '../src/file.js';
 import {
   AAD,
   deriveDerivativeKey,
@@ -435,6 +435,124 @@ export async function buildAccountVectors() {
   });
 }
 
+/** Como `toBase64Url` de `packages/shared`, que aquí no es una dependencia. */
+const toBase64Url = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
+
+/**
+ * Árbol pequeño tal como lo sirve `GET /api/sync`, con su llavero y la versión de un archivo:
+ * camino de claves completo (raíz → carpeta rotada → archivo) para las dos implementaciones.
+ */
+export async function buildTreeVectors() {
+  return withDeterministicRandom('fd-vectors/tree', async () => {
+    const mk = generateKey();
+    const rootNk = generateKey();
+    const folderNk = generateKey();
+    const fileNk = generateKey();
+    const cvk = generateKey();
+    const base = {
+      wrapRef: null,
+      starred: false,
+      shared: false,
+      trashedAt: null,
+      trashedBy: null,
+      createdAt: '2026-01-02T03:04:05.678Z',
+      updatedAt: '2026-01-02T03:04:05.678Z',
+    };
+    const nodes = [
+      {
+        ...base,
+        id: IDS.root,
+        parentId: null,
+        type: 'folder',
+        encMeta: toBase64Url(await encryptNodeMeta(rootNk, IDS.root, { name: 'root' })),
+        wrappedKey: toBase64Url(
+          await wrapRootNodeKey(mk, rootNk, { userId: IDS.user, nodeId: IDS.root }),
+        ),
+        wrapKind: 'master',
+        keyEpoch: 0,
+        currentVersionId: null,
+        cipherBytes: 0,
+        changeSeq: 1,
+      },
+      {
+        ...base,
+        id: IDS.folder,
+        parentId: IDS.root,
+        type: 'folder',
+        encMeta: toBase64Url(await encryptNodeMeta(folderNk, IDS.folder, { name: 'Año 2026' })),
+        wrappedKey: toBase64Url(
+          await wrapNodeKey(rootNk, folderNk, {
+            childId: IDS.folder,
+            parentId: IDS.root,
+            epoch: 2,
+          }),
+        ),
+        wrapKind: 'parent',
+        keyEpoch: 2,
+        currentVersionId: null,
+        cipherBytes: 0,
+        changeSeq: 2,
+      },
+      {
+        ...base,
+        id: IDS.file,
+        parentId: IDS.folder,
+        type: 'file',
+        encMeta: toBase64Url(await encryptNodeMeta(fileNk, IDS.file, { name: 'informe 😀.pdf' })),
+        wrappedKey: toBase64Url(
+          await wrapNodeKey(folderNk, fileNk, {
+            childId: IDS.file,
+            parentId: IDS.folder,
+            epoch: 1,
+          }),
+        ),
+        wrapKind: 'parent',
+        keyEpoch: 1,
+        currentVersionId: IDS.version,
+        cipherBytes: cipherSize(1234),
+        changeSeq: 3,
+      },
+    ];
+    const vmeta = { size: 1234, mime: 'application/pdf', mtime: 1766534400000 };
+    const version = {
+      id: IDS.version,
+      blobId: IDS.blob,
+      wrappedCvk: toBase64Url(
+        await wrapContentKey(fileNk, cvk, {
+          versionId: IDS.version,
+          nodeId: IDS.file,
+          epoch: 1,
+        }),
+      ),
+      encVmeta: toBase64Url(await encryptVersionMeta(cvk, IDS.blob, vmeta)),
+      formatVersion: 1,
+      chunkLog2: 20,
+      cipherSize: cipherSize(1234),
+      current: true,
+    };
+    const epochs = { [IDS.folder]: 2 };
+    return {
+      userId: IDS.user,
+      rootId: IDS.root,
+      mkHex: toHex(mk),
+      sync: { nodes, tombstones: [], nextSince: 3, hasMore: false, prefsVersion: 1 },
+      names: { [IDS.folder]: 'Año 2026', [IDS.file]: 'informe 😀.pdf' },
+      version,
+      vmeta,
+      cvkHex: toHex(cvk),
+      prefs: {
+        counter: 1,
+        epochs,
+        enc: toBase64Url(await encryptPrefs(mk, IDS.user, { v: 3, epochs }, 1)),
+      },
+    };
+  });
+}
+
 export const VECTOR_BUILDERS = {
   kdf: buildKdfVectors,
   recovery: buildRecoveryVectors,
@@ -443,4 +561,5 @@ export const VECTOR_BUILDERS = {
   file: buildFileVectors,
   link: buildLinkVectors,
   account: buildAccountVectors,
+  tree: buildTreeVectors,
 } as const;

@@ -113,6 +113,16 @@ fun AccountSwitcher(controller: AppController) {
                 modifier = Modifier.clickable { controller.show(Screen.ADD_SERVER) },
             )
             HorizontalDivider()
+            val visiting by controller.explorers.visiting.collectAsState()
+            active?.takeIf { it in visiting }?.let { id ->
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.explorer_open)) },
+                    modifier = Modifier.clickable {
+                        controller.hideSwitcher()
+                        controller.explorers.backToExplorer(id)
+                    },
+                )
+            }
             update?.let { (tag, url) ->
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.update_available, tag.removePrefix("android-v"))) },

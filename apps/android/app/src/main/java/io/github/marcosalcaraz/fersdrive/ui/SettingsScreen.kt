@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -20,7 +21,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +65,25 @@ private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
         RadioButton(selected = selected, onClick = onClick)
         Text(label)
     }
+}
+
+/** Solo tras restaurar un respaldo del servidor (docs/criptografia.md §2.18), como en la web. */
+@Composable
+private fun ForgetFloors(controller: AppController) {
+    var asking by remember { mutableStateOf(false) }
+    TextButton(onClick = { asking = true }) { Text(stringResource(R.string.explorer_forget)) }
+    if (!asking) return
+    AlertDialog(
+        onDismissRequest = { asking = false },
+        text = { Text(stringResource(R.string.explorer_forget_confirm)) },
+        confirmButton = {
+            TextButton(onClick = {
+                asking = false
+                controller.explorers.forgetFloors()
+            }) { Text(stringResource(R.string.explorer_continue)) }
+        },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable
@@ -106,6 +128,12 @@ fun SettingsScreen(controller: AppController) {
         SwitchRow(stringResource(R.string.flag_secure), stringResource(R.string.flag_secure_help), s.flagSecure) { v ->
             scope.launch { controller.settings.setFlagSecure(v) }
         }
+
+        Section(stringResource(R.string.settings_explorer))
+        SwitchRow(stringResource(R.string.explorer_setting), stringResource(R.string.explorer_setting_help), s.nativeExplorer) { v ->
+            scope.launch { controller.settings.setNativeExplorer(v) }
+        }
+        if (s.nativeExplorer) ForgetFloors(controller)
 
         Section(stringResource(R.string.language))
         listOf("" to R.string.language_system, "es" to R.string.language_es, "en" to R.string.language_en).forEach { (tag, label) ->

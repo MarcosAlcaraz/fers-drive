@@ -1,0 +1,97 @@
+{
+  "userId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  "rootId": "0190a1b2-c3d4-7e5f-8a9b-000000000001",
+  "mkHex": "afb10fafb78cdfbab7d88624f7fd8f8279b2de2e2751a43cb5a03b9f3e48fa2e",
+  "sync": {
+    "nodes": [
+      {
+        "wrapRef": null,
+        "starred": false,
+        "shared": false,
+        "trashedAt": null,
+        "trashedBy": null,
+        "createdAt": "2026-01-02T03:04:05.678Z",
+        "updatedAt": "2026-01-02T03:04:05.678Z",
+        "id": "0190a1b2-c3d4-7e5f-8a9b-000000000001",
+        "parentId": null,
+        "type": "folder",
+        "encMeta": "AQF38hrrQwM21Pn3CCuTYw4AgkQklliFQ0YM4ELzZzW2hFADXXXt1_4l8gS-ERNF20g4yi3CEpyd9MImPHJQSHtPNWLxKbrojm6a1qrqsVGOXDGGhYM6Dv8l3weKE9gsS2d9O3kUQ1LeOg",
+        "wrappedKey": "AQFi0zTaTjXP_iruFC-weKqHK28DOHabxn9jIAI7VUHd7PszgrVTcW8IY27r1gknANSNsbVjyP-VofL1BZG_L2aeJ1BOy3QfOe0",
+        "wrapKind": "master",
+        "keyEpoch": 0,
+        "currentVersionId": null,
+        "cipherBytes": 0,
+        "changeSeq": 1
+      },
+      {
+        "wrapRef": null,
+        "starred": false,
+        "shared": false,
+        "trashedAt": null,
+        "trashedBy": null,
+        "createdAt": "2026-01-02T03:04:05.678Z",
+        "updatedAt": "2026-01-02T03:04:05.678Z",
+        "id": "0190a1b2-c3d4-7e5f-8a9b-000000000002",
+        "parentId": "0190a1b2-c3d4-7e5f-8a9b-000000000001",
+        "type": "folder",
+        "encMeta": "AQFi74-t-Tl8nKbBcCAKrbHbFDC1AAe51XAvd0EKJ-fTBlhZth79ZeOYB0ChrPDzgbJI6cVGE3MLcXEy8vuuXECspWQFu_vYsSwiEG8rB16ONeQnHwYD1MNVMyESTFmU8LaeLzl7W4A8oA",
+        "wrappedKey": "AQHqljUHRKIlHST9kVmSAhiuvnyIEgBUIu7WuRz0EkqmnwTut53pzEXa-4f2Wt-frk0FHZRM63rOBnS5kOjuRTk3q7_RXnyM2o0",
+        "wrapKind": "parent",
+        "keyEpoch": 2,
+        "currentVersionId": null,
+        "cipherBytes": 0,
+        "changeSeq": 2
+      },
+      {
+        "wrapRef": null,
+        "starred": false,
+        "shared": false,
+        "trashedAt": null,
+        "trashedBy": null,
+        "createdAt": "2026-01-02T03:04:05.678Z",
+        "updatedAt": "2026-01-02T03:04:05.678Z",
+        "id": "0190a1b2-c3d4-7e5f-8a9b-000000000003",
+        "parentId": "0190a1b2-c3d4-7e5f-8a9b-000000000002",
+        "type": "file",
+        "encMeta": "AQFrokOr2l5E1bHE_pTwwwVi5CVTSjfT-odyR6FipwjueJcz4HCjW8alrvAi8Qu0H4c6JoywU6IxPFPfL6QgbJcIJmcw8xqayDjJyRvfUl-jGM4z4vhSj-R7kqKjITR_WyjUZNacsd9gTA",
+        "wrappedKey": "AQG2qwjKx5JY4NJyR2C41B3HsQ_5AvZDT1IkiLRQ6zFVsMxp0CJTDQBwm05OhytrzUeLpnQ-iFKt6ApEbfVGRZWk5KQm17Icuyw",
+        "wrapKind": "parent",
+        "keyEpoch": 1,
+        "currentVersionId": "0190a1b2-c3d4-7e5f-8a9b-000000000004",
+        "cipherBytes": 1326,
+        "changeSeq": 3
+      }
+    ],
+    "tombstones": [],
+    "nextSince": 3,
+    "hasMore": false,
+    "prefsVersion": 1
+  },
+  "names": {
+    "0190a1b2-c3d4-7e5f-8a9b-000000000002": "Año 2026",
+    "0190a1b2-c3d4-7e5f-8a9b-000000000003": "informe 😀.pdf"
+  },
+  "version": {
+    "id": "0190a1b2-c3d4-7e5f-8a9b-000000000004",
+    "blobId": "0190a1b2-c3d4-4e5f-8a9b-0000000000b1",
+    "wrappedCvk": "AQHAQ8wzgQqUzaO0Tkc4urrHAOGVNodbcMN7Ysw7zL32xV7J6LHme8eAOFWGCSzfa7QkBB4RBhCETQ-WKlQxMwRsVvfy_KTLjA4",
+    "encVmeta": "AQFF3EjmKZ-Y2wbUL2TGY73-BENOVZx09cDJ7s4xMsFhPXmO9PzLuDlIOoctUaGdQWSJOY5o7v1kOgDvfUN8iRGsBlSxfVXzZkdIVX5tbXzIi46uYRqut0-DwBxkHhmawz8Wym5SQvvk5g",
+    "formatVersion": 1,
+    "chunkLog2": 20,
+    "cipherSize": 1326,
+    "current": true
+  },
+  "vmeta": {
+    "size": 1234,
+    "mime": "application/pdf",
+    "mtime": 1766534400000
+  },
+  "cvkHex": "9caf0cc7efa285f146fc6ef6224d26bd7707957cdfe84fc2457c20c44487e4d2",
+  "prefs": {
+    "counter": 1,
+    "epochs": {
+      "0190a1b2-c3d4-7e5f-8a9b-000000000002": 2
+    },
+    "enc": "AAAAAAAAAAEBAcCI85OuodaRPZrXtN37LlBdgM7V1pdD_l7T6aaT1mGWWXTk6YdipiOfEy_X50D6Qz-JjHQsndmJcmoMgorEuje3DR1tj-hH8iEProslGoiLyF2ph7Ku0kkl5LJHBehUfBDUysABbV4lb_QjbC4KTZtvlq69B__rIpna2AE2OL_Gyo4A4pk8Z884pmJbZU1xJJ7dpUEOYyoPmnIFexwwVeWSgzGBZFCY7g"
+  }
+}

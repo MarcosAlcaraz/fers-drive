@@ -60,9 +60,7 @@ class AccountSession(
     val bridge = BridgeHandler(controller, account.id, account.origin)
     val webView: WebView = WebView(context)
     val login = NativeLogin(this, account.origin, controller.scope, Dispatchers.IO, SystemClock::elapsedRealtime)
-    private val cookies: CookieManager get() =
-        if (controller.multiProfile) ProfileStore.getInstance().getOrCreateProfile(account.profileName).cookieManager
-        else CookieManager.getInstance()
+    private val cookies: CookieManager get() = controller.cookies(account)
     /** Alta, configuración o recuperación a medias: destruirla perdería la clave que se está mostrando. */
     val creatingAccount get() = login.ui?.let { it.mode != LoginMode.LOGIN } == true
     @Volatile var uploading = false
@@ -95,6 +93,12 @@ class AccountSession(
         private val EMPTY = ByteArray(0)
         private const val HOLD_MEDIA = "window.fdMediaHold=true;window.dispatchEvent(new Event('fdMediaHold'));" +
             "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})"
+        /** Entrada nueva del historial, con la forma que usa React Router (`usr`, `key`, `idx`). */
+        private const val NAVIGATE = "(function(p){var s=history.state;history.pushState({usr:null," +
+            "key:Math.random().toString(36).slice(2,10),idx:(s&&s.idx||0)+1},'',p);" +
+            "window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}));return true})"
+        /** ¿Hay un enrutador en marcha? Deja su `idx` en la entrada en cuanto arranca. */
+        private const val ROUTER = "!!(history.state&&typeof history.state.idx==='number')"
         private const val RELEASE_MEDIA = "window.fdMediaHold=false"
 
         fun forbidden() =
@@ -186,6 +190,51 @@ class AccountSession(
         webView.post { if (!destroyed) webView.loadUrl(account.origin + path) }
     }
 
+    /** Posición en el historial, para saber cuándo «atrás» vuelve al explorador nativo. */
+    fun historyIndex(): Int = webView.copyBackForwardList().currentIndex
+
+    private var onLeave: (Int) -> Unit = {}
+    private val visits = VisitQueue(controller.scope, ::navigate) { path, wanted ->
+        // No saludó a tiempo. Si aun así su enrutador está en marcha, tampoco se recarga.
+        if (!destroyed) {
+            val before = historyIndex()
+            webView.evaluateJavascript("$ROUTER&&$NAVIGATE(${JSONObject.quote(path)})") { moved ->
+                if (destroyed || !wanted()) return@evaluateJavascript
+                onLeave(before)
+                if (moved != "true") webView.loadUrl(account.origin + path)
+            }
+        }
+    }
+
+    /**
+     * Va a [path]. Con la web en marcha la mueve su propio enrutador, porque recargarla cortaría lo que
+     * esté subiendo; si aún no está lista, espera. [onLeave] recibe la posición del historial al salir.
+     */
+    fun visit(path: String, onLeave: (Int) -> Unit) {
+        this.onLeave = onLeave
+        visits.cancel()
+        when {
+            bridge.ready -> navigate(path)
+            // Nada cargado, o solo una página de error: no hay nada que perder.
+            historyIndex() < 0 || account.id in controller.loadErrors.value -> {
+                onLeave(historyIndex())
+                webView.loadUrl(account.origin + path)
+            }
+            else -> visits.add(path)
+        }
+    }
+
+    private fun navigate(path: String) {
+        if (destroyed) return
+        onLeave(historyIndex())
+        webView.evaluateJavascript("$NAVIGATE(${JSONObject.quote(path)})", null)
+    }
+
+    fun onBridgeReady() = visits.onReady()
+
+    /** De vuelta en el explorador, lo que esperaba ya no hace falta. */
+    fun cancelVisit() = visits.cancel()
+
     /** «¿Olvidaste la contraseña?»: su página pide a la app la pantalla de recuperación. */
     fun openRecovery() {
         login.close()
@@ -201,6 +250,7 @@ class AccountSession(
 
     fun destroy() {
         destroyed = true
+        visits.cancel()
         controller.fullscreen.exit(account.id)
         login.close()
         bridge.dispose()
@@ -239,6 +289,10 @@ class AccountSession(
         }
 
         override fun onPageFinished(view: WebView, url: String?) = controller.applyMediaHold(this@AccountSession)
+
+        /** También con las navegaciones del enrutador, que no cargan otra página. */
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) =
+            controller.explorers.onWebHistory(account.id)
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame) controller.setLoadError(account.id, true)
