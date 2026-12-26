@@ -8,7 +8,9 @@ class Id private constructor(private val raw: ByteArray) {
     internal fun toBytes(): ByteArray = raw.copyOf()
 
     override fun toString(): String {
-        val h = raw.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val h = buildString(32) {
+            for (b in raw) append(HEX[b.toInt() shr 4 and 0xf]).append(HEX[b.toInt() and 0xf])
+        }
         return "${h.take(8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}"
     }
 
@@ -16,6 +18,7 @@ class Id private constructor(private val raw: ByteArray) {
     override fun hashCode(): Int = raw.contentHashCode()
 
     companion object {
+        private const val HEX = "0123456789abcdef"
         private val UUID_RE = Regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 
         fun parse(text: String): Id {

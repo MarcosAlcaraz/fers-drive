@@ -1,0 +1,264 @@
+package io.github.marcosalcaraz.fersdrive.explorer
+
+import android.os.Build
+import android.os.Environment
+import android.webkit.MimeTypeMap
+import androidx.appcompat.app.AppCompatDelegate
+import io.github.marcosalcaraz.fersdrive.AppController
+import io.github.marcosalcaraz.fersdrive.R
+import io.github.marcosalcaraz.fersdrive.account.Account
+import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
+import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.files.SaveTarget
+import io.github.marcosalcaraz.fersdrive.files.SaveTargets
+import io.github.marcosalcaraz.fersdrive.login.CookieJar
+import io.github.marcosalcaraz.fersdrive.login.KeyVault
+import io.github.marcosalcaraz.fersdrive.login.LoginError
+import io.github.marcosalcaraz.fersdrive.login.SignedIn
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.OutputStream
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Exploradores nativos abiertos, uno por cuenta, y si cada cuenta enseña el explorador o la web. Con el
+ * ajuste apagado no hay ninguno. Todo desde el hilo principal.
+ */
+class Explorers(private val controller: AppController, private val vault: KeyVault, private val vaultIo: CoroutineDispatcher) {
+    private class Entry(val explorer: Explorer, val watch: Job)
+
+    /** En orden de uso: el primero es el más antiguo. */
+    private val live = LinkedHashMap<String, Entry>(8, 0.75f, true)
+    private val _open = MutableStateFlow<Map<String, Explorer>>(emptyMap())
+    val open = _open.asStateFlow()
+
+    /** Cuentas que ahora enseñan la web, con la posición del historial al entrar. */
+    private val visits = HashMap<String, Int>()
+    private val _visiting = MutableStateFlow<Set<String>>(emptySet())
+    val visiting = _visiting.asStateFlow()
+
+    private val floors = FloorStore(File(controller.app.filesDir, "floors"))
+
+    /** Lo que aún falta por escribir de cada descarga, para no contar dos veces el mismo hueco. */
+    private val reserved = ConcurrentHashMap<FileSink, Long>()
+
+    private val enabled get() = controller.settingsState.value.nativeExplorer
+
+    /**
+     * Abre el explorador de la cuenta activa si toca, o lo cambia si la sesión del perfil es otra.
+     * [retry]: volver a probar uno que terminó (la web acaba de decir que hay sesión).
+     */
+    fun ensure(retry: Boolean = false) {
+        if (!enabled) {
+            live.keys.toList().forEach { close(it) }
+            _visiting.value = emptySet()
+            visits.clear()
+            return
+        }
+        val id = controller.activeId.value ?: return
+        val account = controller.account(id) ?: return
+        // Iniciando sesión: se abre al terminar, ya con sus claves.
+        if (!controller.loaded.value || controller.lock.locked.value || id in controller.logins.value) return
+        val cookies = controller.cookies(account).getCookie(account.origin)
+        val session = CookieJar.sessionOf(cookies)
+        val current = live[id]?.explorer
+        if (current != null && current.session == session && !(retry && current.ui.value.step == Step.ENDED)) return
+        close(id)
+        if (session != null) start(account, session, cookies)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun start(account: Account, session: String, cookies: String) {
+        val id = account.id
+        val explorer = Explorer(
+            Host(account),
+            session,
+            DriveHttp(account.origin, controller.userAgent, cookies),
+            controller.scope,
+            Dispatchers.IO,
+            Dispatchers.Default.limitedParallelism(1),
+            controller.settingsState.value.explorerSort,
+        )
+        val watch = controller.scope.launch {
+            // La web de debajo se calla cuando el explorador la tapa.
+            explorer.ui.map { it.step }.distinctUntilChanged().collect { controller.pool.get(id)?.let(controller::applyMediaHold) }
+        }
+        live[id] = Entry(explorer, watch)
+        while (live.size > MAX_LIVE) {
+            val victim = live.entries.firstOrNull { it.key != id && !it.value.explorer.downloading } ?: break
+            close(victim.key)
+        }
+        publish()
+        explorer.open()
+    }
+
+    private fun publish() {
+        _open.value = live.mapValues { it.value.explorer }
+    }
+
+    /** Cierra y borra claves y datos de la memoria. */
+    fun close(id: String, keepFloors: Boolean = true) {
+        val e = live.remove(id) ?: return
+        e.watch.cancel()
+        e.explorer.close(keepFloors)
+        publish()
+        visits.remove(id)
+        _visiting.value -= id
+        controller.pool.get(id)?.let(controller::applyMediaHold)
+    }
+
+    fun remove(id: String) {
+        close(id, keepFloors = false)
+        controller.scope.launch(vaultIo) { floors.delete(id) }
+    }
+
+    fun keysStored(id: String) {
+        _open.value[id]?.keysStored()
+    }
+
+    /** Restos de cuentas quitadas a medias. */
+    fun retain(ids: Set<String>) = floors.retain(ids)
+
+    /** Tras restaurar un respaldo del servidor: olvida suelos y contadores de todas las cuentas. */
+    fun forgetFloors() {
+        live.keys.toList().forEach { close(it, keepFloors = false) }
+        controller.scope.launch {
+            withContext(vaultIo) { floors.retain(emptySet()) }
+            controller.toast(controller.app.getString(R.string.explorer_forgotten))
+            ensure()
+        }
+    }
+
+    // --- Explorador o web ------------------------------------------------------------------
+
+    /** El explorador que se ve en esa cuenta, o null si se ve la web. */
+    fun shown(id: String?): Explorer? =
+        _open.value[id]?.takeIf { id !in _visiting.value && id !in controller.logins.value && it.ui.value.step != Step.ENDED }
+
+    /** Enseña la web donde esté (p. ej. para subir algo compartido desde otra app). */
+    fun showWeb(id: String) {
+        if (!enabled) return
+        visits[id] = controller.pool.get(id)?.historyIndex() ?: -1
+        setVisiting(id, true)
+    }
+
+    /** Abre una ruta de la web; atrás vuelve al explorador. */
+    fun openInWeb(id: String, path: String) {
+        val session = controller.account(id)?.let(controller.pool::obtain) ?: return
+        visits[id] = session.visit(path)
+        setVisiting(id, true)
+    }
+
+    fun backToExplorer(id: String) = setVisiting(id, false)
+
+    /** Atrás en la web: true si con esto se ha vuelto al explorador. */
+    fun backFromWeb(id: String): Boolean {
+        if (id !in _visiting.value || _open.value[id]?.ui?.value?.step.let { it == null || it == Step.ENDED }) return false
+        val entry = visits[id] ?: -1
+        val session = controller.pool.get(id)
+        val at = session?.historyIndex() ?: -1
+        if (at > entry + 1) return false
+        // También se deshace la página que se abrió, para que no quede su vista previa debajo.
+        if (at == entry + 1 && session?.webView?.canGoBack() == true) session.webView.goBack()
+        setVisiting(id, false)
+        return true
+    }
+
+    private fun setVisiting(id: String, web: Boolean) {
+        _visiting.value = if (web) _visiting.value + id else _visiting.value - id
+        controller.pool.get(id)?.let(controller::applyMediaHold)
+    }
+
+    // --- Lo que cada explorador pide a la app ----------------------------------------------
+
+    private inner class Host(private val account: Account) : ExplorerHost {
+        override val locked get() = controller.lock.locked.value
+
+        override fun openKeys(userId: Id, sessionSecret: ByteArray) = vault.open(account.id, account.origin, userId, sessionSecret)
+        override fun sealKeys(user: SignedIn) = vault.seal(account.id, account.origin, user)
+        override fun storeKeys(sealed: ByteArray) = controller.storeKeys(account.id, sealed)
+
+        override fun loadFloors(userId: String) = floors.load(account.id, userId)
+        override fun saveFloors(text: String) {
+            controller.scope.launch(vaultIo) { floors.save(account.id, text) }
+        }
+
+        /** Como `Intl.Collator(idioma, { numeric: true, sensitivity: 'base' })`. */
+        private val collator by lazy {
+            val locale = AppCompatDelegate.getApplicationLocales()[0] ?: Locale.getDefault()
+            android.icu.text.Collator.getInstance(locale).apply {
+                strength = android.icu.text.Collator.PRIMARY
+                (this as? android.icu.text.RuleBasedCollator)?.numericCollation = true
+            }
+        }
+
+        @Suppress("UNCHECKED_CAST") // Todas las claves salen del mismo comparador.
+        override fun sortKey(name: String) = collator.getCollationKey(name) as Comparable<Any>
+
+        override fun canSave(mode: SaveMode): Boolean {
+            if (mode != SaveMode.DOWNLOAD || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || controller.hasLegacyStoragePermission()) {
+                return true
+            }
+            controller.askLegacyStoragePermission()
+            return false
+        }
+
+        override fun sink(mode: SaveMode, name: String, mime: String, size: Long): FileSink {
+            val app = controller.app
+            @Suppress("DEPRECATION")
+            val dir = if (mode == SaveMode.DOWNLOAD) Environment.getExternalStorageDirectory() else app.cacheDir
+            if (!SaveTargets.hasSpace(dir, size + reserved.values.sum())) throw LoginError("insufficient_storage")
+            val type = mime.ifEmpty { MimeTypeMap.getSingleton().getMimeTypeFromExtension(FileKind.extensionOf(name)) ?: "application/octet-stream" }
+            val target = if (mode == SaveMode.DOWNLOAD) SaveTargets.download(app, name, type)
+            else SaveTargets.cache(app, Id.random().toString(), name)
+            return Sink(target, mode, type).also { reserved[it] = size }
+        }
+
+        override fun saved(sink: FileSink) {
+            val s = sink as Sink
+            controller.onSaved(s.mode, s.uri ?: return, s.target.displayName, s.mime)
+        }
+
+        override fun sessionLost() = controller.onExplorerSessionLost(account)
+    }
+
+    private inner class Sink(val target: SaveTarget, val mode: SaveMode, val mime: String) : FileSink {
+        @Volatile var uri: android.net.Uri? = null
+            private set
+
+        override fun open(): OutputStream {
+            val out = target.open()
+            return object : java.io.FilterOutputStream(out) {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    out.write(b, off, len)
+                    reserved.computeIfPresent(this@Sink) { _, left -> maxOf(0, left - len) }
+                }
+            }
+        }
+
+        override fun commit() {
+            uri = target.commit()
+            reserved.remove(this)
+        }
+
+        override fun abort() {
+            reserved.remove(this)
+            target.abort()
+        }
+    }
+
+    private companion object {
+        /** Como los WebViews vivos. */
+        const val MAX_LIVE = 3
+    }
+}

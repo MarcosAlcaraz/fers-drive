@@ -77,7 +77,10 @@ abstract class Attempt(protected val api: LoginApi) {
     }
 
     companion object {
-        /** Abre la MK y la identidad y comprueba que las claves públicas del servidor son las suyas. */
+        /**
+         * Abre la MK y la identidad y comprueba que las claves públicas del servidor son las suyas. Con
+         * otra contraseña lanza `decrypt_failed`; si la MK se abre y lo demás no cuadra, `identity_mismatch`.
+         */
         internal fun openKeys(kek: ByteArray, s: ServerKeys): AccountKeys {
             val mk = unwrapMasterKey(kek, s.wrappedMk, s.userId, MasterKeyKind.PW)
             var skEnc: ByteArray? = null
@@ -92,7 +95,7 @@ abstract class Attempt(protected val api: LoginApi) {
                 return AccountKeys(mk, skEnc, seed)
             } catch (e: Exception) {
                 memzero(mk, skEnc, seed)
-                throw e
+                throw if (e is CryptoError) LoginError("identity_mismatch") else e
             }
         }
     }

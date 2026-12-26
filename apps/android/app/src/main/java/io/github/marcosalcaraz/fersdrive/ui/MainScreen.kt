@@ -37,6 +37,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.marcosalcaraz.fersdrive.AppController
 import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.Screen
+import io.github.marcosalcaraz.fersdrive.explorer.Step
 import kotlinx.coroutines.delay
 
 @Composable
@@ -53,6 +54,13 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
     val logins by controller.logins.collectAsState()
     val poolVersion by controller.poolVersion.collectAsState()
     val fullscreen by controller.fullscreen.content.collectAsState()
+    val explorers by controller.explorers.open.collectAsState()
+    val visiting by controller.explorers.visiting.collectAsState()
+    // Explorador nativo de la cuenta activa, si le toca a él y no a la web.
+    val explorer = explorers[activeId]?.takeIf { activeId !in visiting && activeId !in logins }?.let { e ->
+        val ui by e.ui.collectAsState()
+        e.takeIf { ui.step != Step.ENDED }
+    }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (!loaded) return@Surface
@@ -76,12 +84,12 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
                         container.importantForAccessibility =
                             if (activeId in logins || fullscreen != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                             else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                        container.visibility = if (locked || !showWeb) View.INVISIBLE else View.VISIBLE
+                        container.visibility = if (locked || !showWeb || explorer != null) View.INVISIBLE else View.VISIBLE
                     },
                     modifier = Modifier.fillMaxSize().safeDrawingPadding(),
                 )
                 val id = activeId!!
-                if (showWeb && id in errors) {
+                if (showWeb && explorer == null && id in errors) {
                     Column(
                         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
                         verticalArrangement = Arrangement.Center,
@@ -102,7 +110,7 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
                     delay(4000)
                     value = true
                 }
-                val showFab = showWeb && id !in ready && waited
+                val showFab = showWeb && explorer == null && id !in ready && waited
                 if (showFab && !locked) {
                     SmallFloatingActionButton(
                         onClick = controller::showSwitcher,
@@ -116,6 +124,7 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
             if (login != null && showWeb && !locked && activeId !in errors) {
                 key(activeId) { LoginScreen(controller, activeId!!, login) }
             }
+            if (explorer != null && showWeb && !locked) key(explorer) { ExplorerScreen(controller, activeId!!, explorer) }
             fullscreen?.let { if (showWeb && !locked) FullscreenView(it) }
             // Bloqueada, nada de lo nativo queda debajo de la pantalla de bloqueo.
             if (locked) {

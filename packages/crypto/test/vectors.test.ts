@@ -26,7 +26,7 @@ import {
   unwrapSecretKey,
 } from '../src/keys.js';
 import { deriveLinkKeys, unwrapLinkNodeKey } from '../src/link.js';
-import { decryptNodeMeta, decryptVersionMeta } from '../src/metadata.js';
+import { decryptNodeMeta, decryptPrefs, decryptVersionMeta } from '../src/metadata.js';
 import { parseRecoveryKey } from '../src/recovery.js';
 import { VECTOR_BUILDERS } from './vector-builders.js';
 import { IDS, collect, pattern, sha256Hex, streamOf } from './helpers.js';
@@ -37,6 +37,7 @@ import identityJson from '../test-vectors/identity.json' with { type: 'json' };
 import fileJson from '../test-vectors/file.json' with { type: 'json' };
 import linkJson from '../test-vectors/link.json' with { type: 'json' };
 import accountJson from '../test-vectors/account.json' with { type: 'json' };
+import treeJson from '../test-vectors/tree.json' with { type: 'json' };
 import handoffJson from '../test-vectors/handoff.json' with { type: 'json' };
 import sealedJson from '../test-vectors/sealed.json' with { type: 'json' };
 
@@ -51,6 +52,7 @@ const stored: Record<keyof typeof VECTOR_BUILDERS, unknown> = {
   file: fileJson,
   link: linkJson,
   account: accountJson,
+  tree: treeJson,
 };
 
 async function writeJson(name: string, value: unknown) {
@@ -251,6 +253,38 @@ describe.skipIf(WRITE)('vectores propios (apertura)', () => {
       params: { ...KDF_V1, salt: h(l.withPassword.saltHex) },
     });
     expect(toHex(b.linkAuth!)).toBe(l.withPassword.linkAuthHex);
+  });
+
+  it('árbol: abre la cadena de NK, los nombres, la versión y el llavero', async () => {
+    const t = treeJson;
+    const b = (s: string) =>
+      Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+    const [root, folder, file] = t.sync.nodes as [
+      (typeof t.sync.nodes)[0],
+      (typeof t.sync.nodes)[0],
+      (typeof t.sync.nodes)[0],
+    ];
+    const mk = h(t.mkHex);
+    let nk = await unwrapRootNodeKey(mk, b(root.wrappedKey), { userId: t.userId, nodeId: root.id });
+    for (const n of [folder, file]) {
+      nk = await unwrapNodeKey(nk, b(n.wrappedKey), {
+        childId: n.id,
+        parentId: n.parentId!,
+        epoch: n.keyEpoch,
+      });
+      const { name } = await decryptNodeMeta(nk, n.id, b(n.encMeta));
+      expect(name).toBe((t.names as Record<string, string>)[n.id]);
+    }
+    const v = t.version;
+    const cvk = await unwrapContentKey(nk, b(v.wrappedCvk), {
+      versionId: v.id,
+      nodeId: file.id,
+      epoch: file.keyEpoch,
+    });
+    expect(toHex(cvk)).toBe(t.cvkHex);
+    expect(await decryptVersionMeta(cvk, v.blobId, b(v.encVmeta))).toEqual(t.vmeta);
+    const prefs = await decryptPrefs(mk, t.userId, b(t.prefs.enc));
+    expect(prefs).toEqual({ counter: 1, prefs: { v: 3, epochs: t.prefs.epochs } });
   });
 
   it('descifra los blobs de archivo y recupera el claro', async () => {

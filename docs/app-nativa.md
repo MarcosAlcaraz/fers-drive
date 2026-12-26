@@ -17,7 +17,7 @@ Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual
 | Fase | Contenido | Sigue en la web |
 | --- | --- | --- |
 | **1. Cifrado, inicio de sesión y desbloqueo** | 1a, 1b y 1c (abajo) | Todo lo demás |
-| **2. Explorador** | Carpetas, búsqueda, subidas y descargas: el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
+| **2. Explorador** | 2a, 2b y 2c (abajo): carpetas, subidas, descargas y búsqueda, el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
 | **3. Vista previa** | Fotos, vídeo, PDF y texto (el reproductor cumple los requisitos de vídeo de `vistas-previas` y `app-android`) | Compartir, papelera, versiones, ajustes, administración |
 | **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera, versiones y ajustes (con el cambio de contraseña) | Administración |
 | **5. Administración** | Panel de administración | Solo la comprobación de Turnstile |
@@ -33,9 +33,9 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 - La cookie de sesión se guarda en el perfil de WebView de la cuenta (`CookieManager` del perfil), así la web que aún se usa comparte la sesión.
 - **Entrega única de claves a la web**: el worker de la web genera un par X25519 efímero y la app le sella la MK, una sola vez por cada inicio de sesión nativo; la identidad la abre el worker con la MK y las copias envueltas del servidor, y comprueba que cuadra. El hilo principal de la web y el puente solo ven datos sellados. Hace falta porque la web cierra la sesión si no tiene claves en el dispositivo.
 - La entrega solo ocurre justo después de un inicio de sesión que el usuario acaba de hacer en la app, nunca a petición de la web en otro momento. Desaparece cuando ninguna pantalla con claves sea web.
-- En el teléfono, las claves quedan envueltas con una clave de Android Keystore y con el secreto de la sesión. Todavía no las usa ninguna pantalla: el desbloqueo nativo con ellas llega con la fase 2, que es quien las necesita.
+- En el teléfono, las claves quedan envueltas con una clave de Android Keystore y con el secreto de la sesión. Las usa el explorador nativo (2a).
 - El formulario web sigue disponible siempre, y es el único en servidores anteriores.
-- Quien ya tenga la sesión abierta en la web la conserva; la app le pedirá la contraseña una vez cuando la fase 2 necesite claves nativas.
+- Quien ya tenga la sesión abierta en la web la conserva; la app le pide la contraseña una vez al activar el explorador nativo.
 
 ### 1c. Registro, configuración y recuperación (hecho; falta probarlo en teléfonos)
 
@@ -44,6 +44,16 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 - La regla de contraseñas es la de la web, con su mismo código dentro de la APK.
 - El enlace de invitación se pega en «Añadir servidor».
 - **El cambio de contraseña pasa a la fase 4**, con los ajustes: ocurre con la cuenta ya abierta en la web, que tiene las claves, y una pantalla nativa suelta exigiría otro intercambio de claves que se tiraría al hacer los ajustes nativos. Mientras tanto sigue en los ajustes de la web.
+
+### 2. Explorador, en tres entregas
+
+| Entrega | Contenido |
+| --- | --- |
+| **2a** (hecha; falta probarla en teléfonos) | Desbloqueo nativo, sincronización del árbol propio, nombres descifrados, recorrer «Mi unidad», descargar, abrir con y enviar a otra app |
+| **2b** | Crear, renombrar, mover, papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas) |
+| **2c** | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
+
+Hasta 2c es optativo: Ajustes → «Explorador nativo (en pruebas)», apagado por defecto. Apagado, la app no cambia. Encendido, lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador. Cómo funciona: [android.md](android.md#explorador-nativo-en-pruebas).
 
 ## Decisiones
 

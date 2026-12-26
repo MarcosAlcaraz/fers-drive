@@ -20,8 +20,10 @@ import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
 import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
+import io.github.marcosalcaraz.fersdrive.explorer.Explorers
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
+import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.KeyVault
 import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import io.github.marcosalcaraz.fersdrive.login.LoginUi
@@ -45,7 +47,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,6 +122,9 @@ class AppController(val app: Application) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val vaultIo = Dispatchers.IO.limitedParallelism(1)
 
+    /** Explorador nativo de cada cuenta (vacío con el ajuste apagado). */
+    val explorers = Explorers(this, vault, vaultIo)
+
     private var host: WeakReference<ActivityHost>? = null
     private val uploads = HashMap<String, Triple<Boolean, Long, Long>>()
     private var shareTimeout: Job? = null
@@ -130,7 +138,11 @@ class AppController(val app: Application) {
             if (!multiProfile) installSharedServiceWorkerPolicy()
             // Perfiles huérfanos (borrado interrumpido), antes de crear ningún WebView.
             cleanOrphanProfiles(list)
-            launch(vaultIo) { vault.retain(list.map { it.id }.toSet()) }
+            launch(vaultIo) {
+                val ids = list.map { it.id }.toSet()
+                vault.retain(ids)
+                explorers.retain(ids)
+            }
             val active = settings.activeAccountId()?.takeIf { id -> list.any { it.id == id } }
                 ?: list.maxByOrNull { it.lastUsedAt }?.id
             _activeId.value = active
@@ -139,6 +151,12 @@ class AppController(val app: Application) {
             }
             _loaded.value = true
             settings.accounts.collect { _accounts.value = it }
+        }
+        // Lo que decide si hay que abrir (o cerrar) el explorador nativo.
+        scope.launch {
+            combine(loaded, settingsState.map { it.nativeExplorer }, activeId, lock.locked, logins.map { it.keys }) { l, on, id, locked, open ->
+                listOf(l, on, id, locked, open)
+            }.distinctUntilChanged().collect { explorers.ensure() }
         }
         // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
         scope.launch {
@@ -170,10 +188,11 @@ class AppController(val app: Application) {
 
     /** También con cada página nueva: una recarga pierde la orden anterior. */
     fun applyMediaHold(session: AccountSession) =
-        session.holdMedia(lock.locked.value || session.account.id != _activeId.value)
+        session.holdMedia(lock.locked.value || session.account.id != _activeId.value || explorers.shown(session.account.id) != null)
 
     fun enterFullscreen(id: String, view: View, onHidden: () -> Unit) {
-        val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null
+        val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null &&
+            explorers.shown(id) == null
         fullscreen.enter(id, view, allowed, onHidden)
     }
 
@@ -234,6 +253,7 @@ class AppController(val app: Application) {
     /** Quita una cuenta y todos sus datos locales (perfil del WebView incluido). */
     fun removeAccount(id: String) = scope.launch {
         val acc = account(id) ?: return@launch
+        explorers.remove(id)
         incoming.releaseAccount(id)
         onUploadActivity(id, false, 0, 0)
         if (multiProfile) {
@@ -333,7 +353,7 @@ class AppController(val app: Application) {
     /** Como mucho una escritura por cuenta y segundo; siempre se aplica el último estado. */
     fun onSessionChanged(id: String, signedIn: Boolean, username: String?, serverName: String?) {
         // Sesión cerrada o caducada: sus claves ya no sirven.
-        if (!signedIn) forgetKeys(id)
+        if (signedIn) explorers.ensure(retry = true) else forgetKeys(id)
         val first = !sessionPending.containsKey(id)
         sessionPending[id] = Triple(signedIn, Labels.clean(username), Labels.clean(serverName))
         if (!first) return
@@ -427,6 +447,7 @@ class AppController(val app: Application) {
         scope.launch(vaultIo) {
             try {
                 vault.store(id, sealed)
+                withContext(Dispatchers.Main) { explorers.keysStored(id) }
             } catch (_: IOException) {
                 // Sin copia: la fase 2 pedirá la contraseña.
                 vault.delete(id)
@@ -434,7 +455,23 @@ class AppController(val app: Application) {
         }
     }
 
+    /** El servidor rechazó la sesión del explorador. */
+    fun onExplorerSessionLost(account: Account) {
+        val dead = explorers.open.value[account.id]?.session
+        if (CookieJar.sessionOf(cookies(account).getCookie(account.origin)) != dead) return explorers.ensure()
+        forgetKeys(account.id)
+        // La web comprueba la sesión al cargar y pide iniciarla de nuevo.
+        pool.get(account.id)?.openPage("/")
+    }
+
+    /** Cookies del perfil de una cuenta (o las compartidas, sin perfiles). */
+    fun cookies(account: Account): CookieManager =
+        if (multiProfile) ProfileStore.getInstance().getOrCreateProfile(account.profileName).cookieManager
+        else CookieManager.getInstance()
+
+    /** Las claves guardadas y todo lo abierto con ellas. */
     fun forgetKeys(id: String) {
+        explorers.close(id)
         scope.launch(vaultIo) { vault.delete(id) }
     }
 
@@ -470,7 +507,10 @@ class AppController(val app: Application) {
             return true
         }
         if (fullscreen.exit()) return true
-        val session = pool.get(_activeId.value ?: return false) ?: return false
+        val id = _activeId.value ?: return false
+        explorers.shown(id)?.let { return it.back() }
+        if (id !in _logins.value && explorers.backFromWeb(id)) return true
+        val session = pool.get(id) ?: return false
         if (session.login.ui != null) return session.login.back()
         val wv = session.webView
         if (wv.canGoBack()) {
@@ -601,6 +641,7 @@ class AppController(val app: Application) {
     fun chooseShareTarget(batch: IncomingShares.Batch, accountId: String) {
         _shareChoice.value = null
         batch.accountId = accountId
+        explorers.showWeb(accountId)
         switchTo(accountId)
     }
 
@@ -651,6 +692,8 @@ class AppController(val app: Application) {
             }
             return
         }
+        // Lo sube la web, que pregunta dónde.
+        explorers.showWeb(id)
         for (b in pending) {
             if (session.bridge.sendEvent("incoming.files", incoming.eventPayload(b))) b.delivered = true
         }

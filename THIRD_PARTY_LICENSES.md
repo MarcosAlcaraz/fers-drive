@@ -50,6 +50,7 @@ Also in the APK:
 | --- | --- | --- |
 | [AndroidX JavaScriptEngine](https://developer.android.com/jetpack/androidx/releases/javascriptengine) | 1.1.1 | Apache-2.0 |
 | [ZXing core](https://github.com/zxing/zxing) (QR code) | 3.6.0 | Apache-2.0 |
+| [Lucide](https://lucide.dev) icons (converted to Android vector drawables, `res/drawable`) | 1.95.0 | ISC |
 | zxcvbn-ts and its dictionaries (`assets/strength.js`, same versions as the web app) | see below | MIT |
 
 Only for the unit tests: `lazysodium-java` 5.2.0 (MPL-2.0), `resource-loader` 2.1.0 (MIT) and SLF4J 2.0.17 (MIT).

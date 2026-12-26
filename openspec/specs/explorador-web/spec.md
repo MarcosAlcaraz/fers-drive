@@ -286,3 +286,18 @@ El explorador MUST caber sin desplazamiento horizontal en teléfonos de 320 a 43
 #### Scenario: Nombres largos en anchos reales
 - **WHEN** «Mi unidad» tiene muchos elementos de nombre largo y se ve a 320, 360, 375, 384, 390, 393, 412 y 430 px en lista y cuadrícula, con la bandeja de subidas desplegada, la barra de selección, el cajón, el menú de la cuenta, la búsqueda y una ruta de varios niveles, en español y en inglés
 - **THEN** ni la página ni ningún contenedor se desplazan en horizontal y el ancho de la página es el del dispositivo
+
+### Requirement: Enlace a un elemento de una carpeta
+La web SHALL entender en la URL de una carpeta el fragmento `#item=<id>`, que selecciona el elemento y, si es un archivo, abre su vista previa, y `#select=<id>`, que solo lo selecciona. Un id que no esté en esa carpeta MUST ignorarse. Cambiar de página, también con «atrás», SHALL cerrar la vista previa abierta.
+
+#### Scenario: Archivo
+- **WHEN** se abre `/folders/<carpeta>#item=<archivo>`
+- **THEN** la carpeta se muestra con la vista previa del archivo abierta
+
+#### Scenario: Elemento de otra carpeta
+- **WHEN** el id no está en la carpeta
+- **THEN** la carpeta se muestra sin nada seleccionado
+
+#### Scenario: Atrás con la vista previa abierta
+- **WHEN** hay una vista previa abierta y se vuelve atrás o se abre otro enlace
+- **THEN** esa vista previa se cierra

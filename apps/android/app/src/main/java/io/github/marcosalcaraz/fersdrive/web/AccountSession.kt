@@ -60,9 +60,7 @@ class AccountSession(
     val bridge = BridgeHandler(controller, account.id, account.origin)
     val webView: WebView = WebView(context)
     val login = NativeLogin(this, account.origin, controller.scope, Dispatchers.IO, SystemClock::elapsedRealtime)
-    private val cookies: CookieManager get() =
-        if (controller.multiProfile) ProfileStore.getInstance().getOrCreateProfile(account.profileName).cookieManager
-        else CookieManager.getInstance()
+    private val cookies: CookieManager get() = controller.cookies(account)
     /** Alta, configuración o recuperación a medias: destruirla perdería la clave que se está mostrando. */
     val creatingAccount get() = login.ui?.let { it.mode != LoginMode.LOGIN } == true
     @Volatile var uploading = false
@@ -95,6 +93,10 @@ class AccountSession(
         private val EMPTY = ByteArray(0)
         private const val HOLD_MEDIA = "window.fdMediaHold=true;window.dispatchEvent(new Event('fdMediaHold'));" +
             "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})"
+        /** Entrada nueva del historial, con la forma que usa React Router (`usr`, `key`, `idx`). */
+        private const val NAVIGATE = "(function(p){var s=history.state;history.pushState({usr:null," +
+            "key:Math.random().toString(36).slice(2,10),idx:(s&&s.idx||0)+1},'',p);" +
+            "window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}))})"
         private const val RELEASE_MEDIA = "window.fdMediaHold=false"
 
         fun forbidden() =
@@ -184,6 +186,20 @@ class AccountSession(
     /** En otra vuelta del hilo principal: puede pedirse mientras empieza a cargar otra página. */
     override fun openPage(path: String) {
         webView.post { if (!destroyed) webView.loadUrl(account.origin + path) }
+    }
+
+    /** Posición en el historial, para saber cuándo «atrás» vuelve al explorador nativo. */
+    fun historyIndex(): Int = webView.copyBackForwardList().currentIndex
+
+    /**
+     * Va a [path] y devuelve la posición anterior del historial. Con la web en marcha, la mueve su
+     * propio enrutador: recargarla cortaría lo que esté subiendo.
+     */
+    fun visit(path: String): Int {
+        val before = historyIndex()
+        if (bridge.ready) webView.evaluateJavascript("$NAVIGATE(${JSONObject.quote(path)})", null)
+        else webView.loadUrl(account.origin + path)
+        return before
     }
 
     /** «¿Olvidaste la contraseña?»: su página pide a la app la pantalla de recuperación. */
