@@ -11,6 +11,11 @@ import { RecoveryKeyStep } from '../components/RecoveryKeyStep';
 import { TotpSetup } from '../components/TotpSetup';
 import { Turnstile } from '../components/Turnstile';
 import { useAuthConfig, useInstance } from '../instance';
+import { NativeLogin } from '../native/NativeLogin';
+import { NATIVE_ACCOUNT } from '../native/bridge';
+import { useNative } from '../native/useNative';
+
+const LINK_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 type Step = 'checking' | 'invalid' | 'form' | 'preparing' | 'recovery' | 'totp' | 'submitting';
 
@@ -21,19 +26,54 @@ function takeToken(): string {
   return token;
 }
 
+/** Primeros pasos tras un alta (change 15): lo lee la redirección de las páginas públicas. */
+function welcomeAfterRegister() {
+  try {
+    sessionStorage.setItem('fd-after-register', '/welcome');
+  } catch {
+    // sin sessionStorage: va a Mi unidad
+  }
+}
+
+/**
+ * Dentro de la app Android que tiene pantalla propia, se usa esa; si no, el formulario. El token se
+ * lee aquí para que siga disponible si hay que volver al formulario.
+ */
+export function AccountSetupPage({ mode }: { mode: 'invite' | 'setup' }) {
+  const { t } = useTranslation();
+  const instance = useInstance();
+  const native = useNative();
+  const [token] = useState(takeToken);
+  const [form, setForm] = useState(false);
+  const showForm = useCallback(() => setForm(true), []);
+  // Un enlace mal copiado lo explica el formulario.
+  if (native?.features.includes(NATIVE_ACCOUNT) && LINK_TOKEN.test(token) && !form) {
+    return (
+      <NativeLogin
+        access={{ mode, token }}
+        title={
+          mode === 'invite' ? t('register.title', { name: instance.brand.name }) : t('setup.title')
+        }
+        onForm={showForm}
+        onAccepted={mode === 'invite' ? welcomeAfterRegister : undefined}
+      />
+    );
+  }
+  return <AccountSetupForm mode={mode} token={token} />;
+}
+
 /**
  * Alta por invitación (`/invite#token`) o configuración de una cuenta `pending_setup`
  * (`/setup#token`, admin inicial o cuenta reiniciada). Flujo de §2.1: nada se envía al servidor
  * hasta que el usuario confirma su clave de recuperación (y, el admin, su TOTP).
  */
-export function AccountSetupPage({ mode }: { mode: 'invite' | 'setup' }) {
+function AccountSetupForm({ mode, token }: { mode: 'invite' | 'setup'; token: string }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const auth = useAuth();
   const instance = useInstance();
   const config = useAuthConfig();
   const errorMessage = useErrorMessage();
-  const [token] = useState(takeToken);
   const [link, setLink] = useState<LinkInfo | null>(null);
   const [step, setStep] = useState<Step>(token ? 'checking' : 'invalid');
   const [username, setUsername] = useState('');
@@ -144,15 +184,7 @@ export function AccountSetupPage({ mode }: { mode: 'invite' | 'setup' }) {
         totpCode,
         turnstile: turnstile ?? undefined,
       });
-      // Testers recién registrados: primeros pasos (change 15). La redirección de las páginas
-      // públicas al quedar la sesión abierta lee esta marca.
-      if (mode === 'invite') {
-        try {
-          sessionStorage.setItem('fd-after-register', '/welcome');
-        } catch {
-          // sin sessionStorage: va a Mi unidad
-        }
-      }
+      if (mode === 'invite') welcomeAfterRegister();
       await auth.refresh();
       navigate(mode === 'invite' ? '/welcome' : '/', { replace: true });
     } catch (e) {

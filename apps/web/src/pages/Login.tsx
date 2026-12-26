@@ -13,10 +13,16 @@ import { useMaintenanceText } from '../components/Maintenance';
 
 /** Dentro de la app Android que tiene pantalla propia, se usa esa; si no, el formulario. */
 export function LoginPage() {
+  const { t } = useTranslation();
+  const { expired } = useAuth();
   const native = useNative();
   const [form, setForm] = useState(false);
   const showForm = useCallback(() => setForm(true), []);
-  if (native?.features.includes(NATIVE_LOGIN) && !form) return <NativeLogin onForm={showForm} />;
+  if (native?.features.includes(NATIVE_LOGIN) && !form) {
+    return (
+      <NativeLogin access={{ mode: 'login', expired }} title={t('login.title')} onForm={showForm} />
+    );
+  }
   return <LoginForm />;
 }
 

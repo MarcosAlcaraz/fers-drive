@@ -8,13 +8,30 @@ import { NewPasswordFields } from '../components/PasswordFields';
 import { RecoveryKeyStep } from '../components/RecoveryKeyStep';
 import { Turnstile } from '../components/Turnstile';
 import { useAuthConfig, useInstance } from '../instance';
+import { NativeLogin } from '../native/NativeLogin';
+import { NATIVE_ACCOUNT } from '../native/bridge';
+import { useNative } from '../native/useNative';
 import type { KeyHandle } from '../crypto/protocol';
+
+/** Dentro de la app Android que tiene pantalla propia, se usa esa; si no, el formulario. */
+export function RecoverPage() {
+  const { t } = useTranslation();
+  const native = useNative();
+  const [form, setForm] = useState(false);
+  const showForm = useCallback(() => setForm(true), []);
+  if (native?.features.includes(NATIVE_ACCOUNT) && !form) {
+    return (
+      <NativeLogin access={{ mode: 'recover' }} title={t('recover.title')} onForm={showForm} />
+    );
+  }
+  return <RecoverForm />;
+}
 
 /**
  * Recuperación con la clave (§2.5): la RK se valida en el navegador, abre la MK, se elige una
  * contraseña nueva y se genera una RK nueva (la anterior ya se ha tecleado en este dispositivo).
  */
-export function RecoverPage() {
+function RecoverForm() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const auth = useAuth();

@@ -1101,6 +1101,77 @@ test('app nativa simulada: inicio de sesión en la app y entrega única de clave
   await ctx.close();
 });
 
+test('app nativa simulada: alta y recuperación en la app, con el formulario web de reserva', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await page.goto('/admin');
+  await page.getByRole('button', { name: 'Crear invitación' }).tap();
+  const inviteUrl = await page.getByTestId('one-time-link').inputValue();
+  const token = inviteUrl.split('#')[1]!;
+  const ctx = await phone(browser, { userAgent: NATIVE_UA });
+  await ctx.addInitScript(installFakeNative, {});
+  await ctx.addInitScript(() => {
+    const w = window as unknown as {
+      fersDriveNative: { postMessage: (raw: string) => void };
+      __fakeNative: { sent: unknown[] };
+      __fakeEmit: (d: unknown) => void;
+    };
+    const base = w.fersDriveNative.postMessage;
+    w.fersDriveNative.postMessage = (raw) => {
+      const msg = JSON.parse(raw) as { id: string; type: string };
+      const result =
+        msg.type === 'hello'
+          ? {
+              appVersion: '1.4.0',
+              platform: 'android',
+              features: ['save', 'native-login', 'native-account'],
+            }
+          : {};
+      if (msg.type === 'hello' || msg.type === 'account.open') {
+        w.__fakeNative.sent.push(msg);
+        setTimeout(() => w.__fakeEmit({ v: 1, id: msg.id, ok: true, result }), 5);
+      } else base(raw);
+    };
+  });
+  const p = await ctx.newPage();
+  const opened = async () => (await sentOf(p)).filter((m) => m.type === 'account.open').at(-1);
+  const dismiss = () =>
+    p.evaluate(() =>
+      (window as unknown as { __fakeEmit: (d: unknown) => void }).__fakeEmit({
+        v: 1,
+        type: 'event',
+        event: 'login.dismissed',
+      }),
+    );
+
+  // El token llega a la app y sale de la barra de direcciones; la página no pide la contraseña.
+  await p.goto(inviteUrl);
+  await expect.poll(opened).toMatchObject({ mode: 'invite', token });
+  await expect(p.getByTestId('native-login')).toBeVisible();
+  expect(p.url()).not.toContain(token);
+  await expect(p.getByLabel('Contraseña', { exact: true })).toHaveCount(0);
+  await shot(p, 'native-invite');
+  await expectTouchFriendly(p, 'alta en la app');
+  await expectNoHorizontalScroll(p, 'alta en la app');
+  // De vuelta al formulario, el enlace sigue sirviendo.
+  await dismiss();
+  await expect(p.getByLabel('Nombre de usuario')).toBeVisible();
+  await expect(p.getByLabel('Contraseña', { exact: true })).toBeVisible();
+
+  await p.goto('/recover');
+  await expect.poll(opened).toMatchObject({ mode: 'recover' });
+  expect(await opened()).not.toHaveProperty('token');
+  await dismiss();
+  await expect(p.getByLabel('Clave de recuperación')).toBeVisible();
+
+  // Un enlace mal copiado no llega a la app.
+  await p.goto('/setup#corto');
+  await expect(p.getByRole('alert')).toContainText('no es válido');
+  expect(await opened()).toBeUndefined();
+  await ctx.close();
+});
+
 test('app nativa simulada: el botón de actualizar cabe sin sesión en teléfonos estrechos', async ({
   browser,
 }) => {

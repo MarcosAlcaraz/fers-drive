@@ -50,7 +50,9 @@ import io.github.marcosalcaraz.fersdrive.AppController
 import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.core.ServerUrl
 import io.github.marcosalcaraz.fersdrive.login.LoginError
+import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import io.github.marcosalcaraz.fersdrive.login.LoginUi
+import io.github.marcosalcaraz.fersdrive.login.NativeLogin
 import io.github.marcosalcaraz.fersdrive.login.TurnstileBox
 import io.github.marcosalcaraz.fersdrive.login.TurnstileConfig
 import io.github.marcosalcaraz.fersdrive.login.TurnstilePage
@@ -61,9 +63,10 @@ import io.github.marcosalcaraz.fersdrive.login.TurnstilePage
  */
 @Composable
 fun LoginScreen(controller: AppController, accountId: String, ui: LoginUi) {
+    if (ui.mode != LoginMode.LOGIN) return AccountScreen(controller, accountId, ui)
     val account = controller.account(accountId) ?: return
     fun login() = controller.pool.get(accountId)?.login
-    var username by remember { mutableStateOf("") }
+    var username by remember(ui.username) { mutableStateOf(ui.username) }
     var password by remember { mutableStateOf("") }
     var remembered by remember { mutableStateOf(false) }
 
@@ -85,21 +88,16 @@ fun LoginScreen(controller: AppController, accountId: String, ui: LoginUi) {
             Text(stringResource(R.string.login_maintenance_admin))
         }
         if (ui.expired) Text(stringResource(R.string.login_expired))
+        ui.notice?.let { Text(noticeText(it), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         when (ui.step) {
             LoginUi.Step.CREDENTIALS -> Credentials(
                 ui, account.origin, username, { username = it }, password, { password = it }, remembered, { remembered = it },
                 onSubmit = { token -> login()?.submit(username, password, remembered, token) },
             )
             LoginUi.Step.TOTP -> key(ui.attempt) { Totp(ui.busy) { login()?.submitTotp(it) } }
-            LoginUi.Step.OPENING -> Working(R.string.login_opening)
+            else -> Working(R.string.login_opening)
         }
-        ui.error?.let {
-            Text(
-                errorText(it),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        }
+        ui.error?.let { ErrorLine(it) }
         if (!ui.ready && !ui.busy) {
             Button(onClick = { login()?.loadConfig() }) { Text(stringResource(R.string.retry)) }
         }
@@ -110,7 +108,7 @@ fun LoginScreen(controller: AppController, accountId: String, ui: LoginUi) {
                 TextButton(onClick = controller::showSwitcher) { Text(stringResource(R.string.accounts)) }
             }
             LoginUi.Step.TOTP -> TextButton(onClick = { login()?.restart() }) { Text(stringResource(R.string.back)) }
-            LoginUi.Step.OPENING -> Unit
+            else -> Unit
         }
     }
 }
@@ -164,16 +162,16 @@ private fun Credentials(
         Checkbox(checked = remembered, onCheckedChange = null)
         Text(stringResource(R.string.login_remember))
     }
-    ui.turnstile?.let { config -> key(ui.attempt) { Turnstile(origin, config) { token = it } } }
+    ui.turnstile?.let { config -> key(ui.attempt) { Turnstile(origin, config, ui.mode) { token = it } } }
     if (ui.busy) Working(R.string.login_working)
     else Button(onClick = submit, enabled = canSubmit) { Text(stringResource(R.string.login_submit)) }
 }
 
 @Composable
-private fun Turnstile(origin: String, config: TurnstileConfig, onToken: (String?) -> Unit) {
+internal fun Turnstile(origin: String, config: TurnstileConfig, mode: LoginMode, onToken: (String?) -> Unit) {
     val language = language()
     AndroidView(
-        factory = { ctx -> TurnstileBox(ctx, TurnstilePage(origin, config, language), origin, onToken) },
+        factory = { ctx -> TurnstileBox(ctx, TurnstilePage(origin, config, language, mode.turnstile), origin, onToken) },
         onRelease = { it.destroy() },
         modifier = Modifier.width(304.dp).height(74.dp),
     )
@@ -199,7 +197,7 @@ private fun Totp(busy: Boolean, onSubmit: (String) -> Unit) {
 }
 
 @Composable
-private fun Working(text: Int) {
+internal fun Working(text: Int) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         CircularProgressIndicator(Modifier.height(32.dp))
         Text(stringResource(text), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -207,7 +205,24 @@ private fun Working(text: Int) {
 }
 
 @Composable
-private fun language(): String = LocalConfiguration.current.locales[0].language
+internal fun language(): String = LocalConfiguration.current.locales[0].language
+
+@Composable
+internal fun ErrorLine(error: LoginError) = Text(
+    errorText(error),
+    color = MaterialTheme.colorScheme.error,
+    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+)
+
+/** Por qué se pide iniciar sesión después de un alta o una recuperación. */
+@Composable
+private fun noticeText(code: String): String = stringResource(
+    when (code) {
+        "account_ready" -> R.string.account_notice_ready
+        "identity_mismatch" -> R.string.login_error_identity
+        else -> R.string.account_notice_maybe
+    },
+)
 
 @Composable
 private fun errorText(e: LoginError): String {
@@ -231,6 +246,18 @@ private fun errorText(e: LoginError): String {
         "kdf_above_limit" -> stringResource(R.string.login_error_kdf_limit)
         "identity_mismatch" -> stringResource(R.string.login_error_identity)
         "handoff_failed" -> stringResource(R.string.login_error_handoff)
+        "invalid_link" -> stringResource(R.string.register_invalid_link)
+        "username_taken" -> stringResource(R.string.account_error_username_taken)
+        "conflict" -> stringResource(R.string.account_error_conflict)
+        "weak_password" -> stringResource(R.string.password_requirements, NativeLogin.MIN_LENGTH)
+        "strength_unavailable" -> stringResource(R.string.account_error_strength)
+        "group_mismatch" -> stringResource(R.string.recovery_group_mismatch)
+        "invalid_recovery" -> stringResource(R.string.account_error_recovery)
+        "invalid_recovery_key" -> stringResource(R.string.account_error_recovery_format)
+        "recovery_checksum" -> stringResource(R.string.account_error_recovery_checksum)
+        "recovery_expired" -> stringResource(R.string.account_error_recovery_expired)
+        "decrypt_failed" -> stringResource(R.string.account_error_decrypt)
+        "totp_required" -> stringResource(R.string.account_error_totp_required)
         else -> stringResource(R.string.login_error_generic)
     }
 }

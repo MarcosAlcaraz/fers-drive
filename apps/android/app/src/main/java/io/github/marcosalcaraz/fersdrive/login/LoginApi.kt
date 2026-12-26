@@ -119,11 +119,12 @@ class LoginHttp(private val origin: String, private val userAgent: String, overr
 
 class TurnstileConfig(val siteKey: String, /** Origen dedicado, o null si el widget va en el de la cuenta. */ val origin: String?)
 
-class Maintenance(private val es: String?, private val en: String?) {
+/** Texto del servidor en los dos idiomas. */
+class ServerText(private val es: String?, private val en: String?) {
     fun text(language: String): String? = if (language == "es") es ?: en else en ?: es
 }
 
-class LoginConfig(val turnstile: TurnstileConfig?, val maintenance: Maintenance?)
+class LoginConfig(val turnstile: TurnstileConfig?, val maintenance: ServerText?)
 
 /** Lo que devuelve `GET /api/me/keys` y hace falta para abrir y comprobar la identidad. */
 class ServerKeys(
@@ -136,6 +137,22 @@ class ServerKeys(
     val pkSig: ByteArray,
     val keyVersion: Long,
 )
+
+/** Enlace de invitación o de configuración (`POST /api/auth/link`). */
+class LinkInfo(
+    val kind: String,
+    /** Solo en configuración: la cuenta ya existe. */
+    val username: String?,
+    val userId: Id?,
+    val totpRequired: Boolean,
+    val noticeVersion: Int,
+    val notice: ServerText,
+)
+
+/** Secreto TOTP propuesto por el servidor. No es un `data class`: su `toString` no lo enseña. */
+class TotpSecret(val secret: String, val uri: String)
+
+class RecoveryStart(val token: String, val userId: Id, val wrappedMk: ByteArray)
 
 /** API de autenticación del servidor. Bloquea: siempre fuera del hilo principal. */
 class LoginApi(private val transport: LoginTransport) {
@@ -152,7 +169,7 @@ class LoginApi(private val transport: LoginTransport) {
         }
         val m = o.optJSONObject("maintenance")?.takeIf { it.optBoolean("active") }
         val text = m?.optJSONObject("message")
-        LoginConfig(turnstile, m?.let { Maintenance(text?.optStringOrNull("es"), text?.optStringOrNull("en")) })
+        LoginConfig(turnstile, m?.let { ServerText(text?.optStringOrNull("es"), text?.optStringOrNull("en")) })
     }
 
     fun prelogin(username: String): KdfParams =
@@ -195,6 +212,38 @@ class LoginApi(private val transport: LoginTransport) {
     fun sessionSecret(user: Id): ByteArray = call("POST", "/api/session/unlock", JSONObject()) { o ->
         if (Id.parse(o.getString("userId")) != user) throw LoginError("bad_response")
         o.b64("sessionSecret").also { if (it.size != 32) throw LoginError("bad_response") }
+    }
+
+    fun brandName(): String = call("GET", "/api/instance") { it.getJSONObject("brand").getString("name") }
+
+    fun link(token: String): LinkInfo = call("POST", "/api/auth/link", JSONObject().put("token", token)) { o ->
+        val notice = o.getJSONObject("notice")
+        LinkInfo(
+            kind = o.getString("kind"),
+            username = o.optStringOrNull("username"),
+            userId = o.optStringOrNull("userId")?.let(Id::parse),
+            totpRequired = o.getBoolean("totpRequired"),
+            noticeVersion = notice.getInt("version"),
+            notice = ServerText(notice.optStringOrNull("es"), notice.optStringOrNull("en")),
+        ).also { if (it.kind == "setup" && (it.userId == null || it.username == null)) throw LoginError("bad_response") }
+    }
+
+    fun setupTotp(token: String): TotpSecret = call("POST", "/api/auth/setup/totp", JSONObject().put("token", token)) { o ->
+        TotpSecret(o.getString("secret"), o.getString("uri"))
+    }
+
+    fun recoverStart(username: String, recAuth: ByteArray, code: String?, turnstile: String?): RecoveryStart {
+        val body = JSONObject().put("username", username).put("recAuth", encodeB64Url(recAuth))
+        if (code != null) body.put("totpCode", code)
+        if (turnstile != null) body.put("turnstile", turnstile)
+        return call("POST", "/api/auth/recover/start", body) { o ->
+            RecoveryStart(o.getString("token"), Id.parse(o.getString("userId")), o.b64("wrappedMkRec"))
+        }
+    }
+
+    /** Registro, configuración o fin de la recuperación: responden con la sesión ya abierta. */
+    fun complete(path: String, body: JSONObject) = call("POST", path, body) { o ->
+        if (o.getString("stage") != "full") throw LoginError("bad_response")
     }
 
     /** Cierra la sesión si la hay; los fallos no importan (caduca sola). */

@@ -83,6 +83,7 @@ Etiquetas HKDF-SHA256 con prefijo `fd/v1/`, salt vacío, contexto en `info`.
 4. Se muestra la RK; el usuario la descarga/imprime y confirma tecleando un grupo al azar. **No se envía nada antes**: cerrar la pestaña no consume la invitación.
 5. `POST /auth/register` en una transacción: token, username, salt, parámetros KDF, authKey, recAuth, wrapped_mk_pw, wrapped_mk_rec, pk_enc, pk_sign, sig, sk envueltas, nodo raíz. El servidor guarda argon2id(authKey), sha256(recAuth) y consume el token.
 - **Admin inicial**: la CLI crea el usuario `pending_setup` e imprime un enlace de configuración de un solo uso; mismo flujo + TOTP obligatorio antes de terminar. El servidor nunca genera claves de usuario.
+- **En la app Android**: los mismos pasos y el mismo material, generado en la app; la recuperación (§2.5) también. Después abre la cuenta con lo que devuelve el servidor, comprueba que la MK es la suya y la entrega al worker como en §2.2.
 
 ### 2.2 Login (con TOTP)
 1. `POST /auth/prelogin {username}` → `{salt, kdf}`. Usuario inexistente: salt `HMAC(server_secret, username)[:16]` y parámetros por defecto (no revela cuentas).

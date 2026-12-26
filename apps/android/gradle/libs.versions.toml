@@ -14,6 +14,8 @@ junit = "4.13.2"
 orgJson = "20261213"
 lazysodium = "5.2.0"
 jna = "5.19.1"
+javascriptengine = "1.1.1"
+zxing = "3.6.0"
 
 [libraries]
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
@@ -36,6 +38,8 @@ kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-t
 # libsodium 1.0.20 (Android y, solo en pruebas, escritorio); JNA la enlaza.
 lazysodium-android = { module = "com.goterl:lazysodium-android", version.ref = "lazysodium" }
 lazysodium-java = { module = "com.goterl:lazysodium-java", version.ref = "lazysodium" }
+androidx-javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "javascriptengine" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 
 [plugins]

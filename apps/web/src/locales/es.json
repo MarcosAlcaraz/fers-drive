@@ -1514,6 +1514,10 @@
       "opening": "Abriendo tu unidad…",
       "useForm": "Usar el formulario web",
       "open": "Iniciar sesión en la app"
+    },
+    "account": {
+      "explain": "Continúa en la pantalla de la app: ahí se escribe tu contraseña y se muestra tu clave de recuperación.",
+      "open": "Continuar en la app"
     }
   }
 }

@@ -23,10 +23,13 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.marcosalcaraz.fersdrive.files.SaveTargets
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
+import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import io.github.marcosalcaraz.fersdrive.ui.FersDriveTheme
 import io.github.marcosalcaraz.fersdrive.ui.MainScreen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity(), ActivityHost {
@@ -45,6 +48,10 @@ class MainActivity : AppCompatActivity(), ActivityHost {
             emptyList()
         }
         cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+    }
+
+    private val createKit = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
+        app.onKitDestination(it)
     }
 
     private var permissionResult: CompletableDeferred<Boolean>? = null
@@ -67,10 +74,13 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         })
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.settingsState.collect { s ->
+                combine(app.settingsState, app.logins) { s, logins ->
+                    // Alta, configuración y recuperación: claves y secretos a la vista de principio a fin.
+                    s to logins.values.any { it.mode != LoginMode.LOGIN }
+                }.distinctUntilChanged().collect { (s, secrets) ->
                     // Antes de Android 13 no hay forma de quitar solo la miniatura de Recientes:
                     // con el bloqueo activo se usa FLAG_SECURE (también impide capturas).
-                    val secure = s.flagSecure || (Build.VERSION.SDK_INT < 33 && app.lock.enabled())
+                    val secure = secrets || s.flagSecure || (Build.VERSION.SDK_INT < 33 && app.lock.enabled())
                     if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     // Con el bloqueo activo, la miniatura de Recientes no enseña contenido.
@@ -175,6 +185,15 @@ class MainActivity : AppCompatActivity(), ActivityHost {
             fileCallback = null
             false
         }
+    }
+
+    override fun createTextDocument(name: String): Boolean = try {
+        createKit.launch(name)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
     }
 
     override suspend fun requestPermission(permission: String): Boolean {

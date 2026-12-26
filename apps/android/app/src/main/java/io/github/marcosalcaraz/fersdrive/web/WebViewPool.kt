@@ -8,7 +8,7 @@ import io.github.marcosalcaraz.fersdrive.account.Account
 /**
  * WebViews vivos, como mucho [MAX_LIVE] (LRU). Cambiar a una cuenta con WebView vivo es
  * instantáneo; las demás se recrean al volver (su sesión sigue en su perfil). Nunca se expulsa la
- * cuenta activa ni una con una subida en curso.
+ * cuenta activa ni una con una subida o un alta en curso.
  */
 class WebViewPool(private val controller: AppController) {
     companion object {
@@ -32,7 +32,7 @@ class WebViewPool(private val controller: AppController) {
 
     private fun trim(keep: String) {
         while (live.size > MAX_LIVE) {
-            val victim = live.entries.firstOrNull { it.key != keep && !it.value.uploading } ?: return
+            val victim = live.entries.firstOrNull { it.key != keep && !it.value.uploading && !it.value.creatingAccount } ?: return
             live.remove(victim.key)
             victim.value.destroy()
         }

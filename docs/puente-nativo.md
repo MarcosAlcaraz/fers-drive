@@ -39,10 +39,11 @@ La web espera respuesta a estas peticiones, como mucho **8 a la vez**. Cada una 
 | `incoming.read` | `token`, `offset`, `length` (≤ 524 288) | `{ dataB64: string, eof: boolean }` |
 | `external.open` | `url` (https, ≤ 2048) | cualquiera |
 | `login.open` | `expired`: boolean | cualquiera |
+| `account.open` | `mode`: `invite` \| `setup` \| `recover`; `token` del enlace (43 caracteres) solo en `invite` y `setup` | cualquiera, o `not_available` |
 | `login.claim` | `nonce`, `pk` (32 bytes en base64url sin relleno, 43 caracteres) | `{ sealed: string }` (212 bytes en base64url, 283 caracteres) o `no_handoff` |
 | `login.finish` | `nonce`, `ok: true` | cualquiera, o `no_handoff` si la app ya había anulado la entrega |
 
-`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Las funciones opcionales se anuncian ahí: `update` (evento `update.available` y petición `update.open`, que la web solo envía tras recibir el evento) y `native-login` (los mensajes `login.*`; sin ella la web muestra su formulario).
+`features` es informativo en la versión 1: la web no exige ningún valor concreto; toda app que responda `hello` con `v: 1` debe implementar todos los mensajes de este documento. Las funciones opcionales se anuncian ahí: `update` (evento `update.available` y petición `update.open`, que la web solo envía tras recibir el evento) y `native-login` (los mensajes `login.*`; sin ella la web muestra su formulario) y `native-account` (`account.open`; requiere `native-login`).
 
 ### Avisos sin respuesta
 
@@ -98,6 +99,8 @@ Solo si la app anuncia `native-login`.
 3. La web pide `/api/me/keys`, el worker genera un par X25519 efímero y la web envía `login.claim` con su clave pública. La app responde **una sola vez** con la clave maestra sellada; cualquier intento que no corresponda anula la entrega y cierra la sesión.
 4. El worker abre la caja, comprueba nonce, clave, origen y usuario, y que las claves de identidad del servidor cuadran (formato en [criptografia.md](criptografia.md) §2.2). Después guarda la sesión del dispositivo como en un inicio de sesión web.
 5. `login.finish` con `ok: true` es una petición: la web solo da la sesión por abierta si la app responde `ok`; si la app ya la había anulado responde `no_handoff` y la web la cierra. Con `ok: false`, o sin él a los 60 segundos, no queda sesión: la web y la app la cierran, cada una por su lado.
+
+Con `native-account`, las páginas `/invite`, `/setup` y `/recover` hacen lo mismo con `account.open` en lugar de `login.open`. La web se queda con el token del enlace para poder mostrar su formulario si llega `login.dismissed`. Si la cuenta se creó pero la entrega falló, la app abre `/login` por su cuenta.
 
 La web no puede pedir claves en ningún otro momento: sin un `login.completed` reciente, `login.claim` responde `no_handoff`.
 

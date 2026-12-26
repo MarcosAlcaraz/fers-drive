@@ -121,6 +121,9 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
+    // Medidor de contraseñas de la web en un proceso aislado; QR del alta de TOTP.
+    implementation(libs.androidx.javascriptengine)
+    implementation(libs.zxing.core)
     // JNA para Android va en su AAR; el JAR que arrastra lazysodium es el de escritorio.
     implementation(libs.lazysodium.android) { exclude(group = "net.java.dev.jna") }
     implementation(variantOf(libs.jna) { artifactType("aar") })

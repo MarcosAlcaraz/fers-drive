@@ -1,5 +1,6 @@
 package io.github.marcosalcaraz.fersdrive.bridge
 
+import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -75,6 +76,8 @@ object BridgeProtocol {
         data class IncomingDone(override val id: String, val batch: String) : Request
         data class ExternalOpen(override val id: String, val url: String) : Request
         data class LoginOpen(override val id: String, val expired: Boolean) : Request
+        /** Sin `data class`: el enlace no debe acabar en un registro. */
+        class AccountOpen(override val id: String, val mode: LoginMode, val token: String?) : Request
         class LoginClaim(override val id: String, val nonce: ByteArray, val pk: ByteArray) : Request
         class LoginFinish(override val id: String, val nonce: ByteArray, val ok: Boolean) : Request
     }
@@ -103,9 +106,11 @@ object BridgeProtocol {
         "incoming.done" to setOf("batch"),
         "external.open" to setOf("url"),
         "login.open" to setOf("expired"),
+        "account.open" to setOf("mode", "token"),
         "login.claim" to setOf("nonce", "pk"),
         "login.finish" to setOf("nonce", "ok"),
     )
+    private val LINK_TOKEN = Regex("^[A-Za-z0-9_-]{43}$")
     private val ENVELOPE = setOf("v", "id", "type")
 
     fun parse(raw: String?): Parsed {
@@ -228,6 +233,17 @@ object BridgeProtocol {
             Request.ExternalOpen(id, url)
         }
         "login.open" -> Request.LoginOpen(id, bool(o, "expired"))
+        "account.open" -> {
+            val mode = when (str(o, "mode", 16)) {
+                "invite" -> LoginMode.INVITE
+                "setup" -> LoginMode.SETUP
+                "recover" -> LoginMode.RECOVER
+                else -> throw Invalid()
+            }
+            val token = if (mode == LoginMode.RECOVER) null else str(o, "token", 43).also { if (!LINK_TOKEN.matches(it)) throw Invalid() }
+            if (token == null && o.has("token")) throw Invalid()
+            Request.AccountOpen(id, mode, token)
+        }
         "login.claim" -> Request.LoginClaim(id, key(o, "nonce"), key(o, "pk"))
         "login.finish" -> Request.LoginFinish(id, key(o, "nonce"), bool(o, "ok"))
         else -> throw Invalid("unknown_type")

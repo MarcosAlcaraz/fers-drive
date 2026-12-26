@@ -9,5 +9,5 @@
     "noEmit": true,
     "types": ["node", "vite/client", "vite-plugin-pwa/client", "@testing-library/jest-dom/vitest"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "vite.config.ts", "vite.strength.config.ts"]
 }

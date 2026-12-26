@@ -22,7 +22,10 @@ import io.github.marcosalcaraz.fersdrive.core.ServerProbe
 import io.github.marcosalcaraz.fersdrive.files.IncomingShares
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
 import io.github.marcosalcaraz.fersdrive.login.KeyVault
+import io.github.marcosalcaraz.fersdrive.login.LoginMode
 import io.github.marcosalcaraz.fersdrive.login.LoginUi
+import io.github.marcosalcaraz.fersdrive.login.PasswordStrength
+import io.github.marcosalcaraz.fersdrive.login.ShownKey
 import io.github.marcosalcaraz.fersdrive.login.SignedIn
 import io.github.marcosalcaraz.fersdrive.settings.AppSettings
 import io.github.marcosalcaraz.fersdrive.update.UpdateChecker
@@ -51,6 +54,8 @@ import java.security.SecureRandom
 
 /** Lo que solo puede hacer la actividad visible (selectores, permisos, chooser). */
 interface ActivityHost {
+    /** Selector del sistema para crear un documento; responde en [AppController.onKitDestination]. */
+    fun createTextDocument(name: String): Boolean
     fun launchFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     suspend fun requestPermission(permission: String): Boolean
     fun startActivitySafely(intent: Intent): Boolean
@@ -100,6 +105,8 @@ class AppController(val app: Application) {
     /** Inicios de sesión nativos abiertos, por cuenta. */
     private val _logins = MutableStateFlow<Map<String, LoginUi>>(emptyMap())
     val logins = _logins.asStateFlow()
+
+    val strength = PasswordStrength(app, Dispatchers.IO)
 
     private val vault = KeyVault(File(app.filesDir, "keys"))
     /** Las claves guardadas se tocan en orden: un borrado nunca adelanta a una escritura anterior. */
@@ -161,7 +168,7 @@ class AppController(val app: Application) {
         deliverIncoming(id)
     }
 
-    suspend fun addAccount(origin: String, label: String, info: ServerProbe.Info): String {
+    suspend fun addAccount(origin: String, label: String, info: ServerProbe.Info, startPath: String? = null): String {
         val now = System.currentTimeMillis()
         val id = ByteArray(16).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
         val acc = Account(
@@ -175,11 +182,17 @@ class AppController(val app: Application) {
         )
         settings.updateAccounts { it + acc }
         _accounts.value = (_accounts.value.filterNot { it.id == id }) + acc
+        if (startPath != null) startPaths[id] = startPath
         // Un lote compartido antes de tener cuentas va a la primera.
         incoming.unassigned().forEach { it.accountId = id }
         switchTo(id)
         return id
     }
+
+    /** Página con la que se abre una cuenta recién añadida (enlace de alta); solo en memoria. */
+    private val startPaths = HashMap<String, String>()
+
+    fun takeStartPath(id: String): String? = startPaths.remove(id)
 
     fun renameAccount(id: String, label: String) = scope.launch {
         val clean = label.trim().take(BridgeProtocol.MAX_LABEL)
@@ -322,6 +335,58 @@ class AppController(val app: Application) {
 
     fun showLogin(id: String, ui: LoginUi?) {
         _logins.value = if (ui == null) _logins.value - id else _logins.value + (id to ui)
+        // Sin ninguna pantalla que lo use, el medidor (y lo que hubiera en su memoria) se cierra.
+        if (_logins.value.values.none { it.mode != LoginMode.LOGIN }) scope.launch { strength.close() }
+    }
+
+    private class Kit(val account: String, val key: ShownKey, val text: String)
+    private var kit: Kit? = null
+
+    /** Guarda el kit de emergencia donde elija el usuario. */
+    fun saveKit(id: String, key: ShownKey, text: String) {
+        kit = Kit(id, key, text)
+        if (host?.get()?.createTextDocument(key.fileName) != true) {
+            kit = null
+            toast(app.getString(R.string.recovery_save_failed))
+        }
+    }
+
+    /**
+     * Destino elegido (o null). Solo se escribe si esa clave sigue en pantalla: si el intento se
+     * anuló o el proceso se reinició, el documento vacío que creó el selector se borra.
+     */
+    fun onKitDestination(uri: Uri?) {
+        val k = kit
+        kit = null
+        if (uri == null) return
+        val text = k?.takeIf { logins.value[it.account]?.key === it.key }?.text
+        scope.launch {
+            val saved = text != null && withContext(Dispatchers.IO) {
+                try {
+                    val out = app.contentResolver.openOutputStream(uri, "wt") ?: return@withContext false
+                    out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (!saved) withContext(Dispatchers.IO) {
+                try {
+                    android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri)
+                } catch (_: Exception) {
+                }
+            }
+            toast(app.getString(if (saved) R.string.recovery_saved_file else R.string.recovery_save_failed))
+        }
+    }
+
+    /** Copia un secreto marcado como tal: Android 13+ no lo enseña en la vista previa. */
+    fun copySecret(text: String) {
+        val clip = android.content.ClipData.newPlainText("", text)
+        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        app.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+        // Desde Android 13 lo confirma el sistema.
+        if (android.os.Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
     }
 
     suspend fun sealKeys(account: Account, user: SignedIn): ByteArray? =
@@ -373,12 +438,7 @@ class AppController(val app: Application) {
             return true
         }
         val session = pool.get(_activeId.value ?: return false) ?: return false
-        session.login.ui?.let { ui ->
-            // Desde el código TOTP se vuelve a la contraseña; desde ahí se sale de la app.
-            if (ui.step != LoginUi.Step.TOTP) return false
-            session.login.restart()
-            return true
-        }
+        if (session.login.ui != null) return session.login.back()
         val wv = session.webView
         if (wv.canGoBack()) {
             wv.goBack()

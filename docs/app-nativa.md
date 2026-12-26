@@ -19,7 +19,7 @@ Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual
 | **1. Cifrado, inicio de sesión y desbloqueo** | 1a, 1b y 1c (abajo) | Todo lo demás |
 | **2. Explorador** | Carpetas, búsqueda, subidas y descargas: el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
 | **3. Vista previa** | Fotos, vídeo, PDF y texto | Compartir, papelera, versiones, ajustes, administración |
-| **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera, versiones y ajustes | Administración |
+| **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera, versiones y ajustes (con el cambio de contraseña) | Administración |
 | **5. Administración** | Panel de administración | Solo la comprobación de Turnstile |
 | **6. Extras** | Sin conexión y copia automática de fotos | Solo la comprobación de Turnstile |
 
@@ -37,9 +37,13 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 - El formulario web sigue disponible siempre, y es el único en servidores anteriores.
 - Quien ya tenga la sesión abierta en la web la conserva; la app le pedirá la contraseña una vez cuando la fase 2 necesite claves nativas.
 
-### 1c. Registro, configuración y recuperación
+### 1c. Registro, configuración y recuperación (hecho; falta probarlo en teléfonos)
 
-Alta con invitación, primera configuración, clave de recuperación (mostrar, confirmar y guardar), recuperación y cambio de contraseña.
+- Alta con invitación, primera configuración (con TOTP obligatorio para el admin) y recuperación en pantallas nativas, con los pasos y textos de la web. Nada se envía hasta que el usuario confirma su clave de recuperación.
+- Usan la misma entrega única de claves que el inicio de sesión. La página web correspondiente queda de reserva.
+- La regla de contraseñas es la de la web, con su mismo código dentro de la APK.
+- El enlace de invitación se pega en «Añadir servidor».
+- **El cambio de contraseña pasa a la fase 4**, con los ajustes: ocurre con la cuenta ya abierta en la web, que tiene las claves, y una pantalla nativa suelta exigiría otro intercambio de claves que se tiraría al hacer los ajustes nativos. Mientras tanto sigue en los ajustes de la web.
 
 ## Decisiones
 
