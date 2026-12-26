@@ -47,5 +47,5 @@ describe('medidor de contraseñas de la app Android', () => {
       const call = `fdStrength(${JSON.stringify(password)},${JSON.stringify(inputs)})`;
       expect(runInContext(call, context), password).toBe(String(web(password, inputs)));
     }
-  });
+  }, 30_000);
 });

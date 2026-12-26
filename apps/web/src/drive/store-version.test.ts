@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Servidor falso: qué versión da por vigente y cuál dice el árbol en la siguiente sincronización. */
 const server = { current: 'v1', tree: 'v1', syncs: 0, copies: [] as Record<string, unknown>[] };
+/** Sincronizaciones reales en curso (`/api/sync`), para la prueba de concurrencia. */
+const pages: { since: string; reply: (since: number) => void }[] = [];
+let epochs: unknown[] = [];
 let onCopy: () => void = () => undefined;
 
 vi.mock('../api', async (original) => {
@@ -15,6 +18,14 @@ vi.mock('../api', async (original) => {
         return Promise.resolve([
           { id: server.current, current: true, blobId: 'b', wrappedCvk: 'AA', encVmeta: 'AA' },
         ]);
+      }
+      if (path.startsWith('/api/sync')) {
+        return new Promise((resolve) =>
+          pages.push({
+            since: new URL(path, 'http://x').searchParams.get('since')!,
+            reply: (nextSince) => resolve({ nodes: [], tombstones: [], nextSince, hasMore: false }),
+          }),
+        );
       }
       return Promise.reject(new api.ApiError(404, 'not_found'));
     },
@@ -32,6 +43,7 @@ vi.mock('../api', async (original) => {
 vi.mock('../crypto/instance', () => ({
   getCrypto: () => ({
     call: (method: string, args: Record<string, unknown>) => {
+      if (method === 'unwrapContentKey') epochs.push(args.epoch);
       if (method === 'unwrapContentKey') return Promise.resolve({ cvk: `cvk-${args.versionId}` });
       if (method === 'createChildNode') {
         return Promise.resolve({
@@ -80,6 +92,28 @@ function makeStore() {
 beforeEach(() => {
   Object.assign(server, { current: 'v1', tree: 'v1', syncs: 0, copies: [] });
   onCopy = () => undefined;
+  pages.length = 0;
+  epochs = [];
+});
+
+describe('sincronizaciones a la vez', () => {
+  it('van de una en una y las que esperan comparten la siguiente', async () => {
+    const store = new DriveStore();
+    store.rootId = 'r';
+    store.syncShared = () => Promise.resolve();
+    const first = store.sync();
+    const rest = [store.sync(), store.sync(), store.sync()];
+    await vi.waitFor(() => expect(pages).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pages).toHaveLength(1);
+    pages[0]!.reply(5);
+    await first;
+    await vi.waitFor(() => expect(pages).toHaveLength(2));
+    expect(pages[1]!.since).toBe('5');
+    pages[1]!.reply(9);
+    await Promise.all(rest);
+    expect(pages).toHaveLength(2);
+  });
 });
 
 describe('versión vigente', () => {
@@ -117,6 +151,17 @@ describe('copiar', () => {
     expect(server.copies.map((c) => c.sourceVersionId)).toEqual(['v1', 'v2']);
     // Ids nuevos en cada intento.
     expect(server.copies[0]!.versionId).not.toBe(server.copies[1]!.versionId);
+  });
+
+  it('con la epoch de después de sincronizar', async () => {
+    Object.assign(server, { current: 'v2', tree: 'v2' });
+    const store = makeStore();
+    store.sync = () => {
+      store.nodes.set('f', { ...file('f'), currentVersionId: 'v2', keyEpoch: 3 });
+      return Promise.resolve();
+    };
+    await store.copy('f', 'r', 'copia');
+    expect(epochs).toEqual([3]);
   });
 
   it('si no para de cambiar, falla sin insistir', async () => {
