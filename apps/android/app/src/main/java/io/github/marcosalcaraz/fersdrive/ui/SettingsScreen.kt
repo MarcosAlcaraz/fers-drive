@@ -131,7 +131,7 @@ fun SettingsScreen(controller: AppController) {
 
         Section(stringResource(R.string.settings_explorer))
         SwitchRow(stringResource(R.string.explorer_setting), stringResource(R.string.explorer_setting_help), s.nativeExplorer) { v ->
-            scope.launch { controller.settings.setNativeExplorer(v) }
+            controller.setNativeExplorer(v)
         }
         if (s.nativeExplorer) ForgetFloors(controller)
 

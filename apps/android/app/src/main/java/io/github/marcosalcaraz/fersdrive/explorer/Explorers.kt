@@ -10,6 +10,7 @@ import io.github.marcosalcaraz.fersdrive.account.Account
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.files.PhoneFiles
+import io.github.marcosalcaraz.fersdrive.files.PhotoRenderer
 import io.github.marcosalcaraz.fersdrive.files.SaveTarget
 import io.github.marcosalcaraz.fersdrive.files.SaveTargets
 import io.github.marcosalcaraz.fersdrive.login.CookieJar
@@ -30,6 +31,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -56,6 +59,11 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     /** Cola de subidas de cada cuenta, cifrada con sus claves. */
     private val queues = SessionFiles(AccountFiles(File(controller.app.filesDir, "uploads")))
     val phone = PhoneFiles(controller.app)
+
+    /** Copia del árbol, actividad y miniaturas de cada cuenta. No sobreviven a la sesión. */
+    private val trees = TreeCache(AccountFiles(File(controller.app.filesDir, "trees")))
+    private val recents = SessionFiles(AccountFiles(File(controller.app.filesDir, "recents")))
+    private val thumbs = ThumbFiles(File(controller.app.cacheDir, "thumbs"))
 
     /** Aparte de los demás: otra app puede dejar bloqueados estos hilos. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -148,10 +156,33 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         close(id, forget = true)
         // Desde ya no vale ningún guardado de la sesión que se va.
         queues.forget(id)
+        forgetCopies(listOf(id))
         controller.scope.launch {
             withContext(vaultIo) { queues.purge(id) }
             releaseUnused()
         }
+    }
+
+    /** Lo que hay en el teléfono solo para ver más deprisa. */
+    private fun forgetCopies(ids: Collection<String>) {
+        for (id in ids) {
+            trees.forget(id)
+            recents.forget(id)
+            thumbs.forget(id)
+        }
+        controller.scope.launch(vaultIo) {
+            for (id in ids) {
+                trees.purge(id)
+                recents.purge(id)
+                thumbs.purge(id)
+            }
+        }
+    }
+
+    /** El usuario apagó el explorador. */
+    fun turnedOff() {
+        live.keys.toList().forEach { close(it) }
+        forgetCopies(controller.accounts.value.map { it.id })
     }
 
     private var sweeping: Job? = null
@@ -182,12 +213,13 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     /** La app vuelve a verse. */
     fun resumed() = live.values.forEach { it.explorer.resumed() }
 
-    /** El explorador de la cuenta, si se abre sin pedir nada; espera al desbloqueo. */
+    /** El explorador de la cuenta, si se abre sin pedir nada y con conexión; espera al desbloqueo. */
     suspend fun ready(id: String): Explorer? {
         controller.lock.locked.first { !it }
         ensure()
         val e = _open.value[id] ?: return null
-        return e.takeIf { e.ui.map { it.step }.first { it != Step.OPENING } == Step.READY }
+        // Con la copia a la vista aún se están abriendo las claves.
+        return e.takeIf { e.ui.first { it.step != Step.OPENING && (it.step != Step.READY || it.open || it.error != null) }.run { step == Step.READY && open } }
     }
 
     fun keysStored(id: String) {
@@ -198,6 +230,9 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     suspend fun retain(ids: Set<String>) {
         floors.retain(ids)
         queues.retain(ids)
+        trees.retain(ids)
+        recents.retain(ids)
+        thumbs.retain(ids)
         withContext(Dispatchers.Main) { releaseUnused() }
     }
 
@@ -323,6 +358,27 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         override suspend fun saveUploads(sealed: ByteArray?) = withContext(vaultIo) { queues.save(account.id, generation, sealed) }
         override fun source(ref: String) = phone.source(ref)
         override fun sweep() = releaseUnused()
+
+        private val treeGeneration = trees.open(account.id)
+        private val recentsGeneration = recents.open(account.id)
+        private val thumbsGeneration = thumbs.open(account.id)
+        override fun loadTree() = trees.load(account.id, treeGeneration, account.origin, session)
+        override fun saveTree(s: Snapshot) {
+            trees.save(account.id, treeGeneration, account.origin, session, s)
+        }
+        override suspend fun loadRecents() = withContext(vaultIo) {
+            try {
+                recents.load(account.id, recentsGeneration)
+            } catch (_: IOException) {
+                null
+            }
+        }
+        override suspend fun saveRecents(sealed: ByteArray) {
+            withContext(vaultIo) { recents.save(account.id, recentsGeneration, sealed) }
+        }
+        override fun loadThumb(version: Id) = thumbs.get(account.id, thumbsGeneration, version)
+        override fun saveThumb(version: Id, sealed: ByteArray) = thumbs.put(account.id, thumbsGeneration, version, sealed)
+        override fun render(open: () -> InputStream) = PhotoRenderer.render(open)
     }
 
     private inner class Sink(val target: SaveTarget, val mode: SaveMode, val mime: String) : FileSink {

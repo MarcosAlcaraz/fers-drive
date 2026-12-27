@@ -67,7 +67,7 @@ class Recents {
         fun bucket(at: Long, now: Long, zone: ZoneId): Bucket {
             fun day(t: Long) = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
             return when {
-                at >= now || day(at) == day(now) -> Bucket.TODAY
+                day(at) == day(now) -> Bucket.TODAY
                 now - at < 7 * DAY -> Bucket.WEEK
                 now - at < 31 * DAY -> Bucket.MONTH
                 else -> Bucket.EARLIER

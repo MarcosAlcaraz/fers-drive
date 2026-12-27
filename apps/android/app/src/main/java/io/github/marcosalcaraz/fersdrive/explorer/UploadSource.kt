@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
+import java.io.InputStream
 
 /** Lo que identifica el contenido de un archivo del teléfono sin leerlo. */
 data class SourceInfo(
@@ -118,6 +119,29 @@ interface SourceReader : Closeable {
 
     /** ¿Acaba el archivo justo en [size]? */
     fun endsAt(size: Long): Boolean
+}
+
+/** El archivo entero desde el principio, para quien solo sabe leer seguido. */
+class SourceStream(private val reader: SourceReader, private val size: Long) : InputStream() {
+    private var at = 0L
+
+    override fun read(): Int {
+        val one = ByteArray(1)
+        return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        val n = minOf(len.toLong(), size - at, 64L * 1024).toInt()
+        if (n <= 0) return -1
+        val part = if (off == 0) b else ByteArray(n)
+        reader.read(at, part, n)
+        if (off != 0) part.copyInto(b, off, 0, n)
+        at += n
+        return n
+    }
+
+    override fun close() = reader.close()
 }
 
 /** Un archivo elegido, con las carpetas desde la que se eligió. */

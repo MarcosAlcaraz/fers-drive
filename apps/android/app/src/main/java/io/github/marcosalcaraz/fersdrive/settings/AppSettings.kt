@@ -25,7 +25,7 @@ data class Settings(
     val flagSecure: Boolean = false,
     /** Buscar versiones nuevas de la app en GitHub. */
     val updateCheck: Boolean = true,
-    /** «Explorador nativo (en pruebas)». */
+    /** Explorador nativo. Hasta leer los ajustes, apagado: quien lo apagó no debe verlo ni un momento. */
     val nativeExplorer: Boolean = false,
     val explorerGrid: Boolean = false,
     val explorerSort: Sort = Sort(),
@@ -33,6 +33,9 @@ data class Settings(
     companion object {
         const val NEVER = -1
         val TIMEOUTS = listOf(1, 5, 15, NEVER)
+
+        /** Encendido salvo para quien lo apagó expresamente; [stored] es null si nunca se tocó. */
+        fun nativeExplorer(stored: Boolean?): Boolean = stored ?: true
     }
 }
 
@@ -60,7 +63,7 @@ class AppSettings(private val context: Context) {
         lockTimeoutMinutes = p[K.lockTimeout]?.takeIf { it in Settings.TIMEOUTS } ?: 5,
         flagSecure = p[K.flagSecure] ?: false,
         updateCheck = p[K.updateCheck] ?: true,
-        nativeExplorer = p[K.nativeExplorer] ?: false,
+        nativeExplorer = Settings.nativeExplorer(p[K.nativeExplorer]),
         explorerGrid = p[K.explorerGrid] ?: false,
         explorerSort = Sort.parse(p[K.explorerSort]),
     )

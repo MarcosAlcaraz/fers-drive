@@ -109,7 +109,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     /** Hay claves: lo que se enseña se descifra ahora. */
     val unlocked get() = mk != null
 
-    /** Sincronizado entero en esta sesión, con el llavero leído. Sin esto no se escribe nada. */
+    /** Sincronizado en esta sesión, tras pedir el llavero. Sin esto no se abre ni se escribe nada. */
     var synced = true
 
     /** NK abierta: solo vale con los mismos campos de su nodo y la misma NK del padre, o el mismo grant. */
@@ -348,8 +348,8 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
 
     // --- Claves ----------------------------------------------------------------------------
 
-    /** Sin claves, o con lo recibido aún por comprobar: solo se enseña lo de la copia. */
-    private fun hinted(n: DriveNode) = mk == null || n.foreign && !trusted
+    /** Sin claves, sin sincronizar o con lo recibido aún por comprobar: solo se enseña lo de la copia. */
+    private fun hinted(n: DriveNode) = mk == null || !synced || n.foreign && !trusted
 
     /** La parte de la cadena que abre la clave: hasta mi raíz, o hasta el grant más cercano. */
     private fun opening(chain: List<DriveNode>): List<DriveNode> {

@@ -210,6 +210,15 @@ class AppController(val app: Application) {
         fullscreen.enter(id, view, allowed, onHidden)
     }
 
+    fun setNativeExplorer(on: Boolean) = scope.launch {
+        settings.setNativeExplorer(on)
+        if (!on) {
+            // Que ya esté cerrado cuando se borre lo suyo.
+            settingsState.first { !it.nativeExplorer }
+            explorers.turnedOff()
+        }
+    }
+
     // --- Cuentas ---------------------------------------------------------------------------
 
     fun account(id: String?): Account? = accounts.value.firstOrNull { it.id == id }

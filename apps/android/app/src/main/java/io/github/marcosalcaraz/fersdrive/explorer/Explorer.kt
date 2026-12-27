@@ -3,7 +3,9 @@ package io.github.marcosalcaraz.fersdrive.explorer
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
 import io.github.marcosalcaraz.fersdrive.crypto.ContentKeys
 import io.github.marcosalcaraz.fersdrive.crypto.CryptoError
+import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.LocalPurpose
 import io.github.marcosalcaraz.fersdrive.crypto.derivePasswordKeys
 import io.github.marcosalcaraz.fersdrive.crypto.memzero
 import io.github.marcosalcaraz.fersdrive.login.AccountKeys
@@ -30,6 +32,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.InputStream
+import java.time.ZoneId
 
 /** Lo que el explorador necesita de la app. Salvo que se diga otra cosa, desde el hilo principal. */
 interface ExplorerHost {
@@ -79,6 +83,28 @@ interface ExplorerHost {
 
     /** Quizá haya permisos de lectura que ya no usa ninguna cola. */
     fun sweep()
+
+    // --- Copias en el teléfono -------------------------------------------------------------
+
+    /** Lo último sincronizado con esta sesión, o null. Bloquea: fuera del hilo principal. */
+    fun loadTree(): Snapshot?
+
+    /** Bloquea: fuera del hilo principal. */
+    fun saveTree(s: Snapshot)
+
+    /** Actividad reciente, cifrada, o null si no hay o no se puede leer. */
+    suspend fun loadRecents(): ByteArray?
+    suspend fun saveRecents(sealed: ByteArray)
+
+    /** Miniatura guardada, cifrada tal como la dio el servidor. Bloquean: fuera del hilo principal. */
+    fun loadThumb(version: Id): ByteArray?
+    fun saveThumb(version: Id, sealed: ByteArray)
+
+    /**
+     * Miniatura y vista previa de una foto, sin metadatos, o null si no se puede decodificar con los topes de
+     * [Derivatives]. [open] da el archivo desde el principio cada vez. Bloquea: fuera del hilo principal.
+     */
+    fun render(open: () -> InputStream): Map<DerivativeKind, ByteArray>?
 }
 
 enum class Step {
@@ -99,24 +125,50 @@ class Crumb(val id: Id, val name: NodeName)
 
 enum class FolderState { LOADING, READY, MISSING, ROLLBACK, UNREADABLE }
 
+/** Lo que se está viendo. */
+sealed interface Place {
+    data class Folder(val id: Id) : Place
+}
+
+enum class Section : Place { SHARED, RECENT, STARRED, SEARCH }
+
 data class ExplorerUi(
     val step: Step = Step.OPENING,
     val busy: Boolean = false,
     /** De abrir o desbloquear; con la unidad a la vista, de la última actualización. */
     val error: LoginError? = null,
-    val folder: Id? = null,
+    val place: Place? = null,
     val state: FolderState = FolderState.LOADING,
-    /** De la carpeta de «Mi unidad» (sin incluirla) a la actual. */
+    /** De la carpeta de «Mi unidad» (sin incluirla), o de la raíz recibida, a la actual. */
     val crumbs: List<Crumb> = emptyList(),
     val rows: List<Row> = emptyList(),
     val refreshing: Boolean = false,
     val sort: Sort = Sort(),
     /** `keyring_*`: el llavero no es de fiar; lo propio se sigue leyendo. */
     val keyringError: String? = null,
-)
+    /** Claves abiertas. Sin ellas solo se ve la copia del teléfono. */
+    val open: Boolean = false,
+    /** Sincronizado en esta sesión: antes no se cambia ni se descarga nada. */
+    val synced: Boolean = false,
+    /** La carpeta es de otra persona. */
+    val foreign: Boolean = false,
+    /** Se puede añadir algo a esta carpeta. */
+    val canAdd: Boolean = false,
+    val query: SearchQuery = SearchQuery(),
+    /** Coincidencias en total; en [rows] van las mejores. */
+    val found: Int = 0,
+    /** Elementos cuyo nombre aún no se ha podido mirar. */
+    val unread: Int = 0,
+    /** Grants recibidos de alguien sin aceptar y de alguien cuyas claves cambiaron. */
+    val sharesPending: Int = 0,
+    val sharesBlocked: Int = 0,
+    val sharedError: String? = null,
+) {
+    val folder get() = (place as? Place.Folder)?.id
+}
 
 /** Una carpeta en el selector de destino. */
-class Browsed(val state: FolderState, val folder: Id, val crumbs: List<Crumb>, val folders: List<Row>)
+class Browsed(val state: FolderState, val folder: Id, val crumbs: List<Crumb>, val folders: List<Row>, val foreign: Boolean, val canAdd: Boolean)
 
 /** Lo que hay en marcha, para el servicio en primer plano. */
 data class Activity(val uploading: Boolean, val downloading: Boolean, val done: Long, val total: Long) {
@@ -162,21 +214,25 @@ class Explorer(
     val metas = _metas.asStateFlow()
     private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
     val transfers = _transfers.asStateFlow()
+    private val _thumbs = MutableStateFlow<Map<MetaKey, Thumb>>(emptyMap())
+    val thumbs = _thumbs.asStateFlow()
 
     @Volatile private var closed = false
     @Volatile private var tree: DriveTree? = null
     var rootId: Id? = null
         private set
-    private val stack = ArrayList<Id>()
 
-    private val scroll = HashMap<Id, Pair<Int, Int>>()
+    /** El primero es siempre «Mi unidad». */
+    private val stack = ArrayList<Place>()
 
-    /** Posición de una carpeta del camino, para volver al mismo sitio. */
-    fun scrollOf(folder: Id): Pair<Int, Int> = scroll[folder] ?: (0 to 0)
+    private val scroll = HashMap<Place, Pair<Int, Int>>()
 
-    /** La pantalla lo guarda al dejar la carpeta; de una de la que ya se salió con «atrás», no. */
-    fun keepScroll(folder: Id, index: Int, offset: Int) {
-        if (folder in stack) scroll[folder] = index to offset
+    /** Posición de un sitio del camino, para volver al mismo punto. */
+    fun scrollOf(place: Place): Pair<Int, Int> = scroll[place] ?: (0 to 0)
+
+    /** La pantalla lo guarda al dejar el sitio; de uno del que ya se salió con «atrás», no. */
+    fun keepScroll(place: Place, index: Int, offset: Int) {
+        if (place in stack) scroll[place] = index to offset
     }
 
     /** Tiene transferencias que cerrarlo cortaría. */
@@ -191,10 +247,11 @@ class Explorer(
         override val io get() = self.io
         override val work get() = self.work
         override val files get() = self.files
-        override suspend fun resync() = self.resync()
-        override suspend fun freshen(force: Boolean) = self.freshen(force)
+        override suspend fun resync(shared: Boolean) = self.resync(shared)
+        override suspend fun freshen(force: Boolean, shared: Boolean) = self.freshen(force, shared)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
         override fun changed() = self.changed()
+        override fun uploaded(node: Id) = self.record(node, Recents.Kind.UPLOAD)
         override fun errorOf(e: Exception) = self.errorOf(e)
         override fun lost() = self.lost()
     }
@@ -241,21 +298,27 @@ class Explorer(
     }
 
     /** Lanza el error de una sincronización empezada después de llamar. */
-    private suspend fun resync() {
+    private suspend fun resync(shared: Boolean = false) {
         // Una en curso pudo empezar antes del cambio.
         syncing?.join()
+        if (shared) sharedDue = true
         refresh()
         syncing?.join()
-        _ui.value.error?.let { throw if (it.code == "network") IOException("network") else it }
+        val error = _ui.value.error?.code ?: _ui.value.sharedError.takeIf { shared }
+        if (error == "network") throw IOException("network")
+        if (error != null) throw _ui.value.error ?: LoginError(error)
+        // Aún se están abriendo las claves.
+        if (!synced) throw IOException("network")
     }
 
     private var pendingAt = 0L
 
-    private suspend fun freshen(force: Boolean) {
+    private suspend fun freshen(force: Boolean, shared: Boolean) {
         val t = checkNotNull(tree)
         val now = System.nanoTime()
         val old = force || pendingAt == 0L || now - pendingAt > FRESH_NANOS
-        if (old || keyringStale) resync()
+        // Los árboles recibidos vienen enteros: solo si hace falta de verdad.
+        if (old || keyringStale) resync(shared && force)
         _ui.value.keyringError?.let { throw LoginError(it) }
         // Sin llavero no se conocen los suelos.
         if (keyringStale) throw IOException("keyring")
@@ -269,11 +332,10 @@ class Explorer(
     suspend fun browse(folder: Id?, hidden: Set<Id>): Browsed {
         val t = checkNotNull(tree)
         val at = folder ?: checkNotNull(rootId)
-        val l = withContext(work) {
-            val l = read(t, at, Sort())
-            Listing(l.state, l.crumbs, l.rows.filter { it.folder && it.id !in hidden && it.name is NodeName.Known })
-        }
-        return Browsed(l.state, at, l.crumbs, l.rows)
+        val l = withContext(work) { read(t, Place.Folder(at), Sort()) }
+        return Browsed(
+            l.state, at, l.crumbs, l.rows.filter { it.folder && it.id !in hidden && it.name is NodeName.Known }, l.foreign, l.canAdd,
+        )
     }
 
     /** Transferencias en marcha: todas las subidas y las descargas grandes. */
@@ -308,27 +370,83 @@ class Explorer(
 
     private var opening: Job? = null
 
+    /** Ya se miró si había una copia. */
+    private var copyTried = false
+
+    /** Hay algo que enseñar antes de sincronizar. */
+    private var hasCopy = false
+
     fun open() {
-        if (closed || tree != null || opening?.isActive == true) return
-        _ui.value = _ui.value.copy(step = Step.OPENING, error = null, busy = false)
+        if (closed || _ui.value.open || opening?.isActive == true) return
+        if (tree == null) _ui.value = _ui.value.copy(step = Step.OPENING, error = null, busy = false)
         opening = scope.launch {
+            if (!copyTried) {
+                copyTried = true
+                showCopy()
+            }
+            var keys: AccountKeys? = null
             try {
-                val opened = withContext(io) {
+                val server = withContext(io) {
                     val server = api.account.keys()
                     val secret = api.account.sessionSecret(server.userId)
                     try {
-                        host.openKeys(server.userId, secret)?.let { install(server, it) } != null
+                        keys = host.openKeys(server.userId, secret)
                     } finally {
                         memzero(secret)
                     }
+                    server
                 }
-                if (opened) ready() else _ui.value = _ui.value.copy(step = Step.UNLOCK)
+                val found = keys
+                if (found != null) {
+                    install(server, found)
+                    ready()
+                } else {
+                    drop()
+                    _ui.value = ExplorerUi(Step.UNLOCK, sort = _ui.value.sort)
+                }
             } catch (e: Exception) {
                 val error = errorOf(e)
-                // Sin sesión completa (nunca la hubo o se está iniciando en la web): manda la web.
-                _ui.value = if (error.status == 401) ExplorerUi(Step.ENDED) else _ui.value.copy(step = Step.FAILED, error = error)
+                _ui.value = when {
+                    // Con una copia hubo sesión, y el servidor ya no la acepta: fuera todo.
+                    error.status == 401 && tree != null -> return@launch lost()
+                    // Nunca la hubo o se está iniciando en la web: manda la web.
+                    error.status == 401 -> ExplorerUi(Step.ENDED)
+                    // Sin red queda la copia, para consultar.
+                    tree != null -> _ui.value.copy(error = error)
+                    else -> _ui.value.copy(step = Step.FAILED, error = error)
+                }
+            } finally {
+                keys?.close()
             }
         }
+    }
+
+    /** Lo último sincronizado, antes de pedir nada a la red. */
+    private suspend fun showCopy() {
+        val (copy, marks) = withContext(io) {
+            val copy = host.loadTree() ?: return@withContext null
+            copy to host.loadFloors(copy.userId.toString())
+        } ?: return
+        withContext(work) {
+            if (closed) return@withContext
+            tree = DriveTree(copy.userId, copy.rootId, null, EpochFloors(marks)).apply { restore(copy) }
+        }
+        hasCopy = true
+        rootId = copy.rootId
+        stack += Place.Folder(copy.rootId)
+        _ui.value = ExplorerUi(Step.READY, place = stack.last(), sort = _ui.value.sort)
+        list()
+    }
+
+    /** Quita el árbol que hubiera. */
+    private suspend fun drop() {
+        listing?.cancel()
+        val t = tree ?: return
+        tree = null
+        hasCopy = false
+        stack.clear()
+        scroll.clear()
+        withContext(work) { t.wipe() }
     }
 
     /** Se acaban de guardar claves de esta cuenta (inicio de sesión nativo). */
@@ -340,20 +458,24 @@ class Explorer(
         if (_ui.value.step != Step.UNLOCK || opening?.isActive == true || password.isEmpty()) return
         _ui.value = _ui.value.copy(busy = true, error = null)
         opening = scope.launch {
+            var keys: AccountKeys? = null
             try {
-                val sealed = withContext(io) { unlockBlocking(password) }
+                val (server, sealed) = withContext(io) { unlockBlocking(password) { keys = it } }
+                install(server, keys!!)
                 sealed?.let(host::storeKeys)
                 ready()
             } catch (e: Exception) {
                 val error = errorOf(e)
                 if (error.status == 401) lost()
                 else _ui.value = _ui.value.copy(busy = false, error = error)
+            } finally {
+                keys?.close()
             }
         }
     }
 
     /** Deriva en el teléfono y comprueba la identidad: al servidor no le llega nada de la contraseña. */
-    private fun unlockBlocking(password: String): ByteArray? {
+    private fun unlockBlocking(password: String, opened: (AccountKeys) -> Unit): Pair<ServerKeys, ByteArray?> {
         val server = api.account.keys()
         val derived = derivePasswordKeys(password, server.kdf ?: throw LoginError("bad_response"))
         val keys = try {
@@ -365,32 +487,37 @@ class Explorer(
         } finally {
             memzero(derived.authKey, derived.kekPw)
         }
+        opened(keys)
+        val secret = api.account.sessionSecret(server.userId)
         try {
-            return SignedIn(server.userId, keys, api.account.sessionSecret(server.userId)).use { user ->
-                val sealed = host.sealKeys(user)
-                install(server, keys)
-                sealed
-            }
+            return server to host.sealKeys(SignedIn(server.userId, keys, secret))
         } finally {
-            keys.close()
+            memzero(secret)
         }
     }
 
-    /** El árbol se queda su copia de la MK; el resto de claves no hace falta para leer. */
-    private fun install(server: ServerKeys, keys: AccountKeys) = keys.use {
+    /** El árbol se queda sus copias de la MK y de la clave que abre lo recibido. */
+    private suspend fun install(server: ServerKeys, keys: AccountKeys) {
         val root = server.rootId ?: throw LoginError("bad_response")
-        val t = DriveTree(server.userId, root, it.mk, EpochFloors(host.loadFloors(server.userId.toString())))
+        // La copia de otro usuario u otra unidad no vale.
+        if (tree?.let { it.userId != server.userId || it.rootId != root } == true) drop()
+        val marks = if (tree == null) withContext(io) { host.loadFloors(server.userId.toString()) } else null
+        withContext(work) {
+            // Cerrado mientras tanto: `close` pudo no verlo.
+            if (closed) return@withContext
+            val t = tree ?: DriveTree(server.userId, root, null, EpochFloors(marks!!)).also { it.synced = false }
+            t.unlock(keys.mk, keys.skEnc, server.keyVersion)
+            tree = t
+        }
         rootId = root
-        tree = t
-        // Cerrado mientras tanto: `close` pudo no verlo.
-        if (closed) t.wipe()
     }
 
     private fun ready() {
         val root = checkNotNull(rootId)
-        stack.clear()
-        stack += root
-        _ui.value = ExplorerUi(Step.READY, folder = root, sort = _ui.value.sort)
+        if (stack.isEmpty()) {
+            stack += Place.Folder(root)
+            _ui.value = ExplorerUi(Step.READY, place = stack.last(), sort = _ui.value.sort, open = true)
+        } else _ui.value = _ui.value.copy(open = true, error = null)
         refresh()
     }
 
@@ -407,10 +534,23 @@ class Explorer(
     /** El árbol ha cambiado desde la última lista; también si la sincronización falló a mitad. */
     private var unlisted = true
 
+    /** El usuario tira de la lista: también lo recibido. */
+    fun pull() {
+        sharedDue = true
+        refresh()
+        // Una en curso pudo pasar ya de lo recibido.
+        val current = syncing ?: return
+        scope.launch {
+            current.join()
+            if (sharedDue && _ui.value.error == null && _ui.value.sharedError == null) refresh()
+        }
+    }
+
     fun refresh() {
-        if (_ui.value.step == Step.FAILED) return open()
+        if (closed || _ui.value.step != Step.READY && _ui.value.step != Step.FAILED) return
+        if (!_ui.value.open) return open()
         val t = tree ?: return
-        if (closed || _ui.value.step != Step.READY || syncing?.isActive == true) return
+        if (syncing?.isActive == true) return
         _ui.value = _ui.value.copy(refreshing = true)
         syncing = scope.launch {
             try {
@@ -428,16 +568,25 @@ class Explorer(
                             if (outdated) t.floors.outdated()
                             t.apply(page)
                         }
-                        if (news) unlisted = true
+                        if (news) changedTree()
                     } while (page.hasMore)
                 } finally {
                     withContext(NonCancellable + work) { t.prune() }
                 }
-                if (keyringStale && loadKeyring(t, page.prefsVersion)) unlisted = true
-                synced = true
+                if (keyringStale && loadKeyring(t, page.prefsVersion)) changedTree()
+                if (!synced) {
+                    withContext(work) { t.synced = true }
+                    synced = true
+                    changedTree()
+                    loadRecents(t)
+                }
                 failedMetas.clear()
-                _ui.value = _ui.value.copy(refreshing = false, error = null)
+                _ui.value = _ui.value.copy(error = null, synced = true)
                 if (unlisted || _ui.value.state != FolderState.READY) list()
+                syncShared(t)
+                _ui.value = _ui.value.copy(refreshing = false)
+                if (unlisted) list()
+                if (unindexed) index(t)
                 uploads.restore()
                 uploads.resumeAll("network")
                 changes.recheck()
@@ -453,6 +602,11 @@ class Explorer(
                 }
             }
         }
+    }
+
+    private fun changedTree() {
+        unlisted = true
+        unindexed = true
     }
 
     /** true si los suelos pueden haber cambiado. Sin llavero, lo propio se sigue leyendo. */
@@ -481,36 +635,185 @@ class Explorer(
         return false
     }
 
-    // --- Carpetas --------------------------------------------------------------------------
+    // --- Compartido conmigo ----------------------------------------------------------------
+
+    /** Hay que volver a pedir los árboles aunque la lista de grants no haya cambiado. */
+    private var sharedDue = true
+
+    /** Los grants de confianza con los que se pidieron. */
+    private var sharedList: List<Received>? = null
+    private var sharedAt = 0L
+
+    /**
+     * `syncShared` de la web. Un fallo aquí no afecta a lo propio, y deja lo recibido como estaba. Solo lanza
+     * si la sesión ya no vale.
+     */
+    private suspend fun syncShared(t: DriveTree) {
+        try {
+            val all = withContext(io) { api.received() }
+            val trust = withContext(work) { if (t.floors.fresh) all.map { t.floors.trust(it.owner) } else null }
+            if (trust == null) {
+                // Con un llavero que no es de fiar no se abre nada de otros. Si solo faltó la red, queda lo de antes.
+                if (_ui.value.keyringError == null) throw IOException("keyring")
+                if (sharedList?.isEmpty() != true) put(t, emptyList(), emptyList())
+                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, sharedError = null)
+                return
+            }
+            val trusted = all.filterIndexed { i, _ -> trust[i] == Trust.PINNED }.associateBy { it.node }.values.toList()
+            _ui.value = _ui.value.copy(sharesPending = trust.count { it == Trust.NEW }, sharesBlocked = trust.count { it == Trust.CHANGED })
+            val before = sharedList
+            val same = before != null && before.size == trusted.size && before.zip(trusted).all { (a, b) -> a.same(b) }
+            if (same && !sharedDue && System.nanoTime() - sharedAt < SHARED_NANOS) return
+            // Lo que ya no es de confianza desaparece aunque falle lo demás.
+            if (before != null && !same) {
+                val keep = trusted.mapTo(HashSet()) { it.id }
+                if (before.any { it.id !in keep }) put(t, emptyList(), null)
+            }
+            sharedAt = System.nanoTime()
+            put(t, SharedFetch(api, io).trees(trusted), trusted)
+            sharedDue = false
+            _ui.value = _ui.value.copy(sharedError = null)
+        } catch (e: Exception) {
+            val error = errorOf(e)
+            if (error.status == 401) throw e
+            if (error.code == "too_many_shared") {
+                // No se repite en cada sincronización: es mucho para volver a bajarlo.
+                sharedDue = false
+                put(t, emptyList(), sharedList ?: emptyList())
+            }
+            _ui.value = _ui.value.copy(sharedError = error.code)
+        }
+    }
+
+    private suspend fun put(t: DriveTree, lists: List<Pair<Received, List<DriveNode>>>, list: List<Received>?) {
+        withContext(work) {
+            t.setShared(lists)
+            t.prune()
+        }
+        sharedList = list
+        changedTree()
+    }
+
+    // --- Nombres para buscar y copia en el teléfono ----------------------------------------
+
+    /** Hay elementos cuyo nombre quizá no se ha descifrado. */
+    private var unindexed = true
+    private var indexing: Job? = null
+
+    /** Descifra en segundo plano los nombres que falten y guarda la copia. */
+    private fun index(t: DriveTree) {
+        unindexed = false
+        indexing?.cancel()
+        indexing = scope.launch {
+            // Por carpetas: la clave de cada una se comprueba una vez por lote.
+            val all = withContext(work) { t.all() }
+            val pending = withContext(io) { all.sortedBy { it.parent.hashCode() } }
+            for (batch in pending.chunked(BATCH)) withContext(work) { t.decryptNames(batch) }
+            if (_ui.value.place == Section.SEARCH && _ui.value.unread > 0) list()
+            saveFloors(t)
+            keepCopy(t)
+        }
+    }
+
+    private var copyDirty = false
+    private var copying: Job? = null
+
+    /** Muchos cambios seguidos guardan una vez; cuanto más grande, más espaciado. */
+    private fun keepCopy(t: DriveTree) {
+        copyDirty = true
+        if (copying?.isActive == true) return
+        copying = scope.launch {
+            while (copyDirty) {
+                copyDirty = false
+                val s = withContext(work) { t.snapshot() }
+                withContext(io) { host.saveTree(s) }
+                delay(maxOf(COPY_MS, s.nodes.size * 3L))
+            }
+        }
+    }
+
+    // --- Recientes -------------------------------------------------------------------------
+
+    /** Solo desde el hilo de trabajo. */
+    private val recents = Recents()
+    private var recentsLoaded = false
+    private var recentsSaver: Job? = null
+
+    private suspend fun loadRecents(t: DriveTree) {
+        val sealed = host.loadRecents()
+        withContext(work) {
+            try {
+                sealed?.let { recents.load(t.openLocal(LocalPurpose.RECENT, it)) }
+            } catch (_: CryptoError) {
+                // De otro usuario o dañado: se empieza de cero.
+            }
+        }
+        recentsLoaded = true
+    }
+
+    /** Se abrió, se descargó o se subió. */
+    private fun record(node: Id, kind: Recents.Kind) {
+        val t = tree ?: return
+        if (closed) return
+        scope.launch {
+            withContext(work) { recents.record(node, kind, System.currentTimeMillis()) }
+            if (_ui.value.place == Section.RECENT) list()
+            if (recentsSaver?.isActive == true) return@launch
+            recentsSaver = scope.launch {
+                delay(1000)
+                // Sin haber leído lo de antes, esto lo pisaría.
+                if (!recentsLoaded) return@launch
+                val known = _ui.value.sharedError == null
+                host.saveRecents(
+                    withContext(work) {
+                        if (known) recents.retain { t.node(it) != null }
+                        t.sealLocal(LocalPurpose.RECENT, recents.save())
+                    },
+                )
+            }
+        }
+    }
+
+    /** Abierto en la vista previa de la web. */
+    fun opened(node: Id) = record(node, Recents.Kind.OPEN)
+
+    // --- Carpetas y vistas -----------------------------------------------------------------
 
     private var listing: Job? = null
 
-    private class Listing(val state: FolderState, val crumbs: List<Crumb> = emptyList(), val rows: List<Row> = emptyList())
+    private class Listing(
+        val state: FolderState,
+        val crumbs: List<Crumb> = emptyList(),
+        val rows: List<Row> = emptyList(),
+        val foreign: Boolean = false,
+        val canAdd: Boolean = false,
+    )
 
-    /** Lee la carpeta actual y va descifrando sus nombres por lotes, sin ocupar el hilo principal. */
+    /** Lee lo que se está viendo y va descifrando sus nombres por lotes, sin ocupar el hilo principal. */
     private fun list() {
         val t = tree ?: return
-        val folder = stack.lastOrNull() ?: return
-        if (!synced) return
+        val place = stack.lastOrNull() ?: return
+        if (!synced && !hasCopy) return
         unlisted = false
         val sort = _ui.value.sort
         listing?.cancel()
         listing = scope.launch {
-            val nodes = withContext(work) { if (open(t, folder) == null) t.childrenOf(folder).toMutableList() else ArrayList() }
+            if (place == Section.SEARCH) return@launch find(t, _ui.value.query)
+            val nodes = withContext(work) { if (open(t, place) == null) nodesOf(t, place) else emptyList() }
             val pending = withContext(work) { nodes.filter { t.peekName(it) == NodeName.Pending } }
-            if (pending.size > BATCH) show(folder, withContext(work) { read(t, folder, sort) })
+            if (pending.size > BATCH) show(place, withContext(work) { read(t, place, sort, nodes) })
             var shownAt = 0
             var done = 0
             for (batch in pending.chunked(BATCH)) {
-                withContext(work) { if (open(t, folder) == null) t.decryptNames(batch) }
+                withContext(work) { if (open(t, place) == null) t.decryptNames(batch) }
                 done += batch.size
                 // Ordenar todo en cada lote sería cuadrático: se enseña cada vez que se dobla.
                 if (done >= shownAt * 2 && done < pending.size) {
                     shownAt = done
-                    show(folder, withContext(work) { read(t, folder, sort) })
+                    show(place, withContext(work) { read(t, place, sort, nodes) })
                 }
             }
-            show(folder, withContext(work) { read(t, folder, sort) })
+            show(place, withContext(work) { read(t, place, sort) })
             saveFloors(t)
         }
     }
@@ -521,8 +824,17 @@ class Explorer(
         if (host.saveFloors(pending.text)) withContext(work) { t.floors.saved(pending) }
     }
 
-    /** null si la carpeta se puede enseñar. */
-    private fun open(t: DriveTree, folder: Id): FolderState? {
+    private fun nodesOf(t: DriveTree, place: Place): List<DriveNode> = when (place) {
+        is Place.Folder -> t.childrenOf(place.id)
+        Section.SHARED -> t.sharedRoots()
+        Section.RECENT -> recents.list(t)
+        Section.STARRED -> t.starred()
+        else -> emptyList()
+    }
+
+    /** null si se puede enseñar. */
+    private fun open(t: DriveTree, place: Place): FolderState? {
+        val folder = (place as? Place.Folder)?.id ?: return null
         t.path(folder) ?: return FolderState.MISSING
         return try {
             t.assertOpen(folder)
@@ -534,15 +846,33 @@ class Explorer(
         }
     }
 
-    private fun read(t: DriveTree, folder: Id, sort: Sort): Listing {
-        val failed = open(t, folder)
-        val path = t.path(folder)?.drop(1) ?: return Listing(FolderState.MISSING)
-        if (failed == null) t.decryptNames(path)
-        val crumbs = path.map { Crumb(it.id, t.peekName(it)) }
-        if (failed != null) return Listing(failed, crumbs)
-        val rows = t.childrenOf(folder).map { n ->
+    private fun read(t: DriveTree, place: Place, sort: Sort, known: List<DriveNode>? = null): Listing {
+        val failed = open(t, place)
+        var crumbs = emptyList<Crumb>()
+        var foreign = false
+        var canAdd = false
+        if (place is Place.Folder) {
+            val all = t.path(place.id) ?: return Listing(FolderState.MISSING)
+            foreign = all[0].foreign
+            // La raíz propia tiene nombre fijo; una recibida, el suyo.
+            val path = if (foreign) all else all.drop(1)
+            if (failed == null) t.decryptNames(path)
+            crumbs = path.map { Crumb(it.id, t.peekName(it)) }
+            canAdd = failed == null && t.access(all.last()).write
+        }
+        if (failed != null) return Listing(failed, crumbs, foreign = foreign)
+        val rows = rows(t, known ?: nodesOf(t, place), if (place == Section.RECENT) System.currentTimeMillis() else null)
+        // Los recientes ya vienen ordenados.
+        return Listing(FolderState.READY, crumbs, if (place == Section.RECENT) rows else rows.sortedWith(sort.comparator()), foreign, canAdd)
+    }
+
+    private fun rows(t: DriveTree, nodes: List<DriveNode>, now: Long? = null, where: ((DriveNode) -> List<String>)? = null): List<Row> {
+        val memo = HashMap<Id, Access>()
+        val zone = ZoneId.systemDefault()
+        return nodes.map { n ->
             val name = t.peekName(n)
             val text = (name as? NodeName.Known)?.name
+            val access = t.access(n, memo)
             Row(
                 id = n.id,
                 folder = n.folder,
@@ -552,39 +882,60 @@ class Explorer(
                 updatedAt = n.updatedAt,
                 starred = n.starred,
                 shared = n.shared,
+                parent = n.parent,
+                foreign = n.foreign,
+                owner = access.owner?.username,
+                canWrite = access.write,
+                canStructure = access.structure,
+                trashed = n.trashed,
+                where = where?.invoke(n),
+                bucket = now?.let { Recents.bucket(recents.at(n), it, zone) },
                 version = n.version,
                 sortKey = text?.let(host::sortKey),
                 path = t.pathOf(n),
             )
         }
-        return Listing(FolderState.READY, crumbs, rows.sortedWith(sort.comparator()))
     }
 
-    private fun show(folder: Id, l: Listing) {
-        if (closed || stack.lastOrNull() != folder) return
-        _ui.value = _ui.value.copy(folder = folder, state = l.state, crumbs = l.crumbs, rows = l.rows)
+    private fun show(place: Place, l: Listing) {
+        if (closed || stack.lastOrNull() != place) return
+        _ui.value = _ui.value.copy(place = place, state = l.state, crumbs = l.crumbs, rows = l.rows, foreign = l.foreign, canAdd = l.canAdd)
         // Lo que ya no está no sigue marcado.
         if (_selection.value.isNotEmpty()) _selection.update { old -> l.rows.mapNotNullTo(HashSet()) { r -> r.id.takeIf { it in old } } }
     }
 
     private fun changeFolder() {
         _selection.value = emptySet()
-        val folder = stack.last()
-        _ui.value = _ui.value.copy(folder = folder, state = FolderState.LOADING, crumbs = emptyList(), rows = emptyList())
+        _ui.value = _ui.value.copy(
+            place = stack.last(), state = FolderState.LOADING, crumbs = emptyList(), rows = emptyList(), foreign = false, canAdd = false,
+            found = 0, unread = 0,
+        )
         list()
     }
 
-    fun openFolder(id: Id) {
-        if (_ui.value.step != Step.READY || stack.last() == id) return
+    private fun go(place: Place) {
+        if (_ui.value.step != Step.READY || stack.last() == place) return
         // Subir por la ruta deshace el camino; no lo alarga.
-        val at = stack.indexOf(id)
+        val at = stack.indexOf(place)
         if (at >= 0) while (stack.size > at + 1) scroll.remove(stack.removeAt(stack.lastIndex))
-        else stack += id
+        else stack += place
         changeFolder()
     }
 
+    fun openFolder(id: Id) = go(Place.Folder(id))
+
     fun openRoot() {
         rootId?.let(::openFolder)
+    }
+
+    /** Una vista del menú; atrás vuelve a «Mi unidad». */
+    fun openSection(section: Section) {
+        if (_ui.value.step != Step.READY || stack.last() == section) return
+        if (section !in stack) while (stack.size > 1) scroll.remove(stack.removeAt(stack.lastIndex))
+        if (section == Section.SEARCH && section !in stack) _ui.value = _ui.value.copy(query = SearchQuery())
+        go(section)
+        // Al entrar, lo que haya ahora.
+        if (section == Section.SHARED) pull()
     }
 
     val isRoot get() = stack.size <= 1
@@ -603,34 +954,85 @@ class Explorer(
         list()
     }
 
+    // --- Buscar ----------------------------------------------------------------------------
+
+    fun search(query: SearchQuery) {
+        val q = query.copy(text = query.text.take(MAX_QUERY))
+        if (q == _ui.value.query) return
+        _ui.value = _ui.value.copy(query = q)
+        if (_ui.value.place == Section.SEARCH) list()
+    }
+
+    /** Todo en el teléfono: ni la consulta ni los resultados provocan ninguna petición. */
+    private suspend fun find(t: DriveTree, q: SearchQuery) {
+        fun result(rows: List<Row>, found: Int, unread: Int) {
+            if (closed || stack.lastOrNull() != Section.SEARCH || _ui.value.query != q) return
+            show(Section.SEARCH, Listing(FolderState.READY, rows = rows))
+            _ui.value = _ui.value.copy(found = found, unread = unread)
+        }
+        if (q.empty) return result(emptyList(), 0, 0)
+        // Mientras se escribe no se busca con cada letra.
+        delay(SEARCH_MS)
+        val pass = SearchPass(t, q, System.currentTimeMillis(), ZoneId.systemDefault(), _metas.value)
+        for (chunk in withContext(work) { t.all() }.chunked(SCAN)) withContext(work) { pass.scan(chunk) }
+        val best = withContext(work) { pass.best() }
+        val paths = HashMap<Id?, List<String>>()
+        fun where(n: DriveNode) = paths.getOrPut(n.parent) {
+            val path = n.parent?.let(t::path).orEmpty().filter { it.id != t.rootId }
+            t.decryptNames(path)
+            path.map { (t.peekName(it) as? NodeName.Known)?.name ?: "…" }
+        }
+        val rows = ArrayList<Row>()
+        for (batch in best.chunked(BATCH)) {
+            rows += withContext(work) {
+                // Un nombre guardado solo da candidatos: se enseña lo que se descifra ahora.
+                t.decryptNames(batch)
+                rows(t, batch.filter { n -> t.node(n.id) === n && t.peekName(n) is NodeName.Known && score(t.searchName(n)!!, pass.tokens) >= 0 }, where = ::where)
+            }
+            if (rows.size == batch.size && best.size > BATCH) result(rows.toList(), pass.total, pass.unread)
+        }
+        result(rows, pass.total - best.size + rows.size, pass.unread)
+    }
+
     // --- Tamaño y tipo exactos -------------------------------------------------------------
 
     private val metaJobs = HashMap<MetaKey, Job>()
     private val failedMetas = HashSet<MetaKey>()
     private val metaSlots = Semaphore(4)
 
-    /** Archivos a la vista: se piden sus metadatos y se deja de pedir los que ya no se ven. */
-    fun visible(rows: List<Row>) {
+    /** Versiones sin miniatura, o con una que no se admite. */
+    private val noThumb = HashSet<MetaKey>()
+
+    /**
+     * Archivos a la vista: se piden sus metadatos (y sus miniaturas, con [thumbs]) y se deja de pedir los que
+     * ya no se ven. En una búsqueda no se pide nada: diría al servidor qué se encontró.
+     */
+    fun visible(all: List<Row>, thumbs: Boolean = false) {
         val t = tree ?: return
+        val rows = if (_ui.value.place == Section.SEARCH || !synced) emptyList() else all
         val wanted = rows.filter { it.metaKey != null }.associateBy { it.metaKey!! }
         metaJobs.filterKeys { it !in wanted }.forEach { (key, job) ->
             job.cancel()
             metaJobs.remove(key)
         }
         for ((key, row) in wanted) {
-            if (key in metaJobs || key in failedMetas || key in _metas.value) continue
+            val illustrated = !thumbs || key in noThumb || key in _thumbs.value
+            if (key in metaJobs || key in failedMetas || key in _metas.value && illustrated) continue
             metaJobs[key] = scope.launch {
                 try {
-                    val meta = metaSlots.withPermit {
+                    metaSlots.withPermit {
                         val v = withContext(io) { api.currentVersion(row.id) }
-                        withContext(work) {
+                        val meta = withContext(work) {
                             // El camino pudo cambiar desde que se hizo la lista.
                             if (t.node(row.id)?.let(t::pathOf) !== row.path || v.id != row.version) null
                             else t.openVersion(row.id, v) { _, m -> metaOf(m.size, m.fields["mime"]) }
                         }
+                        if (meta == null) failedMetas += key
+                        else {
+                            _metas.update { old -> (if (old.size >= MAX_METAS) emptyMap() else old) + (key to meta) }
+                            if (!illustrated) illustrate(t, row.id, key, v)
+                        }
                     }
-                    if (meta == null) failedMetas += key
-                    else _metas.update { old -> (if (old.size >= MAX_METAS) emptyMap() else old) + (key to meta) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -641,6 +1043,39 @@ class Explorer(
                     if (metaJobs[key] === coroutineContext.job) metaJobs.remove(key)
                 }
             }
+        }
+    }
+
+    /** Miniatura de la versión vigente: la guardada, o la del servidor. */
+    private suspend fun illustrate(t: DriveTree, node: Id, key: MetaKey, v: DriveVersion) {
+        suspend fun open(sealed: ByteArray) = withContext(work) {
+            try {
+                t.openVersion(node, v) { cvk, _ -> Derivatives.open(cvk, v.blobId, DerivativeKind.THUMB, sealed) }
+            } catch (_: CryptoError) {
+                null
+            }
+        }
+        var image: ByteArray? = null
+        if (DerivativeKind.THUMB in v.derivatives) {
+            image = withContext(io) { host.loadThumb(v.id) }?.let { open(it) }
+            if (image == null) {
+                val sealed = withContext(io) { api.derivative(v.id, DerivativeKind.THUMB) }
+                image = open(sealed)
+                if (image != null) withContext(io) { host.saveThumb(v.id, sealed) }
+            }
+        }
+        if (image == null) {
+            if (noThumb.size >= MAX_METAS) noThumb.clear()
+            noThumb += key
+            return
+        }
+        _thumbs.update { old ->
+            val now = LinkedHashMap(old)
+            now[key] = Thumb(image)
+            var size = now.values.sumOf { it.image.size }
+            // La que se acaba de poner es la última.
+            while (size > MAX_THUMBS) size -= now.remove(now.keys.first())!!.image.size
+            now
         }
     }
 
@@ -659,8 +1094,9 @@ class Explorer(
 
     fun save(node: Id, name: String, mode: SaveMode) {
         val t = tree ?: return
-        if (closed || host.locked || _transfers.value.any { it.node == node && it.mode == mode && it.error == null }) return
+        if (closed || !synced || host.locked || _transfers.value.any { it.node == node && it.mode == mode && it.error == null }) return
         if (!host.canSave(mode)) return
+        record(node, Recents.Kind.OPEN)
         val id = nextTransfer++
         _transfers.update { it + Transfer(id, node, name, mode) }
         lateinit var me: Running
@@ -717,7 +1153,7 @@ class Explorer(
             return v.takeIf { withContext(work) { (t.node(node) ?: throw LoginError("not_found")).version } == v.id }
         }
         ask()?.let { return it }
-        resync()
+        resync(withContext(work) { t.node(node)?.foreign == true })
         ask()?.let { return it }
         throw LoginError("version_mismatch")
     }
@@ -785,6 +1221,7 @@ class Explorer(
         scope.cancel()
         _transfers.value = emptyList()
         _metas.value = emptyMap()
+        _thumbs.value = emptyMap()
         scroll.clear()
         stack.clear()
         // Detrás de lo que el hilo de trabajo tenga entre manos.
@@ -820,6 +1257,17 @@ class Explorer(
         const val BIG_DOWNLOAD = 8L shl 20
         private const val FRESH_NANOS = 10_000_000_000L
         private const val MAX_METAS = 2000
+
+        /** Bytes de miniaturas comprimidas en memoria. */
+        private const val MAX_THUMBS = 16 shl 20
+
+        /** Lo recibido no se sincroniza por partes: entero, como mucho cada cinco minutos si nada lo pide. */
+        private const val SHARED_NANOS = 300_000_000_000L
+        private const val COPY_MS = 10_000L
+        private const val SEARCH_MS = 150L
+
+        /** Elementos por trozo de búsqueda, antes de ceder el hilo. */
+        private const val SCAN = 5000
         private val MIME = Regex("^[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}$")
     }
 }

@@ -25,20 +25,23 @@ internal interface DriveLink {
     /** Para lo que puede quedarse bloqueado en otra app. */
     val files: CoroutineDispatcher
 
-    /** Una sincronización empezada después de llamar; lanza su error. */
-    suspend fun resync()
+    /** Una sincronización empezada después de llamar, con [shared] también de lo recibido; lanza su error. */
+    suspend fun resync(shared: Boolean = false)
 
     /**
      * Árbol, llavero y rotaciones pendientes al día para escribir; lanza si no se puede. Vale lo de hace
-     * unos segundos, salvo con [force].
+     * unos segundos, salvo con [force]; con [shared], entonces, también los árboles recibidos.
      */
-    suspend fun freshen(force: Boolean = false)
+    suspend fun freshen(force: Boolean = false, shared: Boolean = false)
 
     /** Versión vigente de un archivo, que es la del árbol. */
     suspend fun freshVersion(node: Id): DriveVersion
 
     /** El árbol cambió sin sincronizar: hay que volver a pintar la carpeta. */
     fun changed()
+
+    /** Se subió un archivo: cuenta como reciente. */
+    fun uploaded(node: Id)
     fun errorOf(e: Exception): LoginError
 
     /** La sesión ya no vale: cierra el explorador. */
@@ -81,7 +84,7 @@ data class ChangeUi(
 )
 
 /**
- * Cambios en el árbol propio, de uno en uno. Comprueban y cifran en el hilo del árbol, justo antes de
+ * Cambios en lo propio y en lo recibido con permiso, de uno en uno. Comprueban y cifran en el hilo del árbol, justo antes de
  * cada petición. Los ids los elige el teléfono: si una respuesta se pierde, se sincroniza y se mira si
  * el cambio ya ocurrió antes de repetirlo. Todo desde el hilo principal.
  */
@@ -96,6 +99,9 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         val undoes: Change? = null,
     ) {
         val id = ++last
+
+        /** Toca algo de otra persona: lo recibido se vuelve a pedir entero para comprobarlo. */
+        var shared = false
         val done = LinkedHashSet<Id>()
 
         /** Peticiones que pudieron llegar sin que se sepa. */
@@ -126,7 +132,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
         fun ui(running: Boolean, error: String? = null) = ChangeUi(
             id, kind, items.size, done.size, running, name, targetName, error, failed ?: rotated,
-            canUndo = !running && !undone && done.size > gone.size && (kind == ChangeKind.MOVE || kind == ChangeKind.TRASH),
+            canUndo = !running && !undone && !(shared && kind == ChangeKind.TRASH) && done.size > gone.size && (kind == ChangeKind.MOVE || kind == ChangeKind.TRASH),
             toRoot,
             if (rotated != null) Rotation.YES else if (moved.values.any { it.by === this }) Rotation.UNKNOWN else Rotation.NO,
             gone.size,
@@ -151,7 +157,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
     fun move(ids: List<Id>, to: Id, name: String?, target: String?) = start(Change(ChangeKind.MOVE, ids, name, to, target))
 
-    fun copy(ids: List<Id>) = start(Change(ChangeKind.COPY, ids))
+    /** Cada uno en su misma carpeta, o a [to] con su mismo nombre. */
+    fun copy(ids: List<Id>, to: Id? = null) = start(Change(ChangeKind.COPY, ids, target = to))
 
     fun trash(ids: List<Id>, name: String?) = start(Change(ChangeKind.TRASH, ids, name))
 
@@ -198,7 +205,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                 // Lo hecho ya está hecho: si no se puede sincronizar, lo dice la propia lista. También tras un
                 // fallo: con la sincronización se mira si lo que sí se movió necesita claves nuevas.
                 try {
-                    link.resync()
+                    link.resync(c.shared)
                 } catch (e: Exception) {
                     if (link.errorOf(e).status == 401) return@launch link.lost()
                 }
@@ -208,6 +215,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     }
 
     private suspend fun run(c: Change) {
+        if (!link.tree.synced) link.resync()
+        c.shared = work { (c.items + listOfNotNull(c.target)).any { node(it)?.foreign == true } }
         // Destacar, tirar y sacar de la papelera no usan ninguna clave.
         if (c.kind !in setOf(ChangeKind.STAR, ChangeKind.UNSTAR, ChangeKind.TRASH) && c.undoes?.kind != ChangeKind.TRASH) link.freshen()
         precheck(c)
@@ -232,6 +241,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         when (c.kind) {
             ChangeKind.MOVE -> each { assertMovable(it, c.target!!) }
             ChangeKind.COPY -> each { assertCopyable(it) }
+            ChangeKind.TRASH -> each { assertTrashable(it) }
             ChangeKind.UNDO -> if (c.undoes!!.kind == ChangeKind.MOVE) each { assertMovable(it, c.undoes.from.getValue(it)) }
             else -> Unit
         }
@@ -287,10 +297,10 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             }
             ChangeKind.COPY -> {
                 val source = work { node(id) } ?: throw LoginError("not_found")
-                val parent = source.parent ?: throw LoginError("forbidden")
+                val parent = c.target ?: source.parent ?: throw LoginError("forbidden")
                 val name = c.copyNames[id] ?: work {
                     val taken = childNames(parent).keys
-                    val base = copyName(nameOf(source))
+                    val base = nameOf(source).let { if (c.target == null) copyName(it) else it }
                     if (base in taken) keepBothName(base, taken) else base
                 }.also { c.copyNames[id] = it }
                 copy(c, id, parent, name)
@@ -309,7 +319,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         settle(c, id, { t -> t.node(id)?.parent == to }) {
             // Mover puede quitar acceso a alguien: siempre con lo último que sabe el servidor. Si se comparte
             // justo entre esto y la petición, la rotación la marca el servidor y la hace la web.
-            link.freshen(force = true)
+            link.freshen(force = true, shared = c.shared)
             val at = work { node(id)?.parent }
             if (at == to) return@settle
             if (at != null) c.from[id] = at
@@ -328,7 +338,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             }
         } catch (e: LoginError) {
             if (e.code != "not_found") throw e
-            link.resync()
+            link.resync(c.shared)
             if (work { node(id) } != null) throw e
         }
         // Lo que ya no está no está en la papelera: se eliminó del todo.
@@ -361,6 +371,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         private val ids = HashMap<String, Id>()
 
         suspend fun create(key: String, parent: Id, name: String): Id {
+            change.shared = work { node(parent)?.foreign == true }
             val id = ids.getOrPut(key) { Id.random() }
             if (id !in change.done) folder(change, parent, id, name)
             change.done += id
@@ -464,7 +475,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         var refused: Exception? = null
         while (true) {
             if (id in c.maybe) {
-                link.resync()
+                link.resync(c.shared)
                 if (work(landed)) {
                     c.maybe -= id
                     return
@@ -494,7 +505,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                     // El árbol o el llavero cambiaron mientras tanto: una vez más, con lo nuevo.
                     !refreshed && (error?.code == "stale_key" || (e as? TreeError)?.code == "keyring_stale") -> {
                         refreshed = true
-                        link.freshen(force = true)
+                        link.freshen(force = true, shared = c.shared)
                     }
                     // El original tiene otra versión: una vez más, con la clave de esa.
                     !reopened && error?.code == "version_changed" -> {
