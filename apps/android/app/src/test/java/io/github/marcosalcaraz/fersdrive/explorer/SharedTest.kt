@@ -269,6 +269,8 @@ class SharedTest : WriteTestBase() {
             until { hung.waiting }
             e.changes.rename(doc, "nueva.txt")
             until { drive.nameOf(doc) == "nueva.txt" && e.names() == listOf("nueva.txt") }
+            // Y ya no se puede volver a preguntar.
+            drive.onCall = { if (it.startsWith("/api/shares")) throw java.io.IOException("cut") else null }
         } finally {
             hung.release()
         }
