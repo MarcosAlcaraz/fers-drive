@@ -109,6 +109,7 @@ export function Preview({
   useEffect(() => {
     let cancelled = false;
     let cleanup: (() => void) | null = null;
+    const abort = new AbortController();
     // Vista previa reducida al momento (si la hay): la URL es de la caché de miniaturas.
     if (thumbs) {
       void thumbs.load(id, 'preview').then((url) => {
@@ -123,7 +124,7 @@ export function Preview({
       const pk = previewKindOf(decrypted);
       try {
         if (pk === 'media' && 'keyring' in store) {
-          const source = await openMedia(store, id);
+          const source = await openMedia(store, id, undefined, abort.signal);
           if (cancelled) return source.close();
           cleanup = () => source.close();
           setState({ kind: 'media', source });
@@ -189,6 +190,7 @@ export function Preview({
     })();
     return () => {
       cancelled = true;
+      abort.abort();
       cleanup?.();
       // Lo cargado ya está cerrado: al volver a este archivo antes de que cargue el otro no sirve.
       setLoaded((l) => (l?.id === id ? null : l));

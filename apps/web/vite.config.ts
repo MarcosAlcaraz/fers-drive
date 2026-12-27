@@ -78,7 +78,9 @@ export default defineConfig({
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         // pdf.js (change 13) se carga solo al abrir un PDF: fuera de la caché del shell.
-        globIgnores: ['**/pdf-*.js', '**/pdf.worker*.js', 'pdfjs/**'],
+        // Turnstile necesita red y, con origen dedicado, la app responde 404 a su página: un solo 404
+        // en la precarga impide instalar el SW entero.
+        globIgnores: ['**/pdf-*.js', '**/pdf.worker*.js', 'pdfjs/**', 'turnstile.*'],
         // Un solo archivo clásico (sin `import`): el SW se registra como script clásico.
         rollupFormat: 'iife',
       },
