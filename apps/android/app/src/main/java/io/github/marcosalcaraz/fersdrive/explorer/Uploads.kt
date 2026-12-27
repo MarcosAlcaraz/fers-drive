@@ -468,7 +468,8 @@ internal class Uploads(
                     // Las claves de la carpeta cambiaron: ni la creación ni el final valen ya.
                     if (e.code != "stale_key" || ++item.restarts > MAX_RESTARTS) throw e
                     item.status = UploadStatus.UPLOADING
-                    retrying(item) { link.resync(item.shared) }
+                    // Pudo completarse con las de antes y perderse la respuesta: entonces ya está.
+                    if (retrying(item) { landed(item) }) break
                     abandon(item)
                 }
             }

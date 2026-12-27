@@ -805,6 +805,29 @@ class SharedTest : WriteTestBase() {
         assertFalse(e.uploadsUi.value.active)
     }
 
+    @Test fun `si acabo sin respuesta y luego rota la carpeta no se sube otra vez`() = runTest {
+        drive.accept(ana)
+        val s = drive.share(ana, team, GrantRole.EDITOR)
+        val e = ready()
+        var lost = false
+        drive.lose = { c ->
+            val now = c.endsWith("/complete") && !lost
+            if (now) {
+                lost = true
+                drive.rotate(team)
+                drive.share(ana, team, GrantRole.EDITOR, id = s.id)
+            }
+            now
+        }
+        e.uploads.add(team) { Gathered(listOf(FakeSource(randomBytes(5000)).picked())) }
+        pass(60)
+        assertTrue(lost)
+        assertEquals(1, writes("POST /api/files"))
+        assertEquals(1, drive.completed)
+        assertEquals(listOf("acta.txt", "foto.jpg"), drive.childNames(team))
+        assertEquals(1, e.uploadsUi.value.done)
+    }
+
     @Test fun `una subida no se completa si ya no hay permiso o no se puede saber`() = runTest {
         drive.accept(ana)
         val s = drive.share(ana, team, GrantRole.EDITOR)
