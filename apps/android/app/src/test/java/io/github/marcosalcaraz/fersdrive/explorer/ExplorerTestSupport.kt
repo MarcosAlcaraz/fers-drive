@@ -3,8 +3,12 @@ package io.github.marcosalcaraz.fersdrive.explorer
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
 import io.github.marcosalcaraz.fersdrive.crypto.CHUNK_OVERHEAD
 import io.github.marcosalcaraz.fersdrive.crypto.ContentKeys
+import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
+import io.github.marcosalcaraz.fersdrive.crypto.Grant
+import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.HEADER_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.Identity
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.crypto.NodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.Prefs
@@ -17,6 +21,9 @@ import io.github.marcosalcaraz.fersdrive.crypto.encryptPrefs
 import io.github.marcosalcaraz.fersdrive.crypto.encryptStream
 import io.github.marcosalcaraz.fersdrive.crypto.encryptVersionMeta
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
+import io.github.marcosalcaraz.fersdrive.crypto.sealNodeKeyForUser
+import io.github.marcosalcaraz.fersdrive.crypto.signEncryptionKey
+import io.github.marcosalcaraz.fersdrive.crypto.signGrant
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapContentKey
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapContentKey
@@ -55,6 +62,9 @@ class FakeDrive : DriveTransport {
 
     val nodes = LinkedHashMap<Id, JSONObject>()
     val nk = HashMap<Id, ByteArray>()
+
+    /** Nodos de otros: van por sus listas, no por `sync`. */
+    val theirs = HashSet<Id>()
     val tombstones = ArrayList<JSONObject>()
     private val versions = HashMap<Id, JSONObject>()
     val blobs = HashMap<Id, ByteArray>()
@@ -80,6 +90,7 @@ class FakeDrive : DriveTransport {
     }
 
     fun put(id: Id, parent: Id?, name: String, folder: Boolean, epoch: Long = 0): JSONObject {
+        if (parent in theirs) theirs += id
         val key = nk.getOrPut(id) { randomBytes(32) }
         val wrapped = if (parent == null) wrapRootNodeKey(server.mk, key, Ids.user, id)
         else wrapNodeKey(nk.getValue(parent), key, id, parent, epoch)
@@ -136,10 +147,108 @@ class FakeDrive : DriveTransport {
 
     fun versionOf(file: Id): Id = Id.parse(versions.getValue(file).getString("id"))
 
-    fun keyring(counter: Long, epochs: Map<Id, Long>, rotations: Set<Id> = emptySet(), grants: Map<Id, String> = emptyMap()) {
+    // --- Lo que otros comparten conmigo ---------------------------------------------------------
+
+    /** Otra persona, con su propia raíz (que a mí no me llega). */
+    inner class Person(val id: Id, val username: String) {
+        var identity = Identity.generate()
+        val root = Id.random()
+
+        init {
+            nk[root] = randomBytes(32)
+            theirs += root
+        }
+        fun contact() = id.toString() to mapOf(
+            "username" to username, "pkSign" to encodeB64Url(identity.signPublicKey), "pkEnc" to encodeB64Url(identity.enc.publicKey), "epoch" to 1L,
+        )
+    }
+
+    class Share(val id: Id, var node: Id, var role: GrantRole, val from: Person, var epoch: Long, var sealed: ByteArray, var signature: ByteArray)
+    val shares = LinkedHashMap<Id, Share>()
+
+    fun share(from: Person, node: Id, role: GrantRole = GrantRole.READER, id: Id = Id.random()): Share {
+        val epoch = if (node in nodes) epochOf(node) else 0
+        val sealed = sealNodeKeyForUser(server.identity.enc.publicKey, node, epoch, nk.getValue(node))
+        val signature = signGrant(from.identity.signSeed, Grant(id, node, Ids.user, role, epoch, 1, sealed), server.identity.enc.publicKey)
+        return Share(id, node, role, from, epoch, sealed, signature).also { shares[id] = it }
+    }
+
+    /** Llavero con esas personas aceptadas. */
+    fun accept(vararg people: Person, counter: Long = 1, grantEpochs: Map<Id, Long> = emptyMap()) =
+        keyring(counter, emptyMap(), contacts = people.associate { it.contact() }, grantEpochs = grantEpochs)
+
+    /** Nodos de cada lista recibida, para que las pruebas añadan los suyos. */
+    var tamper: (Share, List<JSONObject>) -> List<JSONObject> = { _, l -> l }
+
+    private fun received() = JSONArray(
+        shares.values.map { s ->
+            val i = s.from.identity
+            JSONObject().put("id", s.id.toString()).put("role", s.role.name.lowercase()).put("keyEpoch", s.epoch)
+                .put("sealedKey", encodeB64Url(s.sealed)).put("signature", encodeB64Url(s.signature)).put("nested", false)
+                .put("node", JSONObject().put("id", s.node.toString()))
+                .put(
+                    "owner",
+                    JSONObject().put("id", s.from.id.toString()).put("username", s.from.username).put("keyVersion", 1)
+                        .put("pkEnc", encodeB64Url(i.enc.publicKey)).put("pkSign", encodeB64Url(i.signPublicKey))
+                        .put("pkSig", encodeB64Url(signEncryptionKey(i.signSeed, s.from.id, i.enc.publicKey))),
+                )
+        },
+    ).toString()
+
+    private fun receivedTree(path: String): LoginResponse {
+        val (id, after) = Regex("/api/shares/received/([^/]+)/nodes\\?limit=1000(?:&after=(.+))?").matchEntire(path)!!.destructured
+        val s = shares[Id.parse(id)] ?: return FakeServer.error(404, "not_found")
+        val out = LinkedHashMap<Id, JSONObject>()
+        fun add(at: Id) {
+            val n = nodes[at] ?: return
+            if (!n.isNull("trashedAt")) return
+            out[at] = JSONObject(n.toString()).also { if (at == s.node) it.put("parentId", JSONObject.NULL) }
+            nodes.values.filter { it.optString("parentId") == at.toString() }.map { it.id("id") }.forEach(::add)
+        }
+        add(s.node)
+        val all = tamper(s, out.values.toList()).sortedBy { it.getString("id") }.filter { it.getString("id") > after }
+        val page = all.take(pageSize)
+        return FakeServer.ok(JSONObject().put("nodes", JSONArray(page)).put("hasMore", all.size > page.size).toString())
+    }
+
+    /** Derivados cifrados, por versión. */
+    val derivatives = HashMap<Pair<Id, String>, ByteArray>()
+
+    private fun wire(v: JSONObject): JSONObject {
+        val id = v.id("id")
+        return JSONObject(v.toString()).put("derivatives", JSONArray(derivatives.keys.filter { it.first == id }.map { it.second }))
+    }
+
+    /** Quien tiene la clave del archivo le pone una miniatura. */
+    fun illustrate(file: Id, image: ByteArray, kind: DerivativeKind = DerivativeKind.THUMB) {
+        val v = versions.getValue(file)
+        derivatives[v.id("id") to kind.name.lowercase()] = Derivatives.seal(cvkOf(file), v.id("blobId"), kind, image)
+    }
+
+    fun derivativeOf(file: Id, kind: DerivativeKind): ByteArray? =
+        derivatives[versionOf(file) to kind.name.lowercase()]?.let { Derivatives.open(cvkOf(file), versions.getValue(file).id("blobId"), kind, it) }
+
+    override fun get(path: String, max: Int): ByteArray {
+        calls += path
+        if (offline) throw IOException("offline")
+        if (revoked) throw LoginError("unauthorized", status = 401)
+        val (version, kind) = Regex("/api/versions/(.+)/derivatives/(.+)").matchEntire(path)!!.destructured
+        return readAtMost((derivatives[Id.parse(version) to kind] ?: throw LoginError("not_found", status = 404)).inputStream(), max)
+    }
+
+    fun keyring(
+        counter: Long,
+        epochs: Map<Id, Long>,
+        rotations: Set<Id> = emptySet(),
+        grants: Map<Id, String> = emptyMap(),
+        contacts: Map<String, Any?> = emptyMap(),
+        grantEpochs: Map<Id, Long> = emptyMap(),
+    ) {
         val value = mapOf(
             "v" to 3L,
             "epochs" to epochs.mapKeys { it.key.toString() },
+            "contacts" to contacts,
+            "grantEpochs" to grantEpochs.mapKeys { it.key.toString() },
             "rotations" to rotations.associate { it.toString() to 1L },
             "grants" to grants.entries.associate { (node, who) -> Id.random().toString() to mapOf("nodeId" to node.toString(), "granteeId" to who) },
         )
@@ -189,7 +298,9 @@ class FakeDrive : DriveTransport {
                 } catch (e: LoginError) {
                     FakeServer.error(e.status, e.code)
                 }
-            path.endsWith("/versions") -> FakeServer.ok(JSONArray().put(versions.getValue(Id.parse(path.split('/')[3]))).toString())
+            path == "/api/shares/received" -> FakeServer.ok(received())
+            path.startsWith("/api/shares/received/") -> receivedTree(path)
+            path.endsWith("/versions") -> FakeServer.ok(JSONArray().put(wire(versions.getValue(Id.parse(path.split('/')[3])))).toString())
             else -> account.send(method, path, json)
         }
     }
@@ -210,7 +321,7 @@ class FakeDrive : DriveTransport {
     private fun fail(code: String, status: Int = 409): Nothing = throw LoginError(code, status = status)
     private fun JSONObject.id(key: String) = Id.parse(getString(key))
     private fun JSONObject.bytes(key: String) = Base64.getUrlDecoder().decode(getString(key))
-    private fun epochOf(id: Id) = nodes.getValue(id).getLong("keyEpoch")
+    internal fun epochOf(id: Id) = nodes.getValue(id).getLong("keyEpoch")
 
     private fun parentFor(o: JSONObject): Id {
         val parent = o.id("parentId")
@@ -224,6 +335,7 @@ class FakeDrive : DriveTransport {
         val parent = parentFor(o)
         val id = o.id("id")
         if (id in nodes) fail("conflict")
+        if (parent in theirs) theirs += id
         // Con su AAD: otro id, otra carpeta u otra epoch no se abriría.
         nk[id] = unwrapNodeKey(nk.getValue(parent), o.bytes("wrappedKey"), id, parent, 0)
         nodes[id] = JSONObject()
@@ -328,7 +440,7 @@ class FakeDrive : DriveTransport {
 
     var onPut: () -> LoginResponse? = { null }
 
-    override fun put(path: String, body: ByteArray, sha256: String) = object : PutCall {
+    override fun put(path: String, body: ByteArray, sha256: String?) = object : PutCall {
         @Volatile var cancelled = false
         override fun cancel() {
             cancelled = true
@@ -337,6 +449,12 @@ class FakeDrive : DriveTransport {
             onPut()?.let { return it }
             if (offline || cancelled) throw IOException("offline")
             if (revoked) return FakeServer.error(401, "unauthorized")
+            Regex("/api/versions/(.+)/derivatives/(.+)").matchEntire(path)?.let {
+                calls += path
+                val key = Id.parse(it.groupValues[1]) to it.groupValues[2]
+                if (derivatives.putIfAbsent(key, body) != null) return FakeServer.error(409, "derivative_exists")
+                return FakeServer.ok("{}")
+            }
             val (id, from, count) = Regex("/api/uploads/(.+)/chunks\\?from=(\\d+)&count=(\\d+)").matchEntire(path)!!.destructured
             val u = uploads[Id.parse(id)] ?: return FakeServer.error(404, "not_found")
             assertEquals(java.security.MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }, sha256)
@@ -392,7 +510,7 @@ class FakeDrive : DriveTransport {
     }
 
     private fun sync(since: Long): String {
-        val all = (nodes.values.map { it to true } + tombstones.map { it to false })
+        val all = (nodes.values.filter { it.id("id") !in theirs }.map { it to true } + tombstones.map { it to false })
             .filter { it.first.getLong("changeSeq") > since }.sortedBy { it.first.getLong("changeSeq") }
         val page = all.take(pageSize)
         return JSONObject()
@@ -524,6 +642,30 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
         if (!queueFull) queue = sealed
         return !queueFull
     }
+
+    // --- Copias en el teléfono ---
+
+    /** Pasa por su formato en disco, como la de verdad. */
+    var tree: ByteArray? = null
+    var treeSaves = 0
+    override fun loadTree() = tree?.let(Snapshot::decode)
+    override fun saveTree(s: Snapshot) {
+        treeSaves++
+        tree = s.encode()
+    }
+    var recents: ByteArray? = null
+    override suspend fun loadRecents() = recents
+    override suspend fun saveRecents(sealed: ByteArray) {
+        recents = sealed
+    }
+    val thumbs = HashMap<Id, ByteArray>()
+    override fun loadThumb(version: Id) = thumbs[version]
+    override fun saveThumb(version: Id, sealed: ByteArray) {
+        thumbs[version] = sealed
+    }
+    var rendered: (InputStream) -> Map<DerivativeKind, ByteArray>? = { null }
+    override fun render(open: () -> InputStream) = open().use { rendered(it) }
+
     override fun source(ref: String): UploadSource = sources[ref] ?: FakeSource(ByteArray(0), ref = ref).apply { gone = true }
     override fun sweep() = grants.sweep(grants.epoch, listOf(refs()))
 }
