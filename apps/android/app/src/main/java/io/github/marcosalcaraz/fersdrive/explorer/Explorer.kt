@@ -649,6 +649,7 @@ class Explorer(
      * si la sesión ya no vale.
      */
     private suspend fun syncShared(t: DriveTree) {
+        var wanted: List<Received>? = null
         try {
             val all = withContext(io) { api.received() }
             val trust = withContext(work) { if (t.floors.fresh) all.map { t.floors.trust(it.owner) } else null }
@@ -660,6 +661,7 @@ class Explorer(
                 return
             }
             val trusted = all.filterIndexed { i, _ -> trust[i] == Trust.PINNED }.associateBy { it.node }.values.toList()
+            wanted = trusted
             _ui.value = _ui.value.copy(sharesPending = trust.count { it == Trust.NEW }, sharesBlocked = trust.count { it == Trust.CHANGED })
             val before = sharedList
             val same = before != null && before.size == trusted.size && before.zip(trusted).all { (a, b) -> a.same(b) }
@@ -679,7 +681,7 @@ class Explorer(
             if (error.code == "too_many_shared") {
                 // No se repite en cada sincronización: es mucho para volver a bajarlo.
                 sharedDue = false
-                put(t, emptyList(), sharedList ?: emptyList())
+                put(t, emptyList(), wanted)
             }
             _ui.value = _ui.value.copy(sharedError = error.code)
         }

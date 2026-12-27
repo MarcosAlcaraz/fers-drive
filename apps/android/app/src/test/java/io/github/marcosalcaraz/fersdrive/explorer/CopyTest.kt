@@ -1,0 +1,265 @@
+package io.github.marcosalcaraz.fersdrive.explorer
+
+import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol.SaveMode
+import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.Ids
+import io.github.marcosalcaraz.fersdrive.crypto.NodeMeta
+import io.github.marcosalcaraz.fersdrive.crypto.encryptNodeMeta
+import io.github.marcosalcaraz.fersdrive.login.MemoryKeys
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/** La copia del árbol en el teléfono: qué se ve sin red y qué no puede conseguir. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class CopyTest : WriteTestBase() {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private fun TestScope.reopened(offline: Boolean = true): Explorer {
+        drive.offline = offline
+        return opened()
+    }
+
+    @Test fun `sin red se consulta y se busca, pero no se cambia ni se baja nada`() = runTest {
+        val a = drive.folder(Ids.root, "Fotos")
+        val f = drive.file(a, "playa.jpg")
+        opened().close()
+        val e = reopened()
+        assertEquals(Step.READY, e.ui.value.step)
+        assertEquals("network", e.ui.value.error?.code)
+        assertFalse(e.ui.value.open || e.ui.value.synced)
+        assertEquals(listOf("Fotos"), e.names())
+        e.openFolder(a)
+        settle()
+        assertEquals(listOf("playa.jpg"), e.names())
+        e.openSection(Section.SEARCH)
+        e.search(SearchQuery("PLAYA"))
+        pass(1)
+        assertEquals(listOf("playa.jpg"), e.names())
+        e.save(f, "playa.jpg", SaveMode.DOWNLOAD)
+        e.changes.star(listOf(f), true)
+        e.changes.trash(listOf(f), null)
+        e.changes.createFolder(a, "x")
+        pass(60)
+        assertTrue(e.transfers.value.isEmpty())
+        assertEquals(0, drive.writes.size)
+        // Con red, sigue donde estaba.
+        drive.offline = false
+        e.refresh()
+        settle()
+        assertTrue(e.ui.value.open && e.ui.value.synced)
+        assertNull(e.ui.value.error)
+        assertEquals(Section.SEARCH, e.ui.value.place)
+    }
+
+    @Test fun `la copia se ve antes que la red y solo se pide lo nuevo`() = runTest {
+        drive.file(Ids.root, "a.txt")
+        opened().close()
+        val since = drive.nodes.values.maxOf { it.getLong("changeSeq") }
+        drive.file(Ids.root, "b.txt")
+        drive.calls.clear()
+        var seen: List<String>? = null
+        lateinit var e: Explorer
+        drive.onCall = {
+            if (seen == null && it.startsWith("/api/sync")) seen = e.names()
+            null
+        }
+        host.remember()
+        val d = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        e = Explorer(host, "full", drive, backgroundScope, d, d)
+        e.open()
+        settle()
+        assertEquals(listOf("a.txt"), seen)
+        assertEquals(listOf("a.txt", "b.txt"), e.names())
+        assertTrue(drive.calls.any { it.startsWith("/api/sync?since=$since&") })
+        assertTrue(drive.calls.none { it.startsWith("/api/sync?since=0&") })
+    }
+
+    @Test fun `un nombre de la copia no pasa por bueno con las claves abiertas`() = runTest {
+        val f = drive.file(Ids.root, "verdad.txt")
+        opened().close()
+        val s = Snapshot.decode(host.tree!!)!!
+        host.tree = Snapshot(s.userId, s.rootId, s.since, s.nodes.map { (n, name) -> n to if (n.id == f) "mentira.txt" else name }, s.grants).encode()
+        // Sin claves es lo único que hay; no sale del teléfono ni se escribe con ello.
+        reopened().let {
+            assertEquals(listOf("mentira.txt"), it.names())
+            it.close()
+        }
+        val e = reopened(offline = false)
+        assertEquals(listOf("verdad.txt"), e.names())
+        e.openSection(Section.SEARCH)
+        e.search(SearchQuery("mentira"))
+        pass(1)
+        assertEquals(emptyList<String>(), e.names())
+    }
+
+    @Test fun `una copia antigua no baja marcas ni ensena lo revertido`() = runTest {
+        val a = drive.folder(Ids.root, "Dentro")
+        opened().close()
+        val old = host.tree
+        drive.rotate(a)
+        opened().close()
+        assertEquals(1L, FloorMarks.parse(Ids.user.toString(), host.floors!!).epochs[a])
+        host.tree = old
+        val e = reopened()
+        assertEquals(NodeName.Rollback, e.ui.value.rows.single().name)
+        e.openFolder(a)
+        settle()
+        assertEquals(FolderState.ROLLBACK, e.ui.value.state)
+        assertEquals(1L, FloorMarks.parse(Ids.user.toString(), host.floors!!).epochs[a])
+        // Y el servidor tampoco puede aprovecharla.
+        e.openRoot()
+        drive.offline = false
+        e.refresh()
+        settle()
+        assertEquals(listOf("Dentro"), e.names())
+    }
+
+    @Test fun `no se escribe con la copia aunque haya claves hasta sincronizar`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        opened().close()
+        drive.onCall = { if (it.startsWith("/api/sync")) throw java.io.IOException("cut") else null }
+        val e = opened()
+        assertTrue(e.ui.value.open)
+        assertFalse(e.ui.value.synced)
+        assertEquals(listOf("A"), e.names())
+        for (change in listOf<() -> Unit>({ e.changes.createFolder(a, "x") }, { e.changes.trash(listOf(a), null) }, { e.changes.star(listOf(a), true) })) {
+            change()
+            pass(60)
+            assertEquals("network", e.changeError())
+            e.changes.dismiss(e.change.value!!.id)
+        }
+        assertEquals(0, drive.writes.size)
+    }
+
+    @Test fun `con la sesion cerrada por el servidor se quita lo que se veia`() = runTest {
+        drive.file(Ids.root, "a.txt")
+        opened().close()
+        drive.revoked = true
+        val e = opened()
+        assertEquals(1, host.lost)
+        assertEquals(Step.ENDED, e.ui.value.step)
+        assertEquals(emptyList<Row>(), e.ui.value.rows)
+    }
+
+    @Test fun `sin claves guardadas se pide la contrasena y no queda la copia a la vista`() = runTest {
+        drive.file(Ids.root, "a.txt")
+        opened().close()
+        val d = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        host.stored = null
+        val e = Explorer(host, "full", drive, backgroundScope, d, d)
+        e.open()
+        settle()
+        assertEquals(Step.UNLOCK, e.ui.value.step)
+        assertEquals(emptyList<Row>(), e.ui.value.rows)
+    }
+
+    @Test fun `lo de otros en la copia se ve, y al volver se comprueba de nuevo`() = runTest {
+        val ana = drive.Person(Ids.user2, "ana")
+        val team = drive.folder(ana.root, "Equipo")
+        drive.accept(ana)
+        drive.share(ana, team)
+        opened().close()
+        val e = reopened()
+        e.openSection(Section.SHARED)
+        settle()
+        assertEquals(listOf("Equipo"), e.names())
+        // Mientras tanto dejó de ser de fiar.
+        ana.identity = io.github.marcosalcaraz.fersdrive.crypto.Identity.generate()
+        drive.offline = false
+        e.refresh()
+        settle()
+        assertEquals(emptyList<String>(), e.names())
+        assertEquals(1, e.ui.value.sharesBlocked)
+    }
+
+    // --- El archivo -----------------------------------------------------------------------------
+
+    private val account = "ab".repeat(16)
+    private val device = MemoryKeys()
+    private fun cache() = TreeCache(AccountFiles(tmp.root), device)
+    private fun snapshot(name: String = "a.txt", since: Long = 7): Snapshot {
+        val id = Ids.file
+        val key = ByteArray(32)
+        val n = DriveNode(id, Ids.root, false, encryptNodeMeta(key, id, NodeMeta(mapOf("name" to name))), ByteArray(60), WrapKind.PARENT, 3, Ids.version, 99, true, false, false, 5, 6)
+        return Snapshot(Ids.user, Ids.root, since, listOf(n to name), emptyList())
+    }
+
+    @Test fun `el archivo va cifrado y atado a cuenta, servidor y sesion`() {
+        val c = cache()
+        val g = c.open(account)
+        assertTrue(c.save(account, g, "https://a.example", "s1", snapshot("nombre-secreto.txt")))
+        val file = File(tmp.root, account)
+        assertFalse("nombre-secreto" in String(file.readBytes(), Charsets.ISO_8859_1))
+        val back = c.load(account, g, "https://a.example", "s1")!!
+        assertEquals(7, back.since)
+        val (n, name) = back.nodes.single()
+        assertEquals("nombre-secreto.txt", name)
+        assertTrue(n.starred && !n.folder && n.epoch == 3L && n.version == Ids.version && n.parent == Ids.root)
+        for ((origin, session) in listOf("https://a.example" to "s2", "https://b.example" to "s1")) {
+            assertTrue(c.save(account, g, "https://a.example", "s1", snapshot()))
+            assertNull(c.load(account, g, origin, session))
+            assertFalse("lo que no se abre se borra", file.exists())
+        }
+        // Otra cuenta, con la misma clave del dispositivo.
+        val other = "cd".repeat(16)
+        c.save(account, g, "https://a.example", "s1", snapshot())
+        file.copyTo(File(tmp.root, other))
+        device.keys["fd-tree-$other"] = device.keys["fd-tree-$account"]!!
+        assertNull(c.load(other, c.open(other), "https://a.example", "s1"))
+    }
+
+    @Test fun `danado, cortado o con un byte de mas no se lee`() {
+        val c = cache()
+        val g = c.open(account)
+        val file = File(tmp.root, account)
+        c.save(account, g, "o", "s", snapshot())
+        val good = file.readBytes()
+        for (i in good.indices step 7) {
+            file.writeBytes(good.copyOf().also { it[i] = (it[i].toInt() xor 1).toByte() })
+            assertNull("byte $i", c.load(account, g, "o", "s"))
+        }
+        for (bad in listOf(ByteArray(0), byteArrayOf(127, -1), good.copyOf(good.size - 1), good + 0, good.copyOf(40))) {
+            file.writeBytes(bad)
+            assertNull(c.load(account, g, "o", "s"))
+        }
+        file.writeBytes(good)
+        assertNotNull(c.load(account, g, "o", "s"))
+        assertNull(Snapshot.decode(snapshot().encode() + 0))
+        assertNull(Snapshot.decode(ByteArray(200) { -1 }))
+    }
+
+    @Test fun `al cerrar sesion se borra, y un guardado tardio no la recrea`() {
+        val c = cache()
+        val g = c.open(account)
+        c.save(account, g, "o", "s", snapshot())
+        c.forget(account)
+        assertNull(c.load(account, g, "o", "s"))
+        assertFalse(c.save(account, g, "o", "s", snapshot()))
+        c.purge(account)
+        assertEquals(0, tmp.root.list()!!.size)
+        assertTrue(device.keys.isEmpty())
+        assertFalse(c.save(account, g, "o", "s", snapshot()))
+        assertEquals(0, tmp.root.list()!!.size)
+        // Una sesión nueva empieza limpia.
+        assertTrue(c.save(account, c.open(account), "o", "s2", snapshot()))
+        c.retain(emptySet())
+        assertEquals(0, tmp.root.list()!!.size)
+        assertTrue(device.keys.isEmpty())
+    }
+
+    @Test fun `con un almacen de claves roto no hay copia, y nada mas falla`() {
+        val c = TreeCache(AccountFiles(tmp.root), MemoryKeys(broken = true))
+        assertFalse(c.save(account, c.open(account), "o", "s", snapshot()))
+        assertEquals(0, tmp.root.list()!!.size)
+    }
+}

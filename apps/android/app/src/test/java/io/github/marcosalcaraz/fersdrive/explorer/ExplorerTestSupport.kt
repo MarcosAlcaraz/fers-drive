@@ -213,6 +213,7 @@ class FakeDrive : DriveTransport {
 
     /** Derivados cifrados, por versión. */
     val derivatives = HashMap<Pair<Id, String>, ByteArray>()
+    var revokedDerivatives = false
 
     private fun wire(v: JSONObject): JSONObject {
         val id = v.id("id")
@@ -451,6 +452,7 @@ class FakeDrive : DriveTransport {
             if (revoked) return FakeServer.error(401, "unauthorized")
             Regex("/api/versions/(.+)/derivatives/(.+)").matchEntire(path)?.let {
                 calls += path
+                if (revokedDerivatives) return FakeServer.error(403, "forbidden")
                 val key = Id.parse(it.groupValues[1]) to it.groupValues[2]
                 if (derivatives.putIfAbsent(key, body) != null) return FakeServer.error(409, "derivative_exists")
                 return FakeServer.ok("{}")

@@ -14,7 +14,11 @@ import io.github.marcosalcaraz.fersdrive.crypto.wrapMasterKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapSecretKey
 import org.json.JSONObject
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 const val ORIGIN = "https://drive.example.com"
 const val NEW_PASSWORD = "otra frase larga de prueba"
@@ -182,5 +186,31 @@ class FakeHost(val server: FakeServer) : LoginHost {
     val pages = ArrayList<String>()
     override fun openPage(path: String) {
         pages += path
+    }
+}
+
+/** El Keystore, en memoria. */
+class MemoryKeys(var broken: Boolean = false) : DeviceKeys {
+    val keys = HashMap<String, ByteArray>()
+    private fun run(mode: Int, alias: String, iv: ByteArray, data: ByteArray, aad: ByteArray): ByteArray {
+        val key = keys[alias] ?: throw GeneralSecurityException()
+        return Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            updateAAD(aad)
+            doFinal(data)
+        }
+    }
+    override fun create(alias: String) {
+        if (broken) throw IllegalStateException("keystore")
+        keys[alias] = randomBytes(32)
+    }
+    override fun encrypt(alias: String, plain: ByteArray, aad: ByteArray): ByteArray {
+        val iv = randomBytes(12)
+        return iv + run(Cipher.ENCRYPT_MODE, alias, iv, plain, aad)
+    }
+    override fun decrypt(alias: String, data: ByteArray, aad: ByteArray) =
+        run(Cipher.DECRYPT_MODE, alias, data.copyOf(12), data.copyOfRange(12, data.size), aad)
+    override fun delete(alias: String) {
+        keys.remove(alias)
     }
 }
