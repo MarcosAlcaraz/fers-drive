@@ -96,7 +96,9 @@ internal class EditState {
 @OptIn(ExperimentalFoundationApi::class)
 internal fun Modifier.pickable(actions: Actions, row: FileRow, selection: Set<Id>): Modifier {
     val toggle = { actions.explorer.select(if (row.id in selection) selection - row.id else selection + row.id) }
-    return combinedClickable(onLongClick = toggle) { if (selection.isEmpty()) actions.open(row) else toggle() }
+    // Sin conexión, o en la papelera, no hay nada que hacer con lo marcado.
+    val mark = { if (actions.explorer.ui.value.synced) toggle() }
+    return combinedClickable(onLongClick = mark.takeIf { !row.trashed }) { if (selection.isEmpty()) actions.open(row) else toggle() }
         .semantics { if (selection.isNotEmpty()) selected = row.id in selection }
 }
 
@@ -115,8 +117,17 @@ internal fun SelectionBar(actions: Actions, rows: List<FileRow>, edit: EditState
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium,
         )
-        if (readable) {
+        val structural = rows.all { it.canStructure }
+        // Lo mío y lo de otro no van juntos a ninguna carpeta.
+        if (readable && structural && rows.none { it.foreign != rows[0].foreign }) {
             IconAction(R.drawable.ic_folder_input, R.string.explorer_move) { edit.moving = rows }
+        }
+        if (readable && rows.all { it.foreign }) {
+            IconAction(R.drawable.ic_copy, R.string.explorer_copy_to_mine) {
+                clear()
+                actions.copyToMine(rows)
+            }
+        } else if (readable && structural) {
             IconAction(R.drawable.ic_copy, R.string.explorer_copy) {
                 clear()
                 changes.copy(ids)
@@ -127,7 +138,7 @@ internal fun SelectionBar(actions: Actions, rows: List<FileRow>, edit: EditState
             clear()
             changes.star(ids, star)
         }
-        IconAction(R.drawable.ic_trash_2, R.string.explorer_to_trash) {
+        if (structural) IconAction(R.drawable.ic_trash_2, R.string.explorer_to_trash) {
             clear()
             actions.trash(rows)
         }
@@ -185,10 +196,12 @@ internal fun EditDialogs(actions: Actions, ui: ExplorerUi, edit: EditState) {
             actions,
             title = if (name != null) stringResource(R.string.explorer_move_one, name) else pluralStringResource(R.plurals.explorer_move_many, rows.size, rows.size),
             confirm = R.string.explorer_move_here,
-            start = ui.folder,
+            start = ui.folder ?: rows.first().parent,
             hidden = ids.toSet(),
             // Ya están ahí.
-            blocked = ui.folder,
+            blocked = rows.map { it.parent }.distinct().singleOrNull(),
+            // Lo de otro no sale de su raíz.
+            confined = rows.any { it.foreign },
             onClose = { edit.moving = null },
         ) { to, target ->
             explorer.select(emptySet())
@@ -207,6 +220,7 @@ internal fun EditDialogs(actions: Actions, ui: ExplorerUi, edit: EditState) {
             start = ui.folder,
             hidden = emptySet(),
             blocked = null,
+            confined = false,
             onClose = { explorer.takeShared(null) },
         ) { to, _ -> explorer.takeShared(to) }
     }
@@ -245,7 +259,7 @@ private fun NameDialog(title: Int, label: Int, confirm: Int, initial: String, se
     )
 }
 
-/** Elige una carpeta propia. [onPick] recibe también su nombre; null en «Mi unidad». */
+/** Elige una carpeta; con [confined], sin salir de la raíz recibida. [onPick] recibe también su nombre; null en «Mi unidad». */
 @Composable
 private fun FolderPicker(
     actions: Actions,
@@ -254,6 +268,7 @@ private fun FolderPicker(
     start: Id?,
     hidden: Set<Id>,
     blocked: Id?,
+    confined: Boolean,
     onClose: () -> Unit,
     onPick: (Id, String?) -> Unit,
 ) {
@@ -278,7 +293,7 @@ private fun FolderPicker(
                 if (v == null) return@Column
                 val here = v.crumbs.lastOrNull()
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (here != null) {
+                    if (here != null && !(confined && v.crumbs.size == 1 && v.foreign)) {
                         val up = stringResource(R.string.explorer_parent)
                         TextButton(onClick = { at = v.crumbs.getOrNull(v.crumbs.size - 2)?.id ?: actions.explorer.rootId }) {
                             Icon(painterResource(R.drawable.ic_arrow_up), up, Modifier.size(20.dp))
@@ -312,7 +327,7 @@ private fun FolderPicker(
                     onClose()
                     onPick(v!!.folder, (v.crumbs.lastOrNull()?.name as? NodeName.Known)?.name)
                 },
-                enabled = v != null && v.state == FolderState.READY && v.folder != blocked,
+                enabled = v != null && v.state == FolderState.READY && v.canAdd && v.folder != blocked,
             ) { Text(stringResource(confirm)) }
         },
         dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.cancel)) } },
@@ -449,6 +464,9 @@ private fun workError(code: String): String = stringResource(
         "server_outdated" -> R.string.explorer_error_server_outdated
         "version_changed", "version_mismatch" -> R.string.explorer_error_version_changed
         "copy_mismatch" -> R.string.explorer_error_copy_mismatch
+        "other_share" -> R.string.explorer_error_other_share
+        "too_many_shared" -> R.string.explorer_error_too_many_shared
+        "share_unavailable" -> R.string.explorer_unavailable_text
         "access_lost" -> R.string.explorer_error_access_lost
         "rotation_pending" -> R.string.explorer_error_rotation_pending
         "no_key_path" -> R.string.explorer_error_no_key_path

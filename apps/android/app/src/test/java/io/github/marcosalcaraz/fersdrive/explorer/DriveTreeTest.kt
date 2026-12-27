@@ -409,4 +409,33 @@ class DriveTreeTest : CryptoTestBase() {
         tree.floors.outdated()
         assertEquals("keyring_stale", code { tree.newFolder(a, Id.random(), "x") })
     }
+
+    @Test fun `recorrer un arbol con un ciclo acaba`() {
+        val a = drive.folder(Ids.root, "a")
+        val b = drive.folder(a, "b")
+        fun node(id: Id, parent: Id) = DriveNode(id, parent, true, ByteArray(9), ByteArray(9), WrapKind.PARENT, 0, null, 0, false, false, false, 0, 9)
+        tree.upsert(node(a, b))
+        tree.upsert(node(b, a))
+        assertEquals("cycle", code { tree.contents(a) })
+    }
+
+    @Test fun `un suelo nuevo oculta lo de dentro, y la carpeta al dia lo devuelve`() {
+        val a = drive.folder(Ids.root, "a")
+        val b = drive.folder(a, "b")
+        val f = drive.file(b, "f.txt")
+        sync()
+        tree.loadKeyring(null)
+        fun seen(): Pair<String?, String?> {
+            val n = tree.node(f)!!
+            tree.decryptNames(listOf(n))
+            return (tree.peekName(n) as? NodeName.Known)?.name to tree.searchName(n)
+        }
+        assertEquals("f.txt" to "f.txt", seen())
+        drive.keyring(1, mapOf(a to 1))
+        tree.loadKeyring(api.prefs())
+        assertEquals(null to null, seen())
+        drive.rotate(a)
+        sync()
+        assertEquals("f.txt" to "f.txt", seen())
+    }
 }

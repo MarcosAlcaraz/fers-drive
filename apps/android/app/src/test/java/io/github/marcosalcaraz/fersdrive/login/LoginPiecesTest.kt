@@ -61,31 +61,6 @@ class LoginPiecesTest : CryptoTestBase() {
     }
 
     /** Como el Keystore, pero en memoria. */
-    private class MemoryKeys(var broken: Boolean = false) : DeviceKeys {
-        val keys = HashMap<String, ByteArray>()
-        private fun run(mode: Int, alias: String, iv: ByteArray, data: ByteArray, aad: ByteArray): ByteArray {
-            val key = keys[alias] ?: throw GeneralSecurityException()
-            return Cipher.getInstance("AES/GCM/NoPadding").run {
-                init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-                updateAAD(aad)
-                doFinal(data)
-            }
-        }
-        override fun create(alias: String) {
-            if (broken) throw IllegalStateException("keystore")
-            keys[alias] = io.github.marcosalcaraz.fersdrive.crypto.randomBytes(32)
-        }
-        override fun encrypt(alias: String, plain: ByteArray, aad: ByteArray): ByteArray {
-            val iv = io.github.marcosalcaraz.fersdrive.crypto.randomBytes(12)
-            return iv + run(Cipher.ENCRYPT_MODE, alias, iv, plain, aad)
-        }
-        override fun decrypt(alias: String, data: ByteArray, aad: ByteArray) =
-            run(Cipher.DECRYPT_MODE, alias, data.copyOf(12), data.copyOfRange(12, data.size), aad)
-        override fun delete(alias: String) {
-            keys.remove(alias)
-        }
-    }
-
     @Test
     fun `claves guardadas - solo se abren con su cuenta, origen, usuario y sesión`() {
         val a = "a".repeat(32)

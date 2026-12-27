@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -122,6 +123,12 @@ internal class Uploads(
 
         /** Quitada de la cola: al acabar lo que tenga entre manos se borran sus claves. */
         var dropped = false
+
+        /** Va a algo de otra persona. */
+        var shared = false
+
+        /** Con qué permiso se cifró: si cambia antes de acabar, no se completa. */
+        var line: DriveTree.Line? = null
         val name get() = (target as? Target.New)?.name ?: info.name
 
         /** Lo que hubiera en el servidor ya no sirve: ids nuevos, y la clave no se vuelve a usar. */
@@ -448,6 +455,7 @@ internal class Uploads(
             while (true) {
                 try {
                     transfer(item)
+                    illustrate(item)
                     break
                 } catch (_: Finished) {
                     break
@@ -460,7 +468,8 @@ internal class Uploads(
                     // Las claves de la carpeta cambiaron: ni la creación ni el final valen ya.
                     if (e.code != "stale_key" || ++item.restarts > MAX_RESTARTS) throw e
                     item.status = UploadStatus.UPLOADING
-                    retrying(item) { link.resync() }
+                    // Pudo completarse con las de antes y perderse la respuesta: entonces ya está.
+                    if (retrying(item) { landed(item) }) break
                     abandon(item)
                 }
             }
@@ -469,6 +478,7 @@ internal class Uploads(
             doneBytes += item.info.size
             item.dropped = true
             host.sweep()
+            link.uploaded(item.node)
             link.changed()
         } catch (e: CancellationException) {
             throw e
@@ -485,6 +495,7 @@ internal class Uploads(
     }
 
     private suspend fun transfer(item: Item) {
+        item.shared = withContext(link.work) { link.tree.node((item.target as? Target.New)?.parent ?: item.node)?.foreign == true }
         checkSource(item)
         val upload = retrying(item) {
             link.freshen()
@@ -545,7 +556,7 @@ internal class Uploads(
 
     /** ¿Se completó ya, aunque la respuesta no llegara? */
     private suspend fun landed(item: Item): Boolean {
-        link.resync()
+        link.resync(item.shared)
         val node = withContext(link.work) { link.tree.node(item.node) } ?: return false
         if (node.version == item.version) return true
         return node.version != null && item.version in withContext(link.io) { link.api.versionIds(item.node) }
@@ -578,7 +589,8 @@ internal class Uploads(
             return null
         }
         if (found.node != item.node || found.version != item.version || found.blob != item.blob) throw LoginError("conflict")
-        if (withContext(link.work) { link.tree.node(item.node) } == null) link.resync()
+        if (withContext(link.work) { link.tree.node(item.node) } == null) link.resync(item.shared)
+        item.line = current(item)
         val (keys, meta) = try {
             withContext(link.work) { link.tree.openUpload(found) }
         } catch (e: TreeError) {
@@ -598,8 +610,13 @@ internal class Uploads(
         return found
     }
 
+    /** Lo último de donde va, si es de otra persona. */
+    private suspend fun current(item: Item, force: Boolean = false): DriveTree.Line? =
+        if (!item.shared) null else link.current((item.target as? Target.New)?.parent ?: item.node, force)
+
     private suspend fun create(item: Item): UploadState {
         val meta = meta(item)
+        item.line = current(item)
         // Clave de contenido, clave de nodo y nonces nuevos en cada intento.
         val send: () -> Pair<DriveNode?, UploadState> = when (val t = item.target) {
             is Target.New -> {
@@ -736,11 +753,50 @@ internal class Uploads(
             // Durante la espera otro dispositivo pudo empezar una rotación.
             if (waited) link.freshen(force = true)
             waited = true
-            withContext(link.work) { link.tree.assertWritable(item.node) }
+            val line = current(item, force = true)
+            // Lo subido lleva la clave de antes: no se completa, se empieza otra vez con la de ahora.
+            if (line != null && item.line?.same(line) != true) throw LoginError("stale_key")
+            withContext(link.work) {
+                link.tree.assertWritable(item.node)
+                if (link.tree.node(item.node)!!.epoch != upload.epoch) throw LoginError("stale_key")
+            }
             withContext(link.io) { link.api.complete(upload.id) }
         }
         if (node.id != item.node || node.version != item.version) throw LoginError("bad_response")
         withContext(link.work) { link.tree.upsert(node) }
+    }
+
+    private val rendering = Mutex()
+
+    /**
+     * Miniatura y vista previa de una foto ya subida, si el archivo sigue siendo el mismo. Una cada vez, por
+     * memoria. Si algo falla, las hará la web: la subida ya está hecha.
+     */
+    private suspend fun illustrate(item: Item) {
+        val source = item.source ?: return
+        if (!Derivatives.wanted(item.name, item.mime, item.info.size)) return
+        try {
+            withTimeoutOrNull(RENDER_MS) {
+                rendering.withLock {
+                    val w = item.watch
+                    val size = item.info.size
+                    val images = watched(w, STALL_MS) {
+                        // Dos lecturas: las dimensiones y, reducida, la imagen.
+                        host.render { SourceStream(source.open(w), size) }
+                    } ?: return@withLock
+                    if (infoOf(item) != item.info) return@withLock
+                    val v = withContext(link.io) { link.api.currentVersion(item.node) }
+                    if (v.id != item.version) return@withLock
+                    for ((kind, image) in images) {
+                        val sealed = withContext(link.work) { link.tree.openVersion(item.node, v) { cvk, _ -> Derivatives.seal(cvk, v.blobId, kind, image) } }
+                        withContext(link.io) { link.api.check(link.api.putDerivative(v.id, kind, sealed).send()) }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     /** Reintentos de la web. */
@@ -969,6 +1025,7 @@ internal class Uploads(
 
         /** Sin que llegue ni un byte. */
         const val STALL_MS = 2 * 60_000L
+        const val RENDER_MS = 60_000L
         const val MAX_FAREWELL = 20
         val RESUMABLE = setOf(UploadStatus.PAUSED, UploadStatus.ERROR)
     }

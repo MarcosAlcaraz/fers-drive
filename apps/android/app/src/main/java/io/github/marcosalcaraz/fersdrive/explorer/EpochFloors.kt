@@ -4,6 +4,8 @@ import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Json
 import io.github.marcosalcaraz.fersdrive.crypto.MAX_SAFE_INTEGER
 import io.github.marcosalcaraz.fersdrive.crypto.decryptPrefs
+import io.github.marcosalcaraz.fersdrive.crypto.verifyEncryptionKey
+import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -16,6 +18,8 @@ class FloorMarks(
     /** Contador y huella del último llavero visto; 0 = ninguno. */
     var counter: Long = 0,
     var hash: String? = null,
+    /** Aparte de los nodos: el id de un grant lo elige quien comparte. */
+    val grants: MutableMap<Id, Long> = HashMap(),
 ) {
     /** Sube con cada cambio; [dirty] hasta que se confirma esa escritura con [saved]. */
     var revision = 0L
@@ -23,10 +27,13 @@ class FloorMarks(
     private var savedRevision = 0L
     val dirty get() = revision > savedRevision
 
-    fun raise(id: Id, epoch: Long) {
-        if (epoch <= 0 || epoch <= (epochs[id] ?: 0)) return
-        if (id !in epochs && epochs.size >= MAX) return
-        epochs[id] = epoch
+    fun raise(id: Id, epoch: Long) = raise(epochs, id, epoch)
+    fun raiseGrant(id: Id, epoch: Long) = raise(grants, id, epoch)
+
+    private fun raise(map: MutableMap<Id, Long>, id: Id, epoch: Long) {
+        if (epoch <= 0 || epoch <= (map[id] ?: 0)) return
+        if (id !in map && map.size >= MAX) return
+        map[id] = epoch
         revision++
     }
 
@@ -48,6 +55,7 @@ class FloorMarks(
             "counter" to counter,
             "hash" to hash,
             "epochs" to epochs.entries.associate { it.key.toString() to it.value },
+            "grants" to grants.entries.associate { it.key.toString() to it.value },
         ),
     )
 
@@ -68,6 +76,7 @@ class FloorMarks(
                 readEpochs(o["epochs"]),
                 (o["counter"] as? Long)?.coerceAtLeast(0) ?: 0,
                 o["hash"] as? String,
+                readEpochs(o["grants"]),
             )
         }
 
@@ -160,7 +169,8 @@ class FloorStore(dir: File) {
 /**
  * Suelos de epoch de la cuenta (docs/criptografia.md §2.18): los del llavero, que valen para todos los
  * dispositivos, y las marcas de este. Del llavero se usan además las rotaciones comprometidas y los
- * grants, que deciden qué se puede escribir; la app nunca lo cambia.
+ * grants, que deciden qué se puede escribir, y los contactos, que deciden qué se abre de otros; la app
+ * nunca lo cambia.
  */
 class EpochFloors(private val marks: FloorMarks) {
     private var keyring: Map<Id, Long> = emptyMap()
@@ -175,6 +185,26 @@ class EpochFloors(private val marks: FloorMarks) {
 
     /** Grants que creó esta cuenta: nodo y destinatario. */
     private var grants: List<Pair<Id, String>> = emptyList()
+
+    private class Contact(val username: String?, val pkSign: String, val pkEnc: String)
+
+    /** Personas cuyas claves aceptó esta cuenta, por id. */
+    private var contacts: Map<String, Contact> = emptyMap()
+    private var grantEpochs: Map<Id, Long> = emptyMap()
+
+    /** `Keyring.check` de la web: las claves de quien comparte, contra las fijadas. */
+    fun trust(o: Owner): Trust {
+        if (!fresh || !verifyEncryptionKey(o.pkSign, o.id, o.pkEnc, o.pkSig)) return Trust.CHANGED
+        val id = o.id.toString()
+        // Un nombre ya conocido con otro id: podría ser una suplantación.
+        val pinned = contacts[id] ?: return if (contacts.values.any { it.username == o.username }) Trust.CHANGED else Trust.NEW
+        return if (pinned.pkSign == encodeB64Url(o.pkSign) && pinned.pkEnc == encodeB64Url(o.pkEnc)) Trust.PINNED else Trust.CHANGED
+    }
+
+    fun grantFloor(id: Id): Long = maxOf(grantEpochs[id] ?: 0, marks.grants[id] ?: 0)
+
+    /** Grant firmado por su dueño y abierto de verdad. */
+    fun openedGrant(id: Id, epoch: Long) = marks.raiseGrant(id, epoch)
 
     /** El servidor anuncia otra versión del llavero. */
     fun outdated() {
@@ -207,6 +237,7 @@ class EpochFloors(private val marks: FloorMarks) {
         fresh = false
         if (encPrefs == null) {
             if (marks.counter > 0) throw KeyringError("keyring_rollback")
+            contacts = emptyMap()
             fresh = true
             return
         }
@@ -222,6 +253,13 @@ class EpochFloors(private val marks: FloorMarks) {
             val grant = g as? Map<*, *>
             id(grant?.get("nodeId"))?.let { node -> (grant?.get("granteeId") as? String)?.let { node to it } }
         } ?: emptyList()
+        grantEpochs = FloorMarks.readEpochs(value?.get("grantEpochs"))
+        contacts = (value?.get("contacts") as? Map<*, *>)?.entries?.mapNotNull { (id, c) ->
+            val contact = c as? Map<*, *>
+            val pkSign = contact?.get("pkSign") as? String ?: return@mapNotNull null
+            val pkEnc = contact["pkEnc"] as? String ?: return@mapNotNull null
+            (id as String) to Contact(contact["username"] as? String, pkSign, pkEnc)
+        }?.toMap() ?: emptyMap()
         fresh = true
     }
 }

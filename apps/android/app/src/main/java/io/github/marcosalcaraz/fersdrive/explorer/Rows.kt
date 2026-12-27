@@ -61,6 +61,19 @@ class Row(
     val updatedAt: Long,
     val starred: Boolean,
     val shared: Boolean,
+    val parent: Id?,
+    /** De otra persona. */
+    val foreign: Boolean,
+    /** Quién la comparte, si es de otra persona. */
+    val owner: String?,
+    /** Se puede renombrar y subirle una versión. */
+    val canWrite: Boolean,
+    /** Se puede mover, tirar y copiar en su misma carpeta. */
+    val canStructure: Boolean,
+    val trashed: Boolean,
+    /** Carpetas hasta ella, en los resultados de una búsqueda. */
+    val where: List<String>?,
+    val bucket: Bucket?,
     internal val version: Id?,
     internal val sortKey: Comparable<Any>?,
     /** Ver `DriveTree.pathOf`. */

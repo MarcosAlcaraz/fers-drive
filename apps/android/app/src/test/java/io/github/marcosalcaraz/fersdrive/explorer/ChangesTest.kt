@@ -529,4 +529,44 @@ class ChangesTest : WriteTestBase() {
         assertEquals("bad_response", e.changeError())
         assertFalse(e.change.value!!.canUndo)
     }
+
+    @Test fun `una carpeta no se copia dentro de si misma`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val sub = drive.folder(a, "sub")
+        val deep = drive.folder(sub, "hondo")
+        drive.file(a, "1.txt")
+        val other = drive.file(Ids.root, "suelto.txt")
+        val e = opened()
+        for (to in listOf(a, sub, deep)) {
+            e.changes.copy(listOf(other, a), to)
+            pass(2)
+            assertEquals("cycle", e.changeError())
+            // Ni siquiera lo que sí se podía.
+            assertEquals(0, drive.writes.size)
+            e.changes.dismiss(e.change.value!!.id)
+        }
+        // Junto a ella, o en otra de fuera, sí.
+        e.changes.copy(listOf(sub), a)
+        pass(2)
+        assertNull(e.changeError())
+    }
+
+    @Test fun `si el destino acaba dentro del original se copia lo que habia al empezar`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        drive.file(a, "f.txt")
+        val b = drive.folder(Ids.root, "B")
+        val e = opened()
+        var once = false
+        drive.lose = { c -> c == "POST /api/nodes" && !once.also { once = true } }
+        drive.before = {
+            // Otro dispositivo la mueve; con la respuesta perdida se vuelve a sincronizar.
+            if (it == "POST /api/nodes" && !once) drive.put(b, a, "B", true)
+            null
+        }
+        e.changes.copy(listOf(a), b)
+        pass(10)
+        assertNull(e.changeError())
+        assertEquals(listOf("A"), drive.childNames(b))
+        assertEquals(listOf("f.txt"), drive.childNames(only(b)))
+    }
 }

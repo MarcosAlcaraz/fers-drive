@@ -192,17 +192,19 @@
     <string name="turnstile_wait">Complete the security check to continue.</string>
     <string name="loading">Loading…</string>
     <string name="settings_explorer">File browser</string>
-    <string name="explorer_setting">Native file browser (beta)</string>
-    <string name="explorer_setting_help">My Drive is shown, decrypted, changed, uploaded and downloaded by the app’s own code. Everything else still opens in the web page.</string>
+    <string name="explorer_setting">Native file browser</string>
+    <string name="explorer_setting_help">My Drive, what others share with you, search, recents and thumbnails are shown and decrypted by the app itself. Turn it off to use the web for everything; the copy of your drive on this phone is then deleted.</string>
     <string name="explorer_forget">Forget this device’s key references (only after a backup restore)</string>
     <string name="explorer_forget_confirm">Only do this if the administrator told you they restored a database backup. This device will stop remembering which keyring version and keys it has seen, so it won’t detect a rollback until it sees them again. Continue?</string>
     <string name="explorer_forgotten">References forgotten.</string>
     <string name="explorer_continue">Continue</string>
     <string name="explorer_open">Open the native file browser</string>
+    <string name="explorer_use_native">Use the native file browser</string>
+    <string name="explorer_use_native_help">This account stays on the web until you turn it on.</string>
     <string name="explorer_unlock_title">Unlock your drive</string>
-    <string name="explorer_unlock_help">Enter your password once to keep your keys on this phone. It is processed here and not sent to the server.</string>
+    <string name="explorer_unlock_help">My Drive now opens in the app, faster and also offline. Type your password once to keep your keys on this phone: it is processed here and never sent to the server. You can turn this off in Settings.</string>
     <string name="explorer_unlock">Unlock</string>
-    <string name="explorer_use_web">Use the web page for now</string>
+    <string name="explorer_use_web">Keep using the web</string>
     <string name="explorer_wrong_password">Wrong password.</string>
     <string name="explorer_too_many">Your drive has too many items for the native file browser. Use the web page.</string>
     <string name="explorer_menu">Open menu</string>
@@ -402,5 +404,70 @@
     <plurals name="explorer_uploads_skipped">
         <item quantity="one">%d file could not be read and will not be uploaded.</item>
         <item quantity="other">%d files could not be read and will not be uploaded.</item>
+    </plurals>
+    <string name="explorer_offline">Offline copy from the last sync. You can look around and search; changes and downloads need a connection.</string>
+    <string name="explorer_syncing_copy">Showing the last sync while your drive opens…</string>
+    <string name="explorer_shared_error">What others share with you could not be updated.</string>
+    <string name="explorer_shared_too_many">What others share with you is too much for this phone. Open it on the web.</string>
+    <string name="explorer_shares_left">Some shared folders are too large for this phone and are not shown. Open them on the web.</string>
+    <plurals name="explorer_shares_down">
+        <item quantity="one">Something shared with you changed and isn’t available until it is updated.</item>
+        <item quantity="other">%d items shared with you changed and aren’t available until they are updated.</item>
+    </plurals>
+    <string name="explorer_unavailable_title">Not available right now</string>
+    <string name="explorer_unavailable_text">Its owner changed how it is shared and it could not be updated yet. Try again.</string>
+    <string name="explorer_keyring_shared">What others share with you is blocked until your contacts keyring can be checked.</string>
+    <string name="explorer_empty_recent_title">No recent files yet</string>
+    <string name="explorer_empty_recent_text">Here you will see what you recently uploaded, modified or opened.</string>
+    <string name="explorer_empty_starred_title">Nothing starred</string>
+    <string name="explorer_empty_starred_text">Star files and folders to find them quickly.</string>
+    <string name="explorer_empty_shared_title">Nothing shared with you</string>
+    <string name="explorer_empty_shared_text">Files people share with you will show up here.</string>
+    <string name="explorer_empty_shared_folder_text">Nothing has been added yet.</string>
+    <string name="explorer_empty_search_title">No results</string>
+    <string name="explorer_empty_search_text">Nothing matches the search and filters. Trash is only included if you pick it under “Location”.</string>
+    <string name="explorer_search_hint">Search files and folders</string>
+    <string name="explorer_search_clear">Clear search</string>
+    <string name="explorer_search_private">The search stays on this phone.</string>
+    <string name="explorer_clear_filters">Clear filters</string>
+    <string name="explorer_filter_type">Type</string>
+    <string name="explorer_filter_owner">Owner</string>
+    <string name="explorer_filter_modified">Modified</string>
+    <string name="explorer_filter_place">Location</string>
+    <string name="explorer_filter_value">%1$s: %2$s</string>
+    <string name="explorer_any">Any</string>
+    <string name="explorer_owner_me">Me</string>
+    <string name="explorer_owner_others">Other people</string>
+    <string name="explorer_modified_today">Today</string>
+    <string name="explorer_modified_week">Last 7 days</string>
+    <string name="explorer_modified_month">Last 30 days</string>
+    <string name="explorer_modified_year">This year</string>
+    <string name="explorer_modified_custom">Custom range</string>
+    <string name="explorer_place_any">My Drive and Shared with me</string>
+    <string name="explorer_results_limited">Showing %1$d of %2$d results</string>
+    <string name="explorer_in_path">In %1$s</string>
+    <string name="explorer_bucket_today">Today</string>
+    <string name="explorer_bucket_week">This week</string>
+    <string name="explorer_bucket_month">This month</string>
+    <string name="explorer_bucket_earlier">Earlier</string>
+    <string name="explorer_owned_by">Shared by %1$s</string>
+    <string name="explorer_copy_to_mine">Copy to My Drive</string>
+    <string name="explorer_error_other_share">Items can only be moved within the same shared folder. Copy them instead.</string>
+    <string name="explorer_error_too_many_shared">There is too much shared content for this phone.</string>
+    <plurals name="explorer_shares_pending">
+        <item quantity="one">%d new item is waiting for you to accept who shares it.</item>
+        <item quantity="other">%d new items are waiting for you to accept who shares them.</item>
+    </plurals>
+    <plurals name="explorer_shares_blocked">
+        <item quantity="one">%d item is blocked: the keys of the person who shares it changed.</item>
+        <item quantity="other">%d items are blocked: the keys of the people who share them changed.</item>
+    </plurals>
+    <plurals name="explorer_results">
+        <item quantity="one">%d result</item>
+        <item quantity="other">%d results</item>
+    </plurals>
+    <plurals name="explorer_indexing">
+        <item quantity="one">indexing %d item…</item>
+        <item quantity="other">indexing %d items…</item>
     </plurals>
 </resources>

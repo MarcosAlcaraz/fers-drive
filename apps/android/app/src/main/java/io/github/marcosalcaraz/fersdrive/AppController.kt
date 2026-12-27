@@ -155,7 +155,8 @@ class AppController(val app: Application) {
             launch(vaultIo) {
                 val ids = list.map { it.id }.toSet()
                 vault.retain(ids)
-                explorers.retain(ids)
+                // Apagado, no queda ninguna copia: puede que la app muriera al borrarlas.
+                explorers.retain(ids, copies = settings.snapshot().nativeExplorer)
             }
             val active = settings.activeAccountId()?.takeIf { id -> list.any { it.id == id } }
                 ?: list.maxByOrNull { it.lastUsedAt }?.id
@@ -208,6 +209,25 @@ class AppController(val app: Application) {
         val allowed = !lock.locked.value && _activeId.value == id && _screen.value == Screen.WEB && host?.get() != null &&
             explorers.shown(id) == null
         fullscreen.enter(id, view, allowed, onHidden)
+    }
+
+    fun setNativeExplorer(on: Boolean) = scope.launch {
+        settings.setNativeExplorer(on)
+        // Encenderlo es pedirlo en todas.
+        if (on) settings.updateAccounts { list -> list.map { it.copy(web = false) } }
+        else {
+            // Que ya esté cerrado cuando se borre lo suyo.
+            settingsState.first { !it.nativeExplorer }
+            explorers.turnedOff()
+        }
+    }
+
+    /** «Seguir en la web» en esa cuenta, o volver al explorador. */
+    fun preferWeb(id: String, web: Boolean) = scope.launch {
+        settings.updateAccounts { list -> list.map { if (it.id == id) it.copy(web = web) else it } }
+        accounts.first { list -> list.none { it.id == id && it.web != web } }
+        if (web) pool.get(id)?.openPage("/")
+        explorers.ensure()
     }
 
     // --- Cuentas ---------------------------------------------------------------------------
