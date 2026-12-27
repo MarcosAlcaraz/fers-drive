@@ -55,11 +55,19 @@ class DriveNode(
         shared = false, trashed, updatedAt, changeSeq, foreign = true,
     )
 
+    fun starred(on: Boolean) = DriveNode(
+        id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, on, shared, trashed, updatedAt, changeSeq, foreign,
+    )
 
     /** Mismo tramo del camino de claves: lo abierto con uno vale para el otro. */
     fun sameKeyPath(o: DriveNode): Boolean = this === o ||
         id == o.id && parent == o.parent && folder == o.folder && foreign == o.foreign && wrapKind == o.wrapKind && epoch == o.epoch &&
         wrappedKey.contentEquals(o.wrappedKey)
+
+    /** El mismo en todo lo que se enseña. */
+    fun same(o: DriveNode): Boolean = this === o ||
+        sameKeyPath(o) && changeSeq == o.changeSeq && version == o.version && cipherBytes == o.cipherBytes && starred == o.starred &&
+        trashed == o.trashed && updatedAt == o.updatedAt && encMeta.contentEquals(o.encMeta)
 }
 
 class SyncPage(
@@ -94,6 +102,8 @@ class Received(
     val sealed: ByteArray,
     val signature: ByteArray,
     val owner: Owner,
+    /** Dentro de otro que también recibo, según el servidor. No se fía nada de ello. */
+    val nested: Boolean = false,
 ) {
     fun same(o: Received) = id == o.id && node == o.node && role == o.role && epoch == o.epoch &&
         sealed.contentEquals(o.sealed) && signature.contentEquals(o.signature) && owner.same(o.owner)
@@ -326,6 +336,7 @@ class DriveApi(private val transport: DriveTransport) {
                         owner.bounded("pkSign", MAX_KEY),
                         owner.bounded("pkSig", MAX_KEY),
                     ).also { require(it.pkEnc.size == KEY_BYTES) },
+                    nested = o.optBoolean("nested", false),
                 )
             }
         }
@@ -338,6 +349,20 @@ class DriveApi(private val transport: DriveTransport) {
             if (nodes.length() > PAGE) throw LoginError("bad_response")
             nodes.objects().map(::node) to o.getBoolean("hasMore")
         }
+
+    /**
+     * Un solo elemento de un grant, o null si ya no está en él. La lista va por id: el primero tras el
+     * anterior a [node].
+     */
+    fun receivedNode(grant: Id, node: Id): DriveNode? {
+        val before = node.toBytes()
+        var i = before.lastIndex
+        while (i > 0 && before[i] == 0.toByte()) before[i--] = -1
+        before[i]--
+        return account.call("GET", "/api/shares/received/$grant/nodes?limit=1&after=${Id.of(before)}") { o ->
+            o.getJSONArray("nodes").objects().firstOrNull()?.let(::node)
+        }?.takeIf { it.id == node }
+    }
 
     fun derivative(version: Id, kind: DerivativeKind): ByteArray =
         transport.get("/api/versions/$version/derivatives/${kind.path}", Derivatives.maxCipher(kind))

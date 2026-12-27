@@ -123,6 +123,17 @@ fun AccountSwitcher(controller: AppController) {
                     },
                 )
             }
+            val settings by controller.settingsState.collectAsState()
+            accounts.firstOrNull { it.id == active && it.web && it.signedIn }?.takeIf { settings.nativeExplorer }?.let { a ->
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.explorer_use_native)) },
+                    supportingContent = { Text(stringResource(R.string.explorer_use_native_help)) },
+                    modifier = Modifier.clickable {
+                        controller.hideSwitcher()
+                        controller.preferWeb(a.id, false)
+                    },
+                )
+            }
             update?.let { (tag, url) ->
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.update_available, tag.removePrefix("android-v"))) },

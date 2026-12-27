@@ -19,7 +19,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +31,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -123,7 +128,7 @@ enum class Step {
 
 class Crumb(val id: Id, val name: NodeName)
 
-enum class FolderState { LOADING, READY, MISSING, ROLLBACK, UNREADABLE }
+enum class FolderState { LOADING, READY, MISSING, UNAVAILABLE, ROLLBACK, UNREADABLE }
 
 /** Lo que se está viendo. */
 sealed interface Place {
@@ -163,6 +168,9 @@ data class ExplorerUi(
     val sharesPending: Int = 0,
     val sharesBlocked: Int = 0,
     val sharedError: String? = null,
+    /** Grants que cambiaron y aún no se han vuelto a bajar, y los que no caben en el teléfono. */
+    val sharesDown: Int = 0,
+    val sharesLeft: Int = 0,
 ) {
     val folder get() = (place as? Place.Folder)?.id
 }
@@ -249,6 +257,7 @@ class Explorer(
         override val files get() = self.files
         override suspend fun resync(shared: Boolean) = self.resync(shared)
         override suspend fun freshen(force: Boolean, shared: Boolean) = self.freshen(force, shared)
+        override suspend fun current(node: Id, force: Boolean) = self.current(tree, node, force)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
         override fun changed() = self.changed()
         override fun uploaded(node: Id) = self.record(node, Recents.Kind.UPLOAD)
@@ -327,6 +336,52 @@ class Explorer(
         val pending = withContext(io) { api.pendingRotations() }
         withContext(work) { t.pendingRotations = pending }
         pendingAt = now
+    }
+
+    /** Lo último pedido para escribir en lo de otros: la lista de grants y cada elemento de una cadena. */
+    private var grantsNow: Pair<Long, Map<Id, Received>>? = null
+    private val nodesNow = HashMap<Id, Pair<Long, DriveNode>>()
+    private val checking = Mutex()
+
+    private suspend fun current(t: DriveTree, node: Id, force: Boolean): DriveTree.Line = checking.withLock {
+        val start = System.nanoTime()
+        suspend fun check(fresh: Boolean): DriveTree.Line? {
+            fun old(at: Long) = if (fresh) at < start else start - at > FRESH_NANOS
+            val line = withContext(work) { t.line(node) } ?: return null
+            val grants = grantsNow?.takeIf { !old(it.first) }?.second ?: run {
+                val at = System.nanoTime()
+                withContext(io) { api.received() }.associateBy { it.id }.also { grantsNow = at to it }
+            }
+            if (line.grants.any { g -> grants[g.id]?.same(g) != true }) return null
+            val root = line.grants.last().id
+            val ask = line.chain.filter { n -> nodesNow[n.id]?.let { (at, seen) -> !old(at) && seen.sameKeyPath(n) } != true }
+            if (nodesNow.size > MAX_METAS) nodesNow.clear()
+            for (some in ask.chunked(4)) {
+                val at = System.nanoTime()
+                val now = coroutineScope {
+                    some.map { n ->
+                        async(io) {
+                            try {
+                                api.receivedNode(root, n.id)
+                            } catch (e: LoginError) {
+                                if (e.status != 404) throw e
+                                null
+                            }
+                        }
+                    }.awaitAll()
+                }
+                for ((n, new) in some.zip(now)) {
+                    if (new == null || new.trashed || !new.received(new.parent).sameKeyPath(n)) return null
+                    nodesNow[n.id] = at to n
+                }
+            }
+            return line
+        }
+        check(force) ?: run {
+            // Con lo de antes no se escribe nada.
+            resync(shared = true)
+            check(true) ?: throw if (withContext(work) { t.line(node) } == null) TreeError("share_unavailable") else LoginError("stale_key")
+        }
     }
 
     /** Carpetas de [folder] para elegir destino, sin las de [hidden]. */
@@ -659,6 +714,9 @@ class Explorer(
     /** Hay que volver a pedir los árboles aunque la lista de grants no haya cambiado. */
     private var sharedDue = true
 
+    /** Lo que había de otros y se quitó hasta volver a bajarlo: su grant cambió. */
+    private var unavailable = emptySet<Id>()
+
     /** Los grants de confianza con los que se pidieron. */
     private var sharedList: List<Received>? = null
     private var sharedAt = 0L
@@ -676,7 +734,7 @@ class Explorer(
                 // Con un llavero que no es de fiar no se abre nada de otros. Si solo faltó la red, queda lo de antes.
                 if (_ui.value.keyringError == null) throw IOException("keyring")
                 if (sharedList?.isEmpty() != true) put(t, emptyList(), emptyList())
-                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, sharedError = null)
+                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, sharesDown = 0, sharesLeft = 0, sharedError = null)
                 return
             }
             val trusted = all.filterIndexed { i, _ -> trust[i] == Trust.PINNED }.associateBy { it.node }.values.toList()
@@ -685,17 +743,30 @@ class Explorer(
             val before = sharedList
             val same = before != null && before.size == trusted.size && before.zip(trusted).all { (a, b) -> a.same(b) }
             if (same && !sharedDue && System.nanoTime() - sharedAt < SHARED_NANOS) return
-            // Lo que ya no es de confianza desaparece aunque falle lo demás.
-            if (before != null && !same) {
-                val keep = trusted.mapTo(HashSet()) { it.id }
-                if (before.any { it.id !in keep }) put(t, emptyList(), null)
+            // Lo que se retiró o cambió (rol, epoch o clave) deja de valer ya, aunque luego falle la bajada.
+            val now = trusted.associateBy { it.id }
+            val gone = withContext(work) {
+                val changed = t.shared.count { g -> now[g.id]?.same(g) == false }
+                t.keepShared { g -> now[g.id]?.same(g) == true }.also { t.prune() } to changed
+            }
+            if (gone.first.isNotEmpty() || gone.second > 0) {
+                sharedList = null
+                unavailable = unavailable + gone.first
+                _ui.value = _ui.value.copy(sharesDown = gone.second)
+                changedTree()
+                list()
             }
             sharedAt = System.nanoTime()
             // Antes de pedirlos: quien los quiera mientras tanto quiere otros más nuevos.
             sharedDue = false
             for (attempt in 1..3) {
                 val edits = withContext(work) { t.foreignEdits }
-                if (put(t, SharedFetch(api, io).trees(trusted), trusted, edits)) break
+                val room = withContext(work) { DriveTree.MAX_NODES - t.size }
+                val r = SharedFetch(api, io, room).trees(trusted)
+                if (put(t, r.lists, trusted, edits)) {
+                    _ui.value = _ui.value.copy(sharesLeft = r.left.size, sharesDown = 0)
+                    break
+                }
                 if (attempt == 3) sharedDue = true
             }
             _ui.value = _ui.value.copy(sharedError = null)
@@ -722,6 +793,7 @@ class Explorer(
         }
         if (!done) return false
         sharedList = list
+        unavailable = emptySet()
         changedTree()
         return true
     }
@@ -784,6 +856,8 @@ class Explorer(
             }
         }
         recentsLoaded = true
+        // Lo hecho mientras tanto aún no está en disco.
+        if (recentsDirty) saveRecents(t)
     }
 
     /** Se abrió, se descargó o se subió. */
@@ -793,13 +867,22 @@ class Explorer(
         scope.launch {
             withContext(work) { recents.record(node, kind, System.currentTimeMillis()) }
             if (_ui.value.place == Section.RECENT) list()
-            if (recentsSaver?.isActive == true) return@launch
-            recentsSaver = scope.launch {
+            recentsDirty = true
+            saveRecents(t)
+        }
+    }
+
+    private var recentsDirty = false
+
+    private fun saveRecents(t: DriveTree) {
+        // Sin haber leído lo de antes, esto lo pisaría: se guarda al leerlo.
+        if (!recentsLoaded || recentsSaver?.isActive == true) return
+        recentsSaver = scope.launch {
+            while (recentsDirty) {
                 delay(1000)
-                // Sin haber leído lo de antes, esto lo pisaría.
-                if (!recentsLoaded) return@launch
+                recentsDirty = false
                 // Sin saber qué hay de otros, no se olvida nada.
-                val known = sharedList != null && _ui.value.sharedError == null && _ui.value.keyringError == null
+                val known = sharedList != null && _ui.value.sharedError == null && _ui.value.sharesLeft == 0 && _ui.value.keyringError == null
                 host.saveRecents(
                     withContext(work) {
                         if (known) recents.retain { t.node(it) != null }
@@ -871,7 +954,7 @@ class Explorer(
     /** null si se puede enseñar. */
     private fun open(t: DriveTree, place: Place): FolderState? {
         val folder = (place as? Place.Folder)?.id ?: return null
-        t.path(folder) ?: return FolderState.MISSING
+        t.path(folder) ?: return if (folder in unavailable) FolderState.UNAVAILABLE else FolderState.MISSING
         return try {
             t.assertOpen(folder)
             null
@@ -888,7 +971,7 @@ class Explorer(
         var foreign = false
         var canAdd = false
         if (place is Place.Folder) {
-            val all = t.path(place.id) ?: return Listing(FolderState.MISSING)
+            val all = t.path(place.id) ?: return Listing(failed ?: FolderState.MISSING)
             foreign = all[0].foreign
             // La raíz propia tiene nombre fijo; una recibida, el suyo.
             val path = if (foreign) all else all.drop(1)

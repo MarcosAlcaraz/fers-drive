@@ -1,6 +1,5 @@
 package io.github.marcosalcaraz.fersdrive.ui
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -117,12 +116,11 @@ import io.github.marcosalcaraz.fersdrive.explorer.Transfer
 import io.github.marcosalcaraz.fersdrive.explorer.Watch
 import io.github.marcosalcaraz.fersdrive.explorer.highlights
 import io.github.marcosalcaraz.fersdrive.explorer.tokenize
+import io.github.marcosalcaraz.fersdrive.files.ThumbDecoder
 import io.github.marcosalcaraz.fersdrive.login.LoginError
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private const val REFRESH_MS = 60_000L
 
@@ -229,7 +227,7 @@ private fun Unlock(actions: Actions, ui: ExplorerUi) {
         if (ui.busy) Working(R.string.login_working)
         else Button(onClick = submit, enabled = password.isNotEmpty()) { Text(stringResource(R.string.explorer_unlock)) }
         ui.error?.let { OpenError(it) }
-        if (!ui.busy) TextButton(onClick = { actions.web("/") }) { Text(stringResource(R.string.explorer_use_web)) }
+        if (!ui.busy) TextButton(onClick = { actions.controller.preferWeb(actions.accountId, true) }) { Text(stringResource(R.string.explorer_use_web)) }
     }
 }
 
@@ -489,7 +487,11 @@ private fun SharedNotices(actions: Actions, ui: ExplorerUi) {
         Notice(pluralStringResource(R.plurals.explorer_shares_blocked, ui.sharesBlocked, ui.sharesBlocked), R.string.explorer_open_web, web)
     }
     if (ui.sharedError == "too_many_shared") Notice(stringResource(R.string.explorer_shared_too_many), R.string.explorer_open_web, web)
-    else if (ui.sharedError != null && ui.error == null) Notice(stringResource(R.string.explorer_shared_error), R.string.retry, actions.explorer::pull)
+    else if (ui.sharesLeft > 0) Notice(stringResource(R.string.explorer_shares_left), R.string.explorer_open_web, web)
+    if (ui.sharesDown > 0) {
+        val text = pluralStringResource(R.plurals.explorer_shares_down, ui.sharesDown, ui.sharesDown)
+        if (ui.refreshing) Notice(text) else Notice(text, R.string.retry, actions.explorer::pull)
+    } else if (ui.sharedError != null && ui.sharedError != "too_many_shared" && ui.error == null) Notice(stringResource(R.string.explorer_shared_error), R.string.retry, actions.explorer::pull)
 }
 
 @Composable
@@ -521,6 +523,7 @@ private fun Folder(actions: Actions, ui: ExplorerUi, selection: Set<Id>, edit: E
             FolderState.LOADING ->
                 if (ui.error == null) Box(Modifier.fillMaxSize(), Alignment.Center) { Loading() } else Message(null, null, null)
             FolderState.MISSING -> Message(R.string.explorer_missing_title, R.string.explorer_missing_text, actions)
+            FolderState.UNAVAILABLE -> Message(R.string.explorer_unavailable_title, R.string.explorer_unavailable_text, actions, actions.explorer::pull)
             FolderState.ROLLBACK -> Message(R.string.explorer_unreadable_title, R.string.explorer_rollback, actions)
             FolderState.UNREADABLE -> Message(R.string.explorer_unreadable_title, null, actions)
             FolderState.READY ->
@@ -546,7 +549,7 @@ private fun Loading() {
 
 /** Desplazable aunque quepa, para que funcione el gesto de actualizar. */
 @Composable
-private fun Message(title: Int?, text: Int?, goRoot: Actions?) {
+private fun Message(title: Int?, text: Int?, goRoot: Actions?, retry: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -554,6 +557,7 @@ private fun Message(title: Int?, text: Int?, goRoot: Actions?) {
     ) {
         title?.let { Text(stringResource(it), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center) }
         text?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
+        retry?.let { Button(onClick = it) { Text(stringResource(R.string.retry)) } }
         if (goRoot != null && !goRoot.explorer.isRoot) {
             Button(onClick = goRoot.explorer::openRoot) { Text(stringResource(R.string.explorer_go_root)) }
         }
@@ -703,7 +707,7 @@ private fun Small(text: String, modifier: Modifier = Modifier) = Text(
 @Composable
 private fun Picture(thumb: Thumb?, kind: FileKind) {
     val image by produceState<ImageBitmap?>(null, thumb) {
-        value = thumb?.let { t -> withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(t.image, 0, t.image.size)?.asImageBitmap() } }
+        value = thumb?.let { t -> ThumbDecoder.decode(t.image)?.asImageBitmap() }
     }
     // El nombre y el tipo ya los dice la tarjeta.
     image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: KindIcon(kind, 56)

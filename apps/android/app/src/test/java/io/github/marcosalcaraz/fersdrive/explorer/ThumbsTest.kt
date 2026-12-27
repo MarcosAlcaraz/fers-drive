@@ -31,10 +31,42 @@ class ThumbsTest : WriteTestBase() {
     private val cvk = randomBytes(32)
     private val blob = Id.random()
 
-    private fun webp(w: Int, h: Int, extra: Int = 50) = ByteArray(30 + extra).also {
-        "RIFF".toByteArray().copyInto(it)
-        "WEBPVP8X".toByteArray().copyInto(it, 8)
-        for ((at, v) in listOf(24 to w - 1, 27 to h - 1)) for (k in 0..2) it[at + k] = (v shr 8 * k).toByte()
+    private fun le(v: Int, bytes: Int) = ByteArray(bytes) { (v shr 8 * it).toByte() }
+    private fun chunk(name: String, data: ByteArray) = name.toByteArray() + le(data.size, 4) + data + ByteArray(data.size and 1)
+    private fun riff(vararg chunks: ByteArray) = chunks.fold(ByteArray(0)) { a, b -> a + b }.let { "RIFF".toByteArray() + le(it.size + 4, 4) + "WEBP".toByteArray() + it }
+    private fun canvas(w: Int, h: Int, flags: Int = 0) = chunk("VP8X", le(flags, 4) + le(w - 1, 3) + le(h - 1, 3))
+    private fun lossy(w: Int, h: Int, extra: Int = 20) =
+        chunk("VP8 ", byteArrayOf(0, 0, 0, 0x9d.toByte(), 1, 0x2a) + le(w, 2) + le(h, 2) + ByteArray(extra))
+    private fun lossless(w: Int, h: Int) = chunk("VP8L", byteArrayOf(0x2f) + le(w - 1 or (h - 1 shl 14), 4) + ByteArray(7))
+    private fun webp(w: Int, h: Int, extra: Int = 20) = riff(canvas(w, h), lossy(w, h, extra))
+
+    @Test fun `un webp se mira entero y lo de dentro mide lo que dice`() {
+        fun size(b: ByteArray) = Derivatives.dimensions(b)?.let { it.width to it.height }
+        assertEquals(20 to 30, size(riff(lossy(20, 30))))
+        assertEquals(20 to 30, size(riff(lossless(20, 30))))
+        assertEquals(20 to 30, size(riff(canvas(20, 30), chunk("ICCP", ByteArray(3)), chunk("ALPH", ByteArray(5)), lossy(20, 30, 21), chunk("EXIF", ByteArray(4)))))
+        assertEquals(20 to 30, size(riff(canvas(20, 30), lossless(20, 30))))
+        val bad = mapOf(
+            "imagen mayor que el lienzo" to riff(canvas(20, 30), lossy(4000, 4000)),
+            "también sin pérdida" to riff(canvas(20, 30), lossless(21, 30)),
+            "dos imágenes" to riff(canvas(20, 30), lossy(20, 30), lossy(4000, 4000)),
+            "la primera, distinta" to riff(canvas(20, 30), lossy(4000, 4000), lossy(20, 30)),
+            "último trozo cortado" to riff(canvas(20, 30), lossy(20, 30), "EXIF".toByteArray() + le(100, 4) + ByteArray(4)),
+            "tamaño que no es el del archivo" to riff(lossy(20, 30)).also { it[4] = (it[4] + 2).toByte() },
+            "dos sueltas" to riff(lossy(20, 30), lossless(20, 30)),
+            "segundo lienzo" to riff(canvas(20, 30), canvas(20, 30), lossy(20, 30)),
+            "sin imagen" to riff(canvas(20, 30), chunk("EXIF", ByteArray(40))),
+            "animación declarada" to riff(canvas(20, 30, 2), lossy(20, 30)),
+            "animación sin declarar" to riff(canvas(20, 30), chunk("ANMF", ByteArray(40)), lossy(20, 30)),
+            "trozo desconocido" to riff(canvas(20, 30), chunk("RARO", ByteArray(4)), lossy(20, 30)),
+            "algo detrás" to riff(lossy(20, 30)) + ByteArray(8),
+            "cortado" to riff(lossy(20, 30)).copyOf(40),
+            "trozo más largo que el archivo" to riff(canvas(20, 30), lossy(20, 30)).also { it[34] = 100 },
+            "longitud enorme" to riff(canvas(20, 30), lossy(20, 30)).also { it[37] = -1 },
+        )
+        for ((why, b) in bad) assertNull(why, size(b))
+        assertTrue(Derivatives.admits(256, 1, DerivativeKind.THUMB))
+        for ((w, h) in listOf(257 to 1, 1 to 257, 0 to 1, 1 to -1)) assertFalse(Derivatives.admits(w, h, DerivativeKind.THUMB))
     }
 
     private fun sealRaw(plain: ByteArray, kind: DerivativeKind = DerivativeKind.THUMB): ByteArray {
@@ -68,7 +100,7 @@ class ThumbsTest : WriteTestBase() {
         assertNull("longitud falsa", open(framed(webp(10, 10), declared = 1 shl 20)))
         assertNull("longitud negativa", open(framed(webp(10, 10), declared = -1)))
         assertNull("sin su relleno", open(framed(webp(10, 10), size = 5000)))
-        assertNull("con algo en el relleno", open(framed(webp(10, 10, 53)).also { it[it.size - 1] = 1 }))
+        assertNull("con algo en el relleno", open(framed(webp(10, 10, 22)).also { it[it.size - 1] = 1 }))
         assertNull(open(ByteArray(2)))
         assertNull(Derivatives.open(cvk, blob, DerivativeKind.THUMB, ByteArray(Derivatives.maxCipher(DerivativeKind.THUMB) + 1)))
         assertThrows(IllegalArgumentException::class.java) { Derivatives.seal(cvk, blob, DerivativeKind.THUMB, webp(300, 10)) }

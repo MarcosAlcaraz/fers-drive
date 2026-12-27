@@ -262,4 +262,71 @@ class CopyTest : WriteTestBase() {
         assertFalse(c.save(account, c.open(account), "o", "s", snapshot()))
         assertEquals(0, tmp.root.list()!!.size)
     }
+
+    @Test fun `apagado, al arrancar no queda ninguna copia`() {
+        val files = File(tmp.root, "files")
+        val cache = File(tmp.root, "cache")
+        val other = "cd".repeat(16)
+        fun filled() = LocalCopies(files, cache, device).also { c ->
+            for (id in listOf(account, other)) {
+                assertTrue(c.trees.save(id, c.trees.open(id), "o", "s", snapshot()))
+                c.recents.save(id, c.recents.open(id), ByteArray(3))
+                c.thumbs.put(id, c.thumbs.open(id), Id.random(), ByteArray(3))
+            }
+        }
+        fun left() = tmp.root.walk().filter { it.isFile }.count()
+        filled()
+        // Otro proceso: el anterior murió al borrarlas.
+        LocalCopies(files, cache, device).retain(setOf(account))
+        assertEquals(3, left())
+        filled()
+        LocalCopies(files, cache, device).retain(emptySet())
+        assertEquals(0, left())
+    }
+
+    @Test fun `bajo una carpeta revertida tampoco se ven los nombres de dentro`() = runTest {
+        val ana = drive.Person(Ids.user2, "ana")
+        val team = drive.folder(ana.root, "Equipo")
+        val theirs = drive.file(team, "secreto de ana.txt")
+        val a = drive.folder(Ids.root, "Dentro")
+        val sub = drive.folder(a, "Más dentro")
+        val mine = drive.file(sub, "secreto mio.txt")
+        for (id in listOf(mine, theirs)) drive.nodes.getValue(id).put("starred", true)
+        drive.accept(ana)
+        val s = drive.share(ana, team)
+        opened().close()
+        val old = host.tree
+        drive.rotate(a)
+        drive.rotate(team)
+        drive.share(ana, team, id = s.id)
+        opened().close()
+        fun find(e: Explorer) = e.run {
+            openSection(Section.SEARCH)
+            search(SearchQuery("secreto"))
+            pass(1)
+            names()
+        }
+        // La copia de ahora sí los enseña.
+        reopened().let {
+            assertEquals(setOf("secreto mio.txt", "secreto de ana.txt"), find(it).toSet())
+            it.close()
+        }
+        host.tree = old
+        val e = reopened()
+        assertEquals(emptyList<String>(), find(e))
+        for (section in listOf(Section.STARRED, Section.RECENT)) {
+            e.openSection(section)
+            settle()
+            assertTrue("$section", e.ui.value.rows.isNotEmpty() && e.ui.value.rows.all { it.name == NodeName.Rollback })
+        }
+        e.openFolder(sub)
+        settle()
+        assertEquals(FolderState.ROLLBACK, e.ui.value.state)
+        assertTrue(e.ui.value.crumbs.none { it.name is NodeName.Known })
+        // Con la versión de ahora vuelven.
+        drive.offline = false
+        e.refresh()
+        settle()
+        assertEquals(setOf("secreto mio.txt", "secreto de ana.txt"), find(e).toSet())
+    }
 }

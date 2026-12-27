@@ -19,6 +19,8 @@ data class Account(
     val turnstileOrigin: String? = null,
     val createdAt: Long,
     val lastUsedAt: Long,
+    /** Eligió «Seguir en la web»: el explorador no se abre en ella hasta que lo pida. */
+    val web: Boolean = false,
 ) {
     /** Perfil de WebView aislado de esta cuenta. */
     val profileName: String get() = "acct-$id"
@@ -36,6 +38,7 @@ data class Account(
         .putOpt("turnstileOrigin", turnstileOrigin)
         .put("createdAt", createdAt)
         .put("lastUsedAt", lastUsedAt)
+        .put("web", web)
 
     companion object {
         private val ID = Regex("^[a-f0-9]{16,64}$")
@@ -55,6 +58,7 @@ data class Account(
                 turnstileOrigin = o.optString("turnstileOrigin").ifEmpty { null },
                 createdAt = o.optLong("createdAt"),
                 lastUsedAt = o.optLong("lastUsedAt"),
+                web = o.optBoolean("web", false),
             )
         }
 

@@ -204,4 +204,39 @@ class FindTest : WriteTestBase() {
         // Antes de leerlos no se enseña: quien lo apagó no debe verlo ni un momento.
         assertFalse(io.github.marcosalcaraz.fersdrive.settings.Settings().nativeExplorer)
     }
+
+    @Test fun `lo abierto antes de leer el registro tambien se guarda`() = runTest {
+        val old = drive.file(Ids.root, "viejo.txt")
+        val f = drive.file(Ids.root, "nuevo.txt")
+        for (id in listOf(old, f)) drive.nodes.getValue(id).put("updatedAt", "2020-01-01T00:00:00.000Z")
+        var e = opened()
+        e.opened(old)
+        pass(2)
+        e.close()
+        // Con la copia a la vista y la sincronización sin llegar.
+        drive.onCall = { if (it.startsWith("/api/sync")) throw java.io.IOException("cut") else null }
+        e = opened()
+        e.opened(f)
+        pass(5)
+        drive.onCall = { null }
+        e.refresh()
+        pass(5)
+        e.close()
+        e = opened()
+        e.openSection(Section.RECENT)
+        settle()
+        assertEquals(listOf("nuevo.txt", "viejo.txt"), e.names())
+        assertTrue(e.ui.value.rows.all { it.bucket == Bucket.TODAY })
+    }
+
+    @Test fun `la web elegida en una cuenta se recuerda, y el ajuste manda`() {
+        val a = io.github.marcosalcaraz.fersdrive.account.Account(id = "ab".repeat(16), origin = "https://x.example", label = "x", createdAt = 1, lastUsedAt = 1)
+        fun back(b: io.github.marcosalcaraz.fersdrive.account.Account) = io.github.marcosalcaraz.fersdrive.account.Account.fromJson(b.toJson())!!
+        val on = io.github.marcosalcaraz.fersdrive.settings.Settings(nativeExplorer = true)
+        assertTrue(on.explores(back(a)))
+        assertFalse(on.explores(back(a.copy(web = true))))
+        assertFalse(on.copy(nativeExplorer = false).explores(back(a)))
+        // Las cuentas de antes no lo llevan.
+        assertFalse(io.github.marcosalcaraz.fersdrive.account.Account.fromJson(a.toJson().apply { remove("web") })!!.web)
+    }
 }

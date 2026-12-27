@@ -100,6 +100,9 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     /** Lo recibido se comprobó con el llavero en esta sesión. */
     private var trusted = false
 
+    /** Carpetas con algo por debajo de su suelo en su cadena. Se vacía si cambia el árbol, un grant o el llavero. */
+    private val lowered = HashMap<Id, Boolean>()
+
     var since = 0L
         private set
     val size get() = own.nodes.size
@@ -151,6 +154,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         // Un cursor que no avanza dejaría la app pidiendo páginas sin fin.
         // Una página incompleta siempre trae algo: el servidor solo corta al llenarla.
         val empty = page.nodes.isEmpty() && page.tombstones.isEmpty()
+        lowered.clear()
         if (page.nextSince < since || page.hasMore && (empty || page.nextSince == since)) throw LoginError("bad_response")
         for (n in page.nodes) {
             own.put(n)
@@ -182,6 +186,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         val old = node(n.id)
         if (old != null && old.changeSeq > n.changeSeq) return
         if (old == null && size + foreignSize >= MAX_NODES) throw LoginError("too_many_nodes")
+        lowered.clear()
         // Lo que cuelga de algo recibido es del mismo dueño, no mío.
         val received = old?.foreign ?: (n.parent != null && n.parent !in own.nodes && n.parent in foreign.nodes)
         if (received) {
@@ -209,6 +214,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
             }
         }
         if (size + chosen.size > MAX_NODES) throw LoginError("too_many_shared")
+        lowered.clear()
         foreign.clear()
         chosen.values.forEach(foreign::put)
         val old = HashMap(grants)
@@ -221,6 +227,52 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
 
     /** Los grants de confianza que hay puestos. */
     val shared: Collection<Received> get() = grants.values
+
+    /** Quita los grants que no pasen [keep] y todo lo que solo se alcanzaba con ellos; devuelve qué. */
+    fun keepShared(keep: (Received) -> Boolean): Set<Id> {
+        if (!grants.values.removeAll { !keep(it) }) return emptySet()
+        val reached = HashMap<Id, Boolean>()
+        for (n in foreign.nodes.values) {
+            val pending = ArrayList<Id>()
+            var at: DriveNode? = n
+            var result = false
+            while (at != null) {
+                val known = reached[at.id]
+                if (known != null || at.id in grants) {
+                    result = known ?: true
+                    if (known == null) pending += at.id
+                    break
+                }
+                // Mientras se recorre cuenta como no alcanzado: así se corta un ciclo.
+                reached[at.id] = false
+                pending += at.id
+                at = at.parent?.let { foreign.nodes[it] }
+            }
+            pending.forEach { reached[it] = result }
+        }
+        val gone = reached.filterValues { !it }.keys
+        gone.forEach {
+            foreign.remove(it)
+            forget(it)
+        }
+        // Lo de dentro que sigue teniendo su grant pasa a ser una raíz.
+        for (id in grants.keys) foreign.nodes[id]?.takeIf { it.parent in gone }?.let { foreign.put(it.received(null)) }
+        lowered.clear()
+        stale = true
+        return gone
+    }
+
+    /** De dónde sale el permiso para escribir en algo recibido: su cadena y los grants que hay en ella. */
+    class Line(val chain: List<DriveNode>, val grants: List<Received>) {
+        fun same(o: Line) = chain.size == o.chain.size && grants.size == o.grants.size &&
+            chain.zip(o.chain).all { (a, b) -> a.sameKeyPath(b) } && grants.zip(o.grants).all { (a, b) -> a.same(b) }
+    }
+
+    /** null si ya no cuelga de ningún grant. */
+    fun line(id: Id): Line? {
+        val chain = chain(id)?.takeIf { it[0].foreign } ?: return null
+        return Line(chain, chain.mapNotNull(::grantOf).ifEmpty { return null })
+    }
 
     /** Claves y nombres en memoria. */
     internal val cached get() = keys.size + names.size
@@ -390,6 +442,33 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         n.epoch < (if (n.id == rootId && !n.foreign) floors.rootFloor(n.id) else floors.floor(n.id)) ||
             grantOf(n)?.let { it.epoch < floors.grantFloor(it.id) } == true
 
+    /** Él o algo de su cadena, grants incluidos, está por debajo de su suelo: su nombre tampoco se enseña. */
+    private fun rolledBack(n: DriveNode): Boolean {
+        if (belowFloor(n)) return true
+        val nodes = forest(n).nodes
+        val pending = ArrayList<Id>()
+        var at = n.parent
+        var result = false
+        while (at != null) {
+            val known = lowered[at]
+            if (known != null) {
+                result = known
+                break
+            }
+            // Corta un ciclo.
+            lowered[at] = false
+            pending += at
+            val p = nodes[at] ?: break
+            if (belowFloor(p)) {
+                result = true
+                break
+            }
+            at = p.parent
+        }
+        pending.forEach { lowered[it] = result }
+        return result
+    }
+
     /** Solo tres formas: mi raíz con la MK, lo recibido con su grant y el resto con la NK de su carpeta. */
     private fun unwrap(n: DriveNode, parent: OpenKey?): ByteArray {
         grantOf(n)?.let { g ->
@@ -432,7 +511,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     /** Nombre ya descifrado por el camino de claves actual, sin descifrar nada. */
     fun peekName(n: DriveNode): NodeName {
         if (n.wrapKind == WrapKind.SEALED && !n.foreign) return NodeName.Sealed
-        if (belowFloor(n)) return NodeName.Rollback
+        if (rolledBack(n)) return NodeName.Rollback
         if (hinted(n)) return hints[n.id]?.takeIf { it.fits(n) }?.let { NodeName.Known(it.name) } ?: NodeName.Unreadable
         val known = names[n.id]?.takeIf { valid(it, n) } ?: return NodeName.Pending
         return known.name?.let(NodeName::Known) ?: NodeName.Unreadable
@@ -467,7 +546,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
 
     /** Nombre normalizado para buscar, también el de la copia si aún no se ha descifrado; null si no hay. */
     fun searchName(n: DriveNode): String? {
-        if (belowFloor(n)) return null
+        if (rolledBack(n)) return null
         if (!hinted(n)) names[n.id]?.takeIf { valid(it, n) }?.let { o ->
             return o.name?.let { name -> o.norm ?: normalize(name).also { o.norm = it } }
         }
@@ -505,6 +584,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
             if (name != null) hints[n.id] = Hint(n, name)
         }
         s.grants.associateByTo(grants) { it.node }
+        lowered.clear()
     }
 
     /** Metadatos de la versión vigente ([TreeError] `version_mismatch` si [v] es otra); con [cvk], también su clave, que borra quien la recibe. */
@@ -615,14 +695,27 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         return (peekName(n) as? NodeName.Known)?.name ?: throw TreeError(if (n.wrapKind == WrapKind.SEALED) "request_pending" else "no_key_path")
     }
 
-    /** Lanza si algo de [id] (o de dentro) no se puede copiar: así no queda media copia. */
-    fun assertCopyable(id: Id) {
+    /** [id] y todo lo que contiene ahora, cada carpeta antes que lo suyo. */
+    fun contents(id: Id): List<DriveNode> {
         val pending = ArrayDeque(listOf(node(id) ?: throw LoginError("not_found")))
+        val seen = HashSet<Id>()
+        val out = ArrayList<DriveNode>()
         while (pending.isNotEmpty()) {
             val n = pending.removeLast()
-            nameOf(n)
-            if (n.folder) pending += childrenOf(n.id)
+            if (!seen.add(n.id)) throw TreeError("cycle")
+            out += n
+            if (n.folder) pending += childrenOf(n.id).asReversed()
         }
+        return out
+    }
+
+    /**
+     * Lanza si algo de [id] (o de dentro) no se puede copiar, o si [to] (null: su misma carpeta) está dentro:
+     * así no queda media copia.
+     */
+    fun assertCopyable(id: Id, to: Id?) {
+        if (to != null && (chain(to) ?: throw TreeError("no_key_path")).any { it.id == id }) throw TreeError("cycle")
+        contents(id).forEach(::nameOf)
     }
 
     /** Copia de un archivo: nodo y clave nuevos, y la misma clave de contenido, que comparte blob. */
@@ -712,6 +805,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     fun loadKeyring(encPrefs: ByteArray?) = try {
         floors.load(mk!!, userId, encPrefs)
     } finally {
+        lowered.clear()
         if (grants.values.removeAll { floors.trust(it.owner) != Trust.PINNED }) stale = true
     }
 

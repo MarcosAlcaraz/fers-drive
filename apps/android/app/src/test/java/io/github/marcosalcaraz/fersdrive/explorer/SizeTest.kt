@@ -17,12 +17,17 @@ import kotlin.system.measureNanoTime
 class SizeTest : CryptoTestBase() {
     @get:Rule val tmp = TemporaryFolder()
 
-    @Test fun `cien mil elementos`() {
+    @Test fun `cien mil elementos`() = measure(deep = false)
+
+    /** Las carpetas, unas dentro de otras: la cadena de cada nombre no se recorre entera cada vez. */
+    @Test fun `cien mil elementos muy hondos`() = measure(deep = true)
+
+    private fun measure(deep: Boolean) {
         val folders = List(1000) { Id.random() }
         val nodes = List(DriveTree.MAX_NODES.coerceAtMost(100_000) - 1) { i ->
             val folder = i < folders.size
             val id = if (folder) folders[i] else Id.random()
-            val parent = if (folder) Ids.root else folders[i % folders.size]
+            val parent = if (folder) folders.getOrNull(i - 1)?.takeIf { deep } ?: Ids.root else folders[i % folders.size]
             DriveNode(id, parent, folder, randomBytes(120), randomBytes(73), WrapKind.PARENT, 0, if (folder) null else Id.random(), 5000, false, false, false, i.toLong(), i.toLong()) to
                 "Documento de prueba número $i – año ${2000 + i % 27}.pdf"
         }
@@ -42,7 +47,7 @@ class SizeTest : CryptoTestBase() {
                 val s = cache.load(account, g, "o", "s")!!
                 DriveTree(s.userId, s.rootId, null, EpochFloors(FloorMarks(Ids.user.toString()))).apply {
                     restore(s)
-                    assertEquals(1000, childrenOf(Ids.root).size)
+                    assertEquals(if (deep) 1 else 1000, childrenOf(Ids.root).size)
                 }
             }
             assertEquals(100_000, tree.size)
@@ -53,7 +58,7 @@ class SizeTest : CryptoTestBase() {
                 assertEquals(0, pass.unread)
             }
         }
-        println("100 000 nodos, archivo de ${tmp.root.listFiles()!!.single().length() / 1024} KiB, ms: $times")
+        println("100 000 nodos${if (deep) " hondos" else ""}, archivo de ${tmp.root.listFiles()!!.single().length() / 1024} KiB, ms: $times")
         assertTrue("$times", times.values.all { it < 15_000 })
     }
 }

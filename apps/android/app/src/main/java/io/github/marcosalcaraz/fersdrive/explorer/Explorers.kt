@@ -61,9 +61,10 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     val phone = PhoneFiles(controller.app)
 
     /** Copia del árbol, actividad y miniaturas de cada cuenta. No sobreviven a la sesión. */
-    private val trees = TreeCache(AccountFiles(File(controller.app.filesDir, "trees")))
-    private val recents = SessionFiles(AccountFiles(File(controller.app.filesDir, "recents")))
-    private val thumbs = ThumbFiles(File(controller.app.cacheDir, "thumbs"))
+    private val copies = LocalCopies(controller.app.filesDir, controller.app.cacheDir)
+    private val trees get() = copies.trees
+    private val recents get() = copies.recents
+    private val thumbs get() = copies.thumbs
 
     /** Aparte de los demás: otra app puede dejar bloqueados estos hilos. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -87,6 +88,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         }
         val id = controller.activeId.value ?: return
         val account = controller.account(id) ?: return
+        if (!controller.settingsState.value.explores(account)) return close(id)
         // Iniciando sesión: se abre al terminar, ya con sus claves.
         if (!controller.loaded.value || controller.lock.locked.value || id in controller.logins.value) return
         val cookies = controller.cookies(account).getCookie(account.origin)
@@ -165,18 +167,8 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
 
     /** Lo que hay en el teléfono solo para ver más deprisa. */
     private fun forgetCopies(ids: Collection<String>) {
-        for (id in ids) {
-            trees.forget(id)
-            recents.forget(id)
-            thumbs.forget(id)
-        }
-        controller.scope.launch(vaultIo) {
-            for (id in ids) {
-                trees.purge(id)
-                recents.purge(id)
-                thumbs.purge(id)
-            }
-        }
+        ids.forEach(copies::forget)
+        controller.scope.launch(vaultIo) { ids.forEach(copies::purge) }
     }
 
     /** El usuario apagó el explorador. */
@@ -227,12 +219,10 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     }
 
     /** Restos de cuentas quitadas a medias. */
-    suspend fun retain(ids: Set<String>) {
+    suspend fun retain(ids: Set<String>, copies: Boolean) {
         floors.retain(ids)
         queues.retain(ids)
-        trees.retain(ids)
-        recents.retain(ids)
-        thumbs.retain(ids)
+        this.copies.retain(if (copies) ids else emptySet())
         withContext(Dispatchers.Main) { releaseUnused() }
     }
 

@@ -34,6 +34,13 @@ internal interface DriveLink {
      */
     suspend fun freshen(force: Boolean = false, shared: Boolean = false)
 
+    /**
+     * Antes de escribir en algo recibido: pide otra vez los grants y la cadena de [node], sin bajar árboles.
+     * Si algo cambió, actualiza lo recibido y lo vuelve a mirar; lanza si no se puede. Vale lo pedido hace
+     * unos segundos, salvo con [force].
+     */
+    suspend fun current(node: Id, force: Boolean = false): DriveTree.Line
+
     /** Versión vigente de un archivo, que es la del árbol. */
     suspend fun freshVersion(node: Id): DriveVersion
 
@@ -203,9 +210,10 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                 }
                 if (error?.status == 401) return@launch link.lost()
                 // Lo hecho ya está hecho: si no se puede sincronizar, lo dice la propia lista. También tras un
-                // fallo: con la sincronización se mira si lo que sí se movió necesita claves nuevas.
+                // fallo: con la sincronización se mira si lo que sí se movió necesita claves nuevas. Lo de otros,
+                // que se baja entero, solo si algo no cuadró.
                 try {
-                    link.resync(c.shared)
+                    link.resync(c.shared && error != null)
                 } catch (e: Exception) {
                     if (link.errorOf(e).status == 401) return@launch link.lost()
                 }
@@ -216,7 +224,10 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
     private suspend fun run(c: Change) {
         if (!link.tree.synced) link.resync()
-        c.shared = work { (c.items + listOfNotNull(c.target)).any { node(it)?.foreign == true } }
+        // En un reintento puede faltar lo que antes era de otro.
+        val here = work { ((if (c.kind == ChangeKind.CREATE) emptyList() else c.items) + listOfNotNull(c.target)).map(::node) }
+        if (c.shared && null in here) link.resync(shared = true)
+        c.shared = c.shared || here.any { it?.foreign == true }
         // Destacar, tirar y sacar de la papelera no usan ninguna clave.
         if (c.kind !in setOf(ChangeKind.STAR, ChangeKind.UNSTAR, ChangeKind.TRASH) && c.undoes?.kind != ChangeKind.TRASH) link.freshen()
         precheck(c)
@@ -240,7 +251,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         }
         when (c.kind) {
             ChangeKind.MOVE -> each { assertMovable(it, c.target!!) }
-            ChangeKind.COPY -> each { assertCopyable(it) }
+            ChangeKind.COPY -> each { assertCopyable(it, c.target) }
             ChangeKind.TRASH -> each { assertTrashable(it) }
             ChangeKind.UNDO -> if (c.undoes!!.kind == ChangeKind.MOVE) each { assertMovable(it, c.undoes.from.getValue(it)) }
             else -> Unit
@@ -287,6 +298,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         when (c.kind) {
             ChangeKind.CREATE -> folder(c, c.target!!, id, c.name!!)
             ChangeKind.RENAME -> settle(c, id, { t -> t.node(id)?.let { n -> c.sentNames.any { it.contentEquals(n.encMeta) } } == true }) {
+                current(c, id)
                 val (meta, epoch) = work { rename(id, c.name!!) }
                 c.sentNames += meta
                 put(id, io { api.rename(id, meta, epoch) })
@@ -303,12 +315,16 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                     val base = nameOf(source).let { if (c.target == null) copyName(it) else it }
                     if (base in taken) keepBothName(base, taken) else base
                 }.also { c.copyNames[id] = it }
-                copy(c, id, parent, name)
+                copyAll(c, id, parent, name)
             }
             ChangeKind.TRASH -> trash(c, id)
             ChangeKind.STAR, ChangeKind.UNSTAR -> {
                 val on = c.kind == ChangeKind.STAR
-                settle(c, id, { t -> t.node(id)?.starred == on }) { io { api.star(id, on) } }
+                settle(c, id, { t -> t.node(id)?.starred == on }) {
+                    io { api.star(id, on) }
+                    // Lo propio lo trae la sincronización; lo de otros no va en ella.
+                    work { node(id)?.takeIf { it.foreign }?.let { upsert(it.starred(on)) } }
+                }
             }
             ChangeKind.UNDO ->
                 if (c.undoes!!.kind == ChangeKind.MOVE) move(c, id, c.undoes.from.getValue(id)) else restore(c, id)
@@ -319,7 +335,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         settle(c, id, { t -> t.node(id)?.parent == to }) {
             // Mover puede quitar acceso a alguien: siempre con lo último que sabe el servidor. Si se comparte
             // justo entre esto y la petición, la rotación la marca el servidor y la hace la web.
-            link.freshen(force = true, shared = c.shared)
+            link.freshen(force = true)
+            current(c, id, to, force = true)
             val at = work { node(id)?.parent }
             if (at == to) return@settle
             if (at != null) c.from[id] = at
@@ -332,6 +349,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     private suspend fun trash(c: Change, id: Id) {
         try {
             settle(c, id, { t -> t.node(id)?.trashed != false }) {
+                work { node(id)?.parent }?.let { current(c, it) }
                 val n = io { link.api.trash(id) }
                 if (!n.trashed) throw LoginError("bad_response")
                 put(id, n)
@@ -361,6 +379,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     }
 
     private suspend fun folder(c: Change, parent: Id, id: Id, name: String) = settle(c, id, { t -> t.node(id) != null }) {
+        current(c, parent)
         val n = work { newFolder(parent, id, name) }
         put(id, io { link.api.createFolder(n) }, parent)
     }
@@ -379,17 +398,28 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         }
     }
 
-    private suspend fun copy(c: Change, source: Id, parent: Id, name: String) {
+    /** Lo que contenía al empezar: lo que se va creando no se vuelve a copiar, esté donde esté. */
+    private suspend fun copyAll(c: Change, source: Id, parent: Id, name: String) {
+        val into = HashMap<Id, Id>()
+        for (n in work { contents(source) }) {
+            if (n.id == source) into[n.id] = copy(c, n, parent, name)
+            else into[n.id] = copy(c, n, into.getValue(n.parent!!), work { nameOf(n) })
+        }
+    }
+
+    /** Copia un elemento sin lo que contiene, y dice con qué id. */
+    private suspend fun copy(c: Change, from: DriveNode, parent: Id, name: String): Id {
         if (c.stopped) throw LoginError("stopped")
-        val folder = (work { node(source) } ?: throw LoginError("not_found")).folder
+        val source = from.id
         val id = c.copies.getOrPut(source to parent) { Id.random() }
         val versions = c.versions.getOrPut(id) { HashSet() }
         if (id !in c.copied) {
-            if (folder) folder(c, parent, id, name)
+            if (from.folder) folder(c, parent, id, name)
             else {
                 if (id !in c.landed) settle(c, id, { t -> t.node(id)?.version != null }) {
                     val v = link.freshVersion(source)
                     val version = Id.random().also { versions += it }
+                    current(c, parent)
                     val (n, cvk) = work { copyOf(source, v, parent, id, version, name) }
                     put(id, io { link.api.copy(source, n, version, cvk, v.id) }, parent)
                 }
@@ -402,13 +432,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             }
             c.copied += id
         }
-        if (!folder) return
-        val children = work {
-            val all = childrenOf(source)
-            decryptNames(all)
-            all.map { it.id to nameOf(it) }
-        }
-        for ((child, childName) in children) copy(c, child, id, childName)
+        return id
     }
 
     /**
@@ -452,6 +476,11 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     }
 
     // --- Peticiones ------------------------------------------------------------------------
+
+    /** Lo último de cada sitio de otra persona donde se va a escribir. */
+    private suspend fun current(c: Change, vararg at: Id, force: Boolean = false) {
+        if (c.shared) for (id in at) if (work { node(id) }.let { it == null || it.foreign }) link.current(id, force)
+    }
 
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }
 

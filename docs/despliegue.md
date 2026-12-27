@@ -126,7 +126,7 @@ Para tener la instancia cerrada mientras la pruebas, puedes poner Cloudflare Acc
 
 - Los enlaces de configuración e invitación llevan el token tras `#`, que se pierde al pasar por el login de Access: identifícate primero en la instancia y luego abre el enlace en la misma ventana.
 - No protejas el origen de Turnstile con Access (o añade un *Bypass*), o el widget no carga.
-- Para enlaces públicos y solicitudes con terceros, añade un *Bypass* para `/s/*`, `/r/*`, `/api/public/*`, `/api/instance`, `/api/auth/config`, `/api/about`, `/api/notice`, `/about`, `/assets/*`, `/sw.js`, `/manifest.webmanifest`, `/turnstile.html` (modo de compatibilidad) y los iconos, o retira Access al abrir la instancia.
+- Para enlaces públicos y solicitudes con terceros, añade un *Bypass* para `/s/*`, `/r/*`, `/api/public/*`, `/api/instance`, `/api/auth/config`, `/api/about`, `/api/notice`, `/about`, `/index.html` (el Service Worker la precarga y sin ella no se instala), `/assets/*`, `/sw.js`, `/manifest.webmanifest`, `/turnstile.html` (modo de compatibilidad) y los iconos, o retira Access al abrir la instancia.
 
 ## Abrir la instancia a usuarios
 

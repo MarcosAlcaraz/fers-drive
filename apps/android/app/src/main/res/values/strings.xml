@@ -199,6 +199,8 @@
     <string name="explorer_forgotten">References forgotten.</string>
     <string name="explorer_continue">Continue</string>
     <string name="explorer_open">Open the native file browser</string>
+    <string name="explorer_use_native">Use the native file browser</string>
+    <string name="explorer_use_native_help">This account stays on the web until you turn it on.</string>
     <string name="explorer_unlock_title">Unlock your drive</string>
     <string name="explorer_unlock_help">My Drive now opens in the app, faster and also offline. Type your password once to keep your keys on this phone: it is processed here and never sent to the server. You can turn this off in Settings.</string>
     <string name="explorer_unlock">Unlock</string>
@@ -407,6 +409,13 @@
     <string name="explorer_syncing_copy">Showing the last sync while your drive opens…</string>
     <string name="explorer_shared_error">What others share with you could not be updated.</string>
     <string name="explorer_shared_too_many">What others share with you is too much for this phone. Open it on the web.</string>
+    <string name="explorer_shares_left">Some shared folders are too large for this phone and are not shown. Open them on the web.</string>
+    <plurals name="explorer_shares_down">
+        <item quantity="one">Something shared with you changed and isn’t available until it is updated.</item>
+        <item quantity="other">%d items shared with you changed and aren’t available until they are updated.</item>
+    </plurals>
+    <string name="explorer_unavailable_title">Not available right now</string>
+    <string name="explorer_unavailable_text">Its owner changed how it is shared and it could not be updated yet. Try again.</string>
     <string name="explorer_keyring_shared">What others share with you is blocked until your contacts keyring can be checked.</string>
     <string name="explorer_empty_recent_title">No recent files yet</string>
     <string name="explorer_empty_recent_text">Here you will see what you recently uploaded, modified or opened.</string>

@@ -466,6 +466,7 @@ private fun workError(code: String): String = stringResource(
         "copy_mismatch" -> R.string.explorer_error_copy_mismatch
         "other_share" -> R.string.explorer_error_other_share
         "too_many_shared" -> R.string.explorer_error_too_many_shared
+        "share_unavailable" -> R.string.explorer_unavailable_text
         "access_lost" -> R.string.explorer_error_access_lost
         "rotation_pending" -> R.string.explorer_error_rotation_pending
         "no_key_path" -> R.string.explorer_error_no_key_path

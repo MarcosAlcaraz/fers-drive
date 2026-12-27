@@ -66,8 +66,10 @@ object Derivatives {
         }
     }
 
-    private fun fits(image: ByteArray, kind: DerivativeKind) =
-        dimensions(image)?.let { it.width in 1..edge(kind) && it.height in 1..edge(kind) } == true
+    private fun fits(image: ByteArray, kind: DerivativeKind) = dimensions(image)?.let { admits(it.width, it.height, kind) } == true
+
+    /** También para lo que diga el decodificador, antes de que reserve la imagen. */
+    fun admits(width: Int, height: Int, kind: DerivativeKind) = width in 1..edge(kind) && height in 1..edge(kind)
 
     /** Las que declara un WebP sin animación o un JPEG; null con cualquier otra cosa. */
     fun dimensions(b: ByteArray): Dimensions? = when {
@@ -76,23 +78,51 @@ object Derivatives {
         else -> null
     }
 
+    /**
+     * El archivo entero, trozo a trozo: ni sobra ni falta nada, una sola imagen fija y, si hay lienzo, de su
+     * misma medida. Así lo que se mira es lo que verá el decodificador.
+     */
     private fun webp(b: ByteArray): Dimensions? {
-        if (b.size < 30) return null
-        return when {
-            ascii(b, 12, "VP8 ") ->
-                if (u8(b, 23) != 0x9d || u8(b, 24) != 0x01 || u8(b, 25) != 0x2a) null
-                else Dimensions(u16le(b, 26) and 0x3fff, u16le(b, 28) and 0x3fff)
-            ascii(b, 12, "VP8L") -> {
-                if (u8(b, 20) != 0x2f) return null
-                val bits = u16le(b, 21) or (u16le(b, 23) shl 16)
-                Dimensions((bits and 0x3fff) + 1, (bits ushr 14 and 0x3fff) + 1)
+        if (b.size < 20 || u32le(b, 4) != b.size - 8L) return null
+        var canvas: Dimensions? = null
+        var image: Dimensions? = null
+        var alpha = false
+        var o = 12
+        while (o < b.size) {
+            if (b.size - o < 8) return null
+            val length = u32le(b, o + 4)
+            val at = o + 8
+            // Los de longitud impar llevan un byte de relleno.
+            val end = at + length + (length and 1)
+            if (end > b.size) return null
+            val extended = canvas != null
+            when {
+                ascii(b, o, "VP8X") -> {
+                    // Un derivado es una imagen fija.
+                    if (o != 12 || length != 10L || u8(b, at) and 0x02 != 0) return null
+                    canvas = Dimensions((u16le(b, at + 4) or (u8(b, at + 6) shl 16)) + 1, (u16le(b, at + 7) or (u8(b, at + 9) shl 16)) + 1)
+                }
+                ascii(b, o, "VP8 ") -> {
+                    if (image != null || !extended && o != 12 || length < 10 || u8(b, at) and 1 != 0) return null
+                    if (u8(b, at + 3) != 0x9d || u8(b, at + 4) != 0x01 || u8(b, at + 5) != 0x2a) return null
+                    image = Dimensions(u16le(b, at + 6) and 0x3fff, u16le(b, at + 8) and 0x3fff)
+                }
+                ascii(b, o, "VP8L") -> {
+                    if (image != null || alpha || !extended && o != 12 || length < 5 || u8(b, at) != 0x2f) return null
+                    val bits = u16le(b, at + 1) or (u16le(b, at + 3) shl 16)
+                    image = Dimensions((bits and 0x3fff) + 1, (bits ushr 14 and 0x3fff) + 1)
+                }
+                ascii(b, o, "ALPH") -> {
+                    if (!extended || alpha || image != null) return null
+                    alpha = true
+                }
+                ascii(b, o, "ICCP") || ascii(b, o, "EXIF") || ascii(b, o, "XMP ") -> if (!extended) return null
+                // También los de animación.
+                else -> return null
             }
-            ascii(b, 12, "VP8X") ->
-                // Un derivado es una imagen fija.
-                if (u8(b, 20) and 0x02 != 0) null
-                else Dimensions((u16le(b, 24) or (u8(b, 26) shl 16)) + 1, (u16le(b, 27) or (u8(b, 29) shl 16)) + 1)
-            else -> null
+            o = end.toInt()
         }
+        return image?.takeIf { canvas == null || canvas.width == it.width && canvas.height == it.height }
     }
 
     private fun jpeg(b: ByteArray): Dimensions? {
@@ -158,5 +188,6 @@ object Derivatives {
     private fun u8(b: ByteArray, o: Int) = b[o].toInt() and 0xff
     private fun u16be(b: ByteArray, o: Int) = u8(b, o) shl 8 or u8(b, o + 1)
     private fun u16le(b: ByteArray, o: Int) = u8(b, o) or (u8(b, o + 1) shl 8)
+    private fun u32le(b: ByteArray, o: Int) = u16le(b, o).toLong() or (u16le(b, o + 2).toLong() shl 16)
     private fun ascii(b: ByteArray, o: Int, text: String) = b.size >= o + text.length && text.indices.all { u8(b, o + it) == text[it].code }
 }

@@ -30,6 +30,9 @@ data class Settings(
     val explorerGrid: Boolean = false,
     val explorerSort: Sort = Sort(),
 ) {
+    /** El ajuste manda; con él, cada cuenta puede quedarse en la web. */
+    fun explores(account: Account) = nativeExplorer && !account.web
+
     companion object {
         const val NEVER = -1
         val TIMEOUTS = listOf(1, 5, 15, NEVER)

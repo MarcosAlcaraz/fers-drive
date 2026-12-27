@@ -198,6 +198,8 @@
     <string name="explorer_forgotten">Referencias olvidadas.</string>
     <string name="explorer_continue">Continuar</string>
     <string name="explorer_open">Abrir el explorador nativo</string>
+    <string name="explorer_use_native">Usar el explorador nativo</string>
+    <string name="explorer_use_native_help">Esta cuenta sigue en la web hasta que lo actives.</string>
     <string name="explorer_unlock_title">Desbloquea tu unidad</string>
     <string name="explorer_unlock_help">Mi unidad se abre ahora en la app, más rápido y también sin conexión. Escribe tu contraseña una vez para guardar tus claves en este teléfono: se procesa aquí y no se envía al servidor. Puedes apagarlo en Ajustes.</string>
     <string name="explorer_unlock">Desbloquear</string>
@@ -416,6 +418,14 @@
     <string name="explorer_syncing_copy">Se muestra la última sincronización mientras se abre tu unidad…</string>
     <string name="explorer_shared_error">No se pudo actualizar lo que comparten contigo.</string>
     <string name="explorer_shared_too_many">Lo que comparten contigo es demasiado para este teléfono. Ábrelo en la web.</string>
+    <string name="explorer_shares_left">Algunas carpetas compartidas son demasiado grandes para este teléfono y no se muestran. Ábrelas en la web.</string>
+    <plurals name="explorer_shares_down">
+        <item quantity="one">Algo que comparten contigo cambió y no está disponible hasta que se actualice.</item>
+        <item quantity="many">%d elementos que comparten contigo cambiaron y no están disponibles hasta que se actualicen.</item>
+        <item quantity="other">%d elementos que comparten contigo cambiaron y no están disponibles hasta que se actualicen.</item>
+    </plurals>
+    <string name="explorer_unavailable_title">No disponible ahora mismo</string>
+    <string name="explorer_unavailable_text">Su dueño cambió cómo se comparte y aún no se ha podido actualizar. Vuelve a intentarlo.</string>
     <string name="explorer_keyring_shared">Lo que comparten contigo queda bloqueado hasta poder comprobar tu llavero de contactos.</string>
     <string name="explorer_empty_recent_title">Aún no hay archivos recientes</string>
     <string name="explorer_empty_recent_text">Aquí verás lo último que has subido, modificado o abierto.</string>

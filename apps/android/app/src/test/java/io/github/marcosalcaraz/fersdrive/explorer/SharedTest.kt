@@ -42,7 +42,7 @@ class SharedTest : WriteTestBase() {
     }
 
     private fun Explorer.row(name: String) = ui.value.rows.first { (it.name as? NodeName.Known)?.name == name }
-    private fun treesAsked() = drive.calls.count { it.startsWith("/api/shares/received/") }
+    private fun treesAsked() = drive.calls.count { it.startsWith("/api/shares/received/") && "limit=1000" in it }
 
     @Test fun `lo de alguien aceptado se navega y se descarga`() = runTest {
         drive.accept(ana)
@@ -365,11 +365,11 @@ class SharedTest : WriteTestBase() {
         }
         e.pull()
         settle()
-        assertEquals("too_many_shared", e.ui.value.sharedError)
-        assertEquals(2000, asked)
+        assertEquals(1, e.ui.value.sharesLeft)
+        assertEquals(200, asked)
         e.refresh()
         settle()
-        assertEquals("no se repite en cada sincronización", 2000, asked)
+        assertEquals("no se repite en cada sincronización", 200, asked)
         e.openRoot()
         settle()
         assertEquals(listOf("mio.txt"), e.names())
@@ -547,5 +547,271 @@ class SharedTest : WriteTestBase() {
         pass(5)
         assertNull(e.changeError())
         assertEquals(listOf("Nueva", "acta.txt"), drive.childNames(team))
+    }
+
+    // --- Un grant que cambia ------------------------------------------------------------------
+
+    private fun cutTrees() {
+        drive.onCall = { if ("/nodes?limit=1000" in it) throw java.io.IOException("cut") else null }
+    }
+
+    @Test fun `un grant que cambia deja de valer en el acto aunque no se pueda bajar`() = runTest {
+        val other = drive.folder(ana.root, "Otra")
+        drive.accept(ana)
+        val s = drive.share(ana, team, GrantRole.EDITOR)
+        drive.share(ana, other)
+        val changes = listOf(
+            "rol" to { drive.share(ana, team, GrantRole.READER, id = s.id) },
+            "epoch y clave" to { drive.rotate(team); drive.share(ana, team, GrantRole.EDITOR, id = s.id) },
+            "sobre" to { drive.share(ana, team, GrantRole.EDITOR, id = s.id) },
+        )
+        for ((what, change) in changes) {
+            drive.onCall = { null }
+            drive.share(ana, team, GrantRole.EDITOR, id = s.id)
+            val e = ready()
+            assertEquals(what, setOf("Equipo", "Otra"), e.names().toSet())
+            e.openFolder(team)
+            settle()
+            assertEquals(listOf("acta.txt"), e.names())
+            change()
+            cutTrees()
+            e.refresh()
+            settle()
+            assertEquals(what, FolderState.UNAVAILABLE, e.ui.value.state)
+            assertEquals(emptyList<String>(), e.names())
+            assertEquals(1, e.ui.value.sharesDown)
+            e.changes.createFolder(team, "x")
+            pass(60)
+            assertNotNull(what, e.changeError())
+            assertEquals(what, 0, drive.calls.count { it == "/api/nodes" })
+            e.back()
+            settle()
+            assertEquals("lo que no cambió sigue", listOf("Otra"), e.names())
+            // Al reintentar, con lo de ahora.
+            drive.onCall = { null }
+            e.pull()
+            settle()
+            assertEquals(0, e.ui.value.sharesDown)
+            e.openFolder(team)
+            settle()
+            assertEquals(listOf("acta.txt"), e.names())
+            e.close()
+            host.tree = null
+        }
+    }
+
+    @Test fun `lo de dentro con su propio grant sigue cuando cambia el de fuera`() = runTest {
+        val sub = drive.folder(team, "Fotos")
+        drive.file(sub, "playa.jpg")
+        drive.accept(ana)
+        val s = drive.share(ana, team)
+        drive.share(ana, sub).nested = true
+        val e = ready()
+        assertEquals(listOf("Equipo"), e.names())
+        drive.share(ana, team, GrantRole.EDITOR, id = s.id)
+        cutTrees()
+        e.refresh()
+        settle()
+        assertEquals(listOf("Fotos"), e.names())
+        e.openFolder(sub)
+        settle()
+        assertEquals(listOf("playa.jpg"), e.names())
+    }
+
+    // --- Muchos grants ------------------------------------------------------------------------
+
+    private suspend fun fetch(room: Int): SharedFetch.Result {
+        val api = DriveApi(drive)
+        return SharedFetch(api, Dispatchers.Unconfined, room).trees(api.received())
+    }
+    private fun many(parent: Id, count: Int) = repeat(count) { drive.folder(parent, "c$it") }
+
+    @Test fun `el que no cabe se queda fuera, y los demas no`() = runTest {
+        val big = drive.folder(ana.root, "Enorme")
+        many(big, 30)
+        val inside = drive.folder(big, "Dentro")
+        val small = drive.folder(ana.root, "Pequeña")
+        many(small, 5)
+        val b = drive.share(ana, big)
+        val s = drive.share(ana, small)
+        val i = drive.share(ana, inside).also { it.nested = true }
+        drive.pageSize = 7
+        val r = fetch(20)
+        assertEquals(listOf(b.id), r.left.map { it.id })
+        assertEquals(mapOf(s.id to 6, i.id to 1), r.lists.associate { it.first.id to it.second.size })
+        // Con sitio, están todos y lo de dentro no se pide aparte.
+        drive.calls.clear()
+        val all = fetch(1000)
+        assertEquals(emptyList<Received>(), all.left)
+        assertEquals(mapOf(b.id to 32, s.id to 6, i.id to 0), all.lists.associate { it.first.id to it.second.size })
+        assertEquals(0, drive.calls.count { i.id.toString() in it })
+    }
+
+    @Test fun `los mismos elementos en varios grants cuentan una vez`() = runTest {
+        many(team, 13)
+        val sub = drive.folder(team, "Fotos")
+        many(sub, 13)
+        repeat(5) { drive.share(ana, team, id = Id.random()) }
+        // El servidor no dice que esté dentro.
+        drive.share(ana, sub)
+        val r = fetch(31)
+        assertEquals(emptyList<Received>(), r.left)
+        assertEquals(6, r.lists.size)
+        assertEquals(1, r.lists.flatMap { it.second }.filter { it.id == doc }.distinctBy { System.identityHashCode(it) }.size)
+    }
+
+    @Test fun `al quitar el que no cabe se libera tambien lo que difiere entre listas`() = runTest {
+        val big = drive.folder(ana.root, "Enorme")
+        many(big, 9)
+        val small = drive.folder(ana.root, "Pequeña")
+        many(small, 6)
+        val b = drive.share(ana, big)
+        // Los mismos con otra versión, y uno más: cuentan aparte, 10 + 11.
+        val twin = drive.share(ana, big)
+        val s = drive.share(ana, small)
+        var n = 0
+        drive.tamper = { from, l ->
+            if (from !== twin) l
+            else (l + JSONObject(l.last().toString()).put("id", Id.random().toString())).map { JSONObject(it.toString()).put("changeSeq", 9000 + ++n) }
+        }
+        val r = fetch(20)
+        assertEquals(listOf(twin.id), r.left.map { it.id })
+        assertEquals(mapOf(b.id to 10, s.id to 7), r.lists.associate { it.first.id to it.second.size })
+    }
+
+    @Test fun `lo de dentro solo se da por traido si es del mismo dueno`() = runTest {
+        val bob = drive.Person(Id.random(), "bob")
+        val his = drive.folder(bob.root, "De Bob")
+        val a = drive.share(ana, team)
+        val b = drive.share(bob, his).also { it.nested = true }
+        drive.tamper = { s, l -> if (s === a) l + JSONObject(drive.nodes.getValue(his).toString()).put("parentId", team.toString()) else l }
+        assertEquals(1, fetch(100).lists.first { it.first.id == b.id }.second.size)
+    }
+
+    @Test fun `una lista sin fin no se lleva las demas`() = runTest {
+        val other = drive.folder(ana.root, "Otra")
+        drive.accept(ana)
+        val s = drive.share(ana, team)
+        drive.share(ana, other)
+        var asked = 0
+        val page = drive.nodes.getValue(doc).toString()
+        drive.onCall = {
+            if (s.id.toString() in it) {
+                val id = "00000000-0000-4000-8000-%012d".format(++asked)
+                FakeServer.ok("""{"nodes":[${JSONObject(page).put("id", id)}],"hasMore":true}""")
+            } else null
+        }
+        val e = ready()
+        assertEquals(listOf("Otra"), e.names())
+        assertEquals(1, e.ui.value.sharesLeft)
+        assertNull(e.ui.value.sharedError)
+    }
+
+    // --- Lo vigente antes de escribir ---------------------------------------------------------
+
+    @Test fun `con las claves de antes no sale ni un intento`() = runTest {
+        drive.accept(ana)
+        val s = drive.share(ana, team, GrantRole.EDITOR)
+        val e = ready()
+        drive.rotate(team)
+        drive.share(ana, team, GrantRole.EDITOR, id = s.id)
+        e.changes.createFolder(team, "Nueva")
+        pass(5)
+        assertNull(e.changeError())
+        assertEquals("el primero ya va con la clave nueva", 1, drive.calls.count { it == "/api/nodes" })
+        assertEquals(listOf("Nueva", "acta.txt"), drive.childNames(team))
+    }
+
+    @Test fun `una subcarpeta rotada tambien se ve antes de escribir`() = runTest {
+        val sub = drive.folder(team, "Fotos")
+        drive.accept(ana)
+        drive.share(ana, team, GrantRole.EDITOR)
+        val e = ready()
+        // El grant es el mismo: solo lo dice la cadena.
+        drive.rotate(sub)
+        val asked = treesAsked()
+        e.changes.createFolder(sub, "Nueva")
+        pass(5)
+        assertNull(e.changeError())
+        assertEquals(1, drive.calls.count { it == "/api/nodes" })
+        assertEquals(asked + 1, treesAsked())
+    }
+
+    @Test fun `si no se puede preguntar por lo de otros no se escribe`() = runTest {
+        drive.accept(ana)
+        drive.share(ana, team, GrantRole.EDITOR)
+        for (part in listOf("/api/shares/received", "limit=1&")) {
+            val e = ready()
+            drive.onCall = { if (part in it) throw java.io.IOException("cut") else null }
+            e.changes.createFolder(team, "x")
+            pass(60)
+            assertEquals("network", e.changeError())
+            e.changes.dismiss(e.change.value!!.id)
+            e.uploads.add(team) { Gathered(listOf(FakeSource(ByteArray(10)).picked())) }
+            pass(60)
+            assertEquals(0, drive.writes.size)
+            drive.onCall = { null }
+            e.close()
+        }
+    }
+
+    @Test fun `un lote pregunta una vez y no baja los arboles`() = runTest {
+        val sub = drive.folder(team, "Fotos")
+        val files = List(6) { drive.file(team, "f$it.txt") }
+        drive.accept(ana)
+        drive.share(ana, team, GrantRole.EDITOR)
+        val e = ready()
+        drive.calls.clear()
+        e.changes.copy(files, sub)
+        pass(5)
+        assertNull(e.changeError())
+        assertEquals(6, drive.childNames(sub).size)
+        // Con cada sincronización y una vez para el lote.
+        assertTrue(drive.calls.count { it == "/api/shares/received" } <= 3)
+        assertEquals("la carpeta y su raíz", 2, drive.calls.count { "limit=1&" in it })
+        e.changes.move(files.take(2), sub, null, null)
+        pass(5)
+        assertNull(e.changeError())
+        assertEquals("ninguno entero", 0, treesAsked())
+    }
+
+    private fun TestScope.uploading(change: () -> Unit): Explorer {
+        val e = ready()
+        var once = false
+        drive.onPut = {
+            if (!once) {
+                once = true
+                change()
+            }
+            null
+        }
+        e.uploads.add(team) { Gathered(listOf(FakeSource(randomBytes(5000)).picked())) }
+        pass(60)
+        assertTrue(once)
+        return e
+    }
+
+    @Test fun `una subida a una carpeta que rota mientras tanto no se completa con la clave de antes`() = runTest {
+        drive.accept(ana)
+        val s = drive.share(ana, team, GrantRole.EDITOR)
+        val e = uploading {
+            drive.rotate(team)
+            drive.share(ana, team, GrantRole.EDITOR, id = s.id)
+        }
+        assertEquals(1, drive.completed)
+        assertEquals("se empezó otra vez", 2, writes("POST /api/files"))
+        assertEquals(1, writes("DELETE /api/uploads"))
+        assertEquals(listOf("acta.txt", "foto.jpg"), drive.childNames(team))
+        assertFalse(e.uploadsUi.value.active)
+    }
+
+    @Test fun `una subida no se completa si ya no hay permiso o no se puede saber`() = runTest {
+        drive.accept(ana)
+        val s = drive.share(ana, team, GrantRole.EDITOR)
+        uploading { drive.share(ana, team, GrantRole.READER, id = s.id) }.close()
+        assertEquals(0, drive.completed)
+        drive.share(ana, team, GrantRole.EDITOR, id = s.id)
+        uploading { drive.onCall = { if ("/api/shares/" in it) throw java.io.IOException("cut") else null } }
+        assertEquals(0, drive.completed)
     }
 }

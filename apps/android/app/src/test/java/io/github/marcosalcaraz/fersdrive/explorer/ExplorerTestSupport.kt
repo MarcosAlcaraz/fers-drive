@@ -163,7 +163,9 @@ class FakeDrive : DriveTransport {
         )
     }
 
-    class Share(val id: Id, var node: Id, var role: GrantRole, val from: Person, var epoch: Long, var sealed: ByteArray, var signature: ByteArray)
+    class Share(val id: Id, var node: Id, var role: GrantRole, val from: Person, var epoch: Long, var sealed: ByteArray, var signature: ByteArray) {
+        var nested = false
+    }
     val shares = LinkedHashMap<Id, Share>()
 
     fun share(from: Person, node: Id, role: GrantRole = GrantRole.READER, id: Id = Id.random()): Share {
@@ -187,7 +189,7 @@ class FakeDrive : DriveTransport {
         shares.values.map { s ->
             val i = s.from.identity
             JSONObject().put("id", s.id.toString()).put("role", s.role.name.lowercase()).put("keyEpoch", s.epoch)
-                .put("sealedKey", encodeB64Url(s.sealed)).put("signature", encodeB64Url(s.signature)).put("nested", false)
+                .put("sealedKey", encodeB64Url(s.sealed)).put("signature", encodeB64Url(s.signature)).put("nested", s.nested)
                 .put("node", JSONObject().put("id", s.node.toString()))
                 .put(
                     "owner",
@@ -199,7 +201,7 @@ class FakeDrive : DriveTransport {
     ).toString()
 
     private fun receivedTree(path: String): LoginResponse {
-        val (id, after) = Regex("/api/shares/received/([^/]+)/nodes\\?limit=1000(?:&after=(.+))?").matchEntire(path)!!.destructured
+        val (id, limit, after) = Regex("/api/shares/received/([^/]+)/nodes\\?limit=(\\d+)(?:&after=(.+))?").matchEntire(path)!!.destructured
         val s = shares[Id.parse(id)] ?: return FakeServer.error(404, "not_found")
         val out = LinkedHashMap<Id, JSONObject>()
         fun add(at: Id) {
@@ -209,8 +211,8 @@ class FakeDrive : DriveTransport {
             nodes.values.filter { it.optString("parentId") == at.toString() }.map { it.id("id") }.forEach(::add)
         }
         add(s.node)
-        val all = tamper(s, out.values.toList()).sortedBy { it.getString("id") }.filter { it.getString("id") > after }
-        val page = all.take(pageSize)
+        val all = (if (limit == "1") out.values.toList() else tamper(s, out.values.toList())).sortedBy { it.getString("id") }.filter { it.getString("id") > after }
+        val page = all.take(minOf(pageSize, limit.toInt()))
         return FakeServer.ok(JSONObject().put("nodes", JSONArray(page)).put("hasMore", all.size > page.size).toString())
     }
 
@@ -303,7 +305,7 @@ class FakeDrive : DriveTransport {
                     FakeServer.error(e.status, e.code)
                 }
             path == "/api/shares/received" -> FakeServer.ok(received())
-            path.startsWith("/api/shares/received/") -> receivedTree(path).also { after(path) }
+            path.startsWith("/api/shares/received/") -> receivedTree(path).also { if ("limit=1000" in path) after(path) }
             path.endsWith("/versions") -> FakeServer.ok(JSONArray().put(wire(versions.getValue(Id.parse(path.split('/')[3])))).toString())
             else -> account.send(method, path, json)
         }
