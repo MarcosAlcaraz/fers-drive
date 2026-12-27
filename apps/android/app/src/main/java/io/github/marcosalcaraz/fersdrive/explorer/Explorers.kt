@@ -362,9 +362,17 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         private val treeGeneration = trees.open(account.id)
         private val recentsGeneration = recents.open(account.id)
         private val thumbsGeneration = thumbs.open(account.id)
-        override fun loadTree() = trees.load(account.id, treeGeneration, account.origin, session)
+        override fun loadTree() = try {
+            trees.load(account.id, treeGeneration, account.origin, session)
+        } catch (_: OutOfMemoryError) {
+            null
+        }
         override fun saveTree(s: Snapshot) {
-            trees.save(account.id, treeGeneration, account.origin, session, s)
+            try {
+                trees.save(account.id, treeGeneration, account.origin, session, s)
+            } catch (_: OutOfMemoryError) {
+                // Un árbol enorme en un teléfono justo: se queda la copia anterior.
+            }
         }
         override suspend fun loadRecents() = withContext(vaultIo) {
             try {

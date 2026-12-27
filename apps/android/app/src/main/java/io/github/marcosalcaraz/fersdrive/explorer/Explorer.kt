@@ -431,6 +431,7 @@ class Explorer(
             if (closed) return@withContext
             tree = DriveTree(copy.userId, copy.rootId, null, EpochFloors(marks)).apply { restore(copy) }
         }
+        if (closed) return
         hasCopy = true
         rootId = copy.rootId
         stack += Place.Folder(copy.rootId)
@@ -672,8 +673,13 @@ class Explorer(
                 if (before.any { it.id !in keep }) put(t, emptyList(), null)
             }
             sharedAt = System.nanoTime()
-            put(t, SharedFetch(api, io).trees(trusted), trusted)
-            sharedDue = false
+            for (attempt in 1..3) {
+                val edits = withContext(work) { t.foreignEdits }
+                val trees = SharedFetch(api, io).trees(trusted)
+                // Algo cambió desde aquí mientras llegaban: serían anteriores y lo desharían a la vista.
+                sharedDue = !put(t, trees, trusted, edits)
+                if (!sharedDue) break
+            }
             _ui.value = _ui.value.copy(sharedError = null)
         } catch (e: Exception) {
             val error = errorOf(e)
@@ -687,13 +693,18 @@ class Explorer(
         }
     }
 
-    private suspend fun put(t: DriveTree, lists: List<Pair<Received, List<DriveNode>>>, list: List<Received>?) {
-        withContext(work) {
+    /** false, sin tocar nada, si ya no van [edits] cambios. */
+    private suspend fun put(t: DriveTree, lists: List<Pair<Received, List<DriveNode>>>, list: List<Received>?, edits: Int? = null): Boolean {
+        val done = withContext(work) {
+            if (edits != null && edits != t.foreignEdits) return@withContext false
             t.setShared(lists)
             t.prune()
+            true
         }
+        if (!done) return false
         sharedList = list
         changedTree()
+        return true
     }
 
     // --- Nombres para buscar y copia en el teléfono ----------------------------------------
@@ -765,7 +776,8 @@ class Explorer(
                 delay(1000)
                 // Sin haber leído lo de antes, esto lo pisaría.
                 if (!recentsLoaded) return@launch
-                val known = _ui.value.sharedError == null
+                // Sin saber qué hay de otros, no se olvida nada.
+                val known = sharedList != null && _ui.value.sharedError == null && _ui.value.keyringError == null
                 host.saveRecents(
                     withContext(work) {
                         if (known) recents.retain { t.node(it) != null }

@@ -236,6 +236,6 @@ class TreeCache(files: AccountFiles, private val device: DeviceKeys = KeystoreDe
     }
 
     private companion object {
-        const val MAX_BYTES = 96 * 1024 * 1024
+        const val MAX_BYTES = 64 * 1024 * 1024
     }
 }

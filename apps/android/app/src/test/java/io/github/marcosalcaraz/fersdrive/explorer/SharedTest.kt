@@ -375,6 +375,49 @@ class SharedTest : WriteTestBase() {
         assertEquals(0, drive.writes.size)
     }
 
+    @Test fun `una lista pedida antes de un cambio no lo deshace a la vista`() = runTest {
+        repeat(20) { drive.file(team, "f$it.txt") }
+        drive.accept(ana)
+        drive.share(ana, team, GrantRole.EDITOR)
+        val e = ready()
+        e.openFolder(team)
+        settle()
+        // Se renombra cuando su página ya salió del servidor y faltan otras por llegar.
+        var first: Id? = null
+        drive.pageSize = 1
+        drive.after = { path ->
+            if (first == null && path.startsWith("/api/shares/received/")) {
+                first = drive.childrenOf(team).plus(team).minBy { it.toString() }
+                e.changes.rename(first!!, "Renombrado")
+            }
+        }
+        e.pull()
+        pass(3)
+        assertNull(e.changeError())
+        assertEquals("Renombrado", drive.nameOf(first!!))
+        assertTrue(e.names().contains("Renombrado") || (e.ui.value.crumbs.single().name as NodeName.Known).name == "Renombrado")
+    }
+
+    @Test fun `lo abierto de otros no se olvida antes de saber que hay`() = runTest {
+        drive.accept(ana)
+        drive.share(ana, team)
+        var e = opened()
+        e.opened(doc)
+        pass(2)
+        e.close()
+        host.tree = null
+        drive.onCall = { if (it.startsWith("/api/shares")) throw java.io.IOException("cut") else null }
+        e = opened()
+        e.opened(drive.file(Ids.root, "mio.txt"))
+        pass(2)
+        e.close()
+        drive.onCall = { null }
+        e = opened()
+        e.openSection(Section.RECENT)
+        settle()
+        assertEquals(setOf("acta.txt", "mio.txt"), e.names().toSet())
+    }
+
     @Test fun `la carpeta de otro cambio de claves mientras tanto`() = runTest {
         drive.accept(ana)
         val s = drive.share(ana, team, GrantRole.EDITOR)

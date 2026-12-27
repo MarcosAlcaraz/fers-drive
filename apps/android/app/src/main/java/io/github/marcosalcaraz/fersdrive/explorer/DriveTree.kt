@@ -103,6 +103,10 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     var since = 0L
         private set
     val size get() = own.nodes.size
+
+    /** Cambios hechos aquí en lo recibido: una lista pedida antes de uno ya no vale. */
+    var foreignEdits = 0
+        private set
     val foreignSize get() = foreign.nodes.size
     private var wiped = false
 
@@ -180,8 +184,10 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         if (old == null && size + foreignSize >= MAX_NODES) throw LoginError("too_many_nodes")
         // Lo que cuelga de algo recibido es del mismo dueño, no mío.
         val received = old?.foreign ?: (n.parent != null && n.parent !in own.nodes && n.parent in foreign.nodes)
-        if (received) foreign.put(n.received(n.parent?.takeIf { it in foreign.nodes && (old == null || old.parent != null) }))
-        else own.put(n)
+        if (received) {
+            foreignEdits++
+            foreign.put(n.received(n.parent?.takeIf { it in foreign.nodes && (old == null || old.parent != null) }))
+        } else own.put(n)
         stale = true
     }
 

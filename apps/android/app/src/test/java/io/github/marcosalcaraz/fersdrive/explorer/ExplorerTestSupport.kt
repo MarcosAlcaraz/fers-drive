@@ -180,6 +180,9 @@ class FakeDrive : DriveTransport {
     /** Nodos de cada lista recibida, para que las pruebas añadan los suyos. */
     var tamper: (Share, List<JSONObject>) -> List<JSONObject> = { _, l -> l }
 
+    /** Entre que se prepara una lista y llega. */
+    var after: (String) -> Unit = {}
+
     private fun received() = JSONArray(
         shares.values.map { s ->
             val i = s.from.identity
@@ -300,7 +303,7 @@ class FakeDrive : DriveTransport {
                     FakeServer.error(e.status, e.code)
                 }
             path == "/api/shares/received" -> FakeServer.ok(received())
-            path.startsWith("/api/shares/received/") -> receivedTree(path)
+            path.startsWith("/api/shares/received/") -> receivedTree(path).also { after(path) }
             path.endsWith("/versions") -> FakeServer.ok(JSONArray().put(wire(versions.getValue(Id.parse(path.split('/')[3])))).toString())
             else -> account.send(method, path, json)
         }
