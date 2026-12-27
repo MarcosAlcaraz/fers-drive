@@ -63,7 +63,7 @@ internal fun SearchHeader(actions: Actions, ui: ExplorerUi) {
     LaunchedEffect(Unit) { if (text.isEmpty()) focus.requestFocus() }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconAction(R.drawable.ic_x, R.string.explorer_search_clear) {
+            IconAction(R.drawable.ic_x, if (text.isEmpty()) R.string.cancel else R.string.explorer_search_clear) {
                 if (text.isEmpty()) explorer.back()
                 else {
                     text = ""

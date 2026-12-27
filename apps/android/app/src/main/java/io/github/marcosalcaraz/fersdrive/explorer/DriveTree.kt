@@ -708,7 +708,12 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         names.clear()
     }
 
-    fun loadKeyring(encPrefs: ByteArray?) = floors.load(mk!!, userId, encPrefs)
+    /** Lee el llavero, y deja de abrir lo de quien con él (o sin él) ya no es de confianza. */
+    fun loadKeyring(encPrefs: ByteArray?) = try {
+        floors.load(mk!!, userId, encPrefs)
+    } finally {
+        if (grants.values.removeAll { floors.trust(it.owner) != Trust.PINNED }) stale = true
+    }
 
     fun wipe() {
         wiped = true

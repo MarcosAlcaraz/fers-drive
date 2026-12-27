@@ -35,7 +35,7 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 - La entrega solo ocurre justo después de un inicio de sesión que el usuario acaba de hacer en la app, nunca a petición de la web en otro momento. Desaparece cuando ninguna pantalla con claves sea web.
 - En el teléfono, las claves quedan envueltas con una clave de Android Keystore y con el secreto de la sesión. Las usa el explorador nativo (2a).
 - El formulario web sigue disponible siempre, y es el único en servidores anteriores.
-- Quien ya tenga la sesión abierta en la web la conserva; la app le pide la contraseña una vez al activar el explorador nativo.
+- Quien ya tenga la sesión abierta en la web la conserva; la app le pide la contraseña una vez para el explorador nativo, o puede seguir en la web.
 
 ### 1c. Registro, configuración y recuperación (hecho; falta probarlo en teléfonos)
 
@@ -51,9 +51,9 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 | --- | --- |
 | **2a** (hecha; falta probarla en teléfonos) | Desbloqueo nativo, sincronización del árbol propio, nombres descifrados, recorrer «Mi unidad», descargar, abrir con y enviar a otra app |
 | **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves (p. ej. mover algo fuera de una carpeta compartida) se hace en la web |
-| **2c** | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
+| **2c** (hecha; falta probarla en teléfonos) | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
 
-Hasta 2c es optativo: Ajustes → «Explorador nativo (en pruebas)», apagado por defecto. Apagado, la app no cambia. Encendido, lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador. Cómo funciona: [android.md](android.md#explorador-nativo-en-pruebas).
+Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir, versiones, papelera, vista previa y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
 
 ## Decisiones
 

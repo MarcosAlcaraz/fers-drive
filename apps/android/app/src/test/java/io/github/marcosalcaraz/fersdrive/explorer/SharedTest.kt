@@ -7,7 +7,9 @@ import io.github.marcosalcaraz.fersdrive.crypto.Identity
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -17,6 +19,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** «Compartido conmigo»: lo que abre, lo que no, y un servidor que miente. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -178,6 +182,79 @@ class SharedTest : WriteTestBase() {
         settle()
         assertEquals(listOf("secreto.txt"), e.names())
         assertEquals("bob", e.ui.value.rows.single().owner)
+    }
+
+    @Test fun `quien puede leer una carpeta de otro no cuelga nada suyo en ella`() = runTest {
+        val bob = drive.Person(Id.random(), "bob")
+        val his = drive.folder(bob.root, "De Bob")
+        drive.file(his, "suyo.txt")
+        val planted = drive.file(his, "plantado.txt")
+        drive.accept(ana, bob)
+        val a = drive.share(ana, team)
+        drive.share(bob, his)
+        // Ana conoce la clave de la carpeta y lo cifra bien, pero llega en su lista y no en la de Bob.
+        drive.tamper = { s, l ->
+            if (s === a) l + JSONObject(drive.nodes.getValue(planted).toString()) else l.filter { it.getString("id") != planted.toString() }
+        }
+        val e = ready()
+        e.openFolder(his)
+        settle()
+        assertEquals(listOf("suyo.txt"), e.names())
+    }
+
+    @Test fun `lo de otros, por lento que sea, no frena lo propio`() = runTest {
+        drive.accept(ana)
+        drive.share(ana, team)
+        // La petición de su contenido se queda colgada, en un hilo de verdad.
+        val hung = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        drive.onCall = {
+            if (it.startsWith("/api/shares/received/")) {
+                asked.countDown()
+                hung.await(20, TimeUnit.SECONDS)
+            }
+            null
+        }
+        fun until(done: () -> Boolean) {
+            val limit = System.nanoTime() + 10_000_000_000
+            while (!done() && System.nanoTime() < limit) {
+                Thread.sleep(2)
+                pass(1)
+            }
+            assertTrue(done())
+        }
+        host.remember()
+        val d = StandardTestDispatcher(testScheduler)
+        val e = Explorer(host, "full", drive, backgroundScope, Dispatchers.IO, d, files = d)
+        try {
+            e.open()
+            until { asked.count == 0L }
+            e.changes.createFolder(Ids.root, "Mia")
+            until { drive.childrenOf(Ids.root).isNotEmpty() && e.names() == listOf("Mia") }
+            assertNull(e.changeError())
+        } finally {
+            hung.countDown()
+        }
+        e.openSection(Section.SHARED)
+        until { e.names() == listOf("Equipo") }
+        e.close()
+    }
+
+    @Test fun `en cuanto el llavero deja de confiar no se escribe en lo suyo`() = runTest {
+        drive.accept(ana)
+        drive.share(ana, team, GrantRole.EDITOR)
+        val e = ready()
+        // Otro dispositivo la quita del llavero; la lista de lo recibido no llega.
+        drive.accept(counter = 2)
+        drive.onCall = { if (it.startsWith("/api/shares")) throw java.io.IOException("cut") else null }
+        e.refresh()
+        settle()
+        assertEquals("network", e.ui.value.sharedError)
+        assertEquals(emptyList<String>(), e.names())
+        e.changes.createFolder(team, "x")
+        pass(60)
+        assertNotNull(e.changeError())
+        assertEquals(0, drive.writes.size)
     }
 
     @Test fun `lo mio no se sustituye por lo que diga compartir otro`() = runTest {
@@ -382,9 +459,11 @@ class SharedTest : WriteTestBase() {
         val e = ready()
         e.openFolder(team)
         settle()
+        e.changes.rename(doc, "acta 1.txt")
+        pass(2)
         // Se renombra cuando su página ya salió del servidor y faltan otras por llegar.
         var first: Id? = null
-        drive.pageSize = 1
+        drive.pageSize = 2
         drive.after = { path ->
             if (first == null && path.startsWith("/api/shares/received/")) {
                 first = drive.childrenOf(team).plus(team).minBy { it.toString() }
@@ -395,7 +474,7 @@ class SharedTest : WriteTestBase() {
         pass(3)
         assertNull(e.changeError())
         assertEquals("Renombrado", drive.nameOf(first!!))
-        assertTrue(e.names().contains("Renombrado") || (e.ui.value.crumbs.single().name as NodeName.Known).name == "Renombrado")
+        assertTrue(e.names().toString(), e.names().contains("Renombrado") || (e.ui.value.crumbs.single().name as NodeName.Known).name == "Renombrado")
     }
 
     @Test fun `lo abierto de otros no se olvida antes de saber que hay`() = runTest {

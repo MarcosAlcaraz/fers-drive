@@ -304,6 +304,7 @@ class Explorer(
         if (shared) sharedDue = true
         refresh()
         syncing?.join()
+        if (shared) sharing?.join()
         val error = _ui.value.error?.code ?: _ui.value.sharedError.takeIf { shared }
         if (error == "network") throw IOException("network")
         if (error != null) throw _ui.value.error ?: LoginError(error)
@@ -525,6 +526,10 @@ class Explorer(
     // --- Sincronizar -----------------------------------------------------------------------
 
     private var syncing: Job? = null
+
+    /** Lo recibido va aparte: por mucho que tarde, no frena lo propio. */
+    private var sharing: Job? = null
+    private var shareAgain = false
     private var synced = false
 
     private var keyringVersion = -1L
@@ -539,12 +544,6 @@ class Explorer(
     fun pull() {
         sharedDue = true
         refresh()
-        // Una en curso pudo pasar ya de lo recibido.
-        val current = syncing ?: return
-        scope.launch {
-            current.join()
-            if (sharedDue && _ui.value.error == null && _ui.value.sharedError == null) refresh()
-        }
     }
 
     fun refresh() {
@@ -584,10 +583,8 @@ class Explorer(
                 failedMetas.clear()
                 _ui.value = _ui.value.copy(error = null, synced = true)
                 if (unlisted || _ui.value.state != FolderState.READY) list()
-                syncShared(t)
-                _ui.value = _ui.value.copy(refreshing = false)
-                if (unlisted) list()
                 if (unindexed) index(t)
+                share(t)
                 uploads.restore()
                 uploads.resumeAll("network")
                 changes.recheck()
@@ -601,6 +598,27 @@ class Explorer(
                     }
                     else -> _ui.value = _ui.value.copy(refreshing = false, error = error)
                 }
+            }
+        }
+    }
+
+    /** Una empezada después de llamar: si hay otra en marcha, se repite al acabar. */
+    private fun share(t: DriveTree) {
+        shareAgain = true
+        if (sharing?.isActive == true) return
+        sharing = scope.launch {
+            try {
+                while (shareAgain) {
+                    shareAgain = false
+                    syncShared(t)
+                }
+                if (syncing?.isActive != true) _ui.value = _ui.value.copy(refreshing = false)
+                if (unlisted) list()
+                if (unindexed || copyDue) index(t)
+            } catch (e: Exception) {
+                val error = errorOf(e)
+                if (error.status == 401) lost()
+                else _ui.value = _ui.value.copy(refreshing = false, sharedError = error.code)
             }
         }
     }
@@ -673,30 +691,31 @@ class Explorer(
                 if (before.any { it.id !in keep }) put(t, emptyList(), null)
             }
             sharedAt = System.nanoTime()
+            // Antes de pedirlos: quien los quiera mientras tanto quiere otros más nuevos.
+            sharedDue = false
             for (attempt in 1..3) {
                 val edits = withContext(work) { t.foreignEdits }
-                val trees = SharedFetch(api, io).trees(trusted)
-                // Algo cambió desde aquí mientras llegaban: serían anteriores y lo desharían a la vista.
-                sharedDue = !put(t, trees, trusted, edits)
-                if (!sharedDue) break
+                if (put(t, SharedFetch(api, io).trees(trusted), trusted, edits)) break
+                if (attempt == 3) sharedDue = true
             }
             _ui.value = _ui.value.copy(sharedError = null)
         } catch (e: Exception) {
             val error = errorOf(e)
             if (error.status == 401) throw e
-            if (error.code == "too_many_shared") {
-                // No se repite en cada sincronización: es mucho para volver a bajarlo.
-                sharedDue = false
-                put(t, emptyList(), wanted)
-            }
+            // Lo enorme no se repite en cada sincronización: es mucho para volver a bajarlo.
+            if (error.code == "too_many_shared") put(t, emptyList(), wanted) else sharedDue = true
             _ui.value = _ui.value.copy(sharedError = error.code)
         }
     }
 
-    /** false, sin tocar nada, si ya no van [edits] cambios. */
+    /**
+     * false, sin tocar nada, si ya no van [edits] cambios (los de la lista serían anteriores y los desharían
+     * a la vista) o si mientras llegaba se leyó otro llavero y alguien ya no es de confianza.
+     */
     private suspend fun put(t: DriveTree, lists: List<Pair<Received, List<DriveNode>>>, list: List<Received>?, edits: Int? = null): Boolean {
         val done = withContext(work) {
             if (edits != null && edits != t.foreignEdits) return@withContext false
+            if (lists.any { t.floors.trust(it.first.owner) != Trust.PINNED }) return@withContext false
             t.setShared(lists)
             t.prune()
             true
@@ -724,10 +743,13 @@ class Explorer(
             for (batch in pending.chunked(BATCH)) withContext(work) { t.decryptNames(batch) }
             if (_ui.value.place == Section.SEARCH && _ui.value.unread > 0) list()
             saveFloors(t)
-            keepCopy(t)
+            // Con lo recibido por llegar, a medias no se guarda.
+            copyDue = sharing?.isActive == true
+            if (!copyDue) keepCopy(t)
         }
     }
 
+    private var copyDue = false
     private var copyDirty = false
     private var copying: Job? = null
 

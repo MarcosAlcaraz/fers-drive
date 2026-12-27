@@ -126,7 +126,7 @@ class Snapshot(
 /**
  * Copia cifrada del árbol de cada cuenta. Se abre sin red: su clave sale de un secreto nuevo en cada
  * guardado, que envuelve el Keystore, y de la cuenta, el servidor y la sesión. Formato:
- * `u16 longitud ‖ secreto envuelto ‖ blob(16) ‖ archivo cifrado` (docs/criptografia.md §2.15).
+ * `u16 longitud ‖ secreto envuelto ‖ blob(16) ‖ archivo cifrado` (docs/criptografia.md §2.3).
  * Bloquea: fuera del hilo principal, salvo [open] y [forget].
  */
 class TreeCache(files: AccountFiles, private val device: DeviceKeys = KeystoreDeviceKeys) {
