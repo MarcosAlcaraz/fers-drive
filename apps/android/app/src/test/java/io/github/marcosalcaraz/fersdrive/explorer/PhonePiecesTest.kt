@@ -88,7 +88,7 @@ class PhonePiecesTest {
     private val id = "a".repeat(16)
 
     @Test fun `un guardado tardio no recrea la cola borrada`() {
-        val q = UploadQueues(AccountFiles(File(tmp.root, "q")))
+        val q = SessionFiles(AccountFiles(File(tmp.root, "q")))
         val old = q.open(id)
         assertTrue(q.save(id, old, byteArrayOf(1)))
         q.forget(id)
@@ -103,7 +103,7 @@ class PhonePiecesTest {
     }
 
     @Test fun `borrar tarde no se lleva la cola de la sesion siguiente`() {
-        val q = UploadQueues(AccountFiles(File(tmp.root, "q")))
+        val q = SessionFiles(AccountFiles(File(tmp.root, "q")))
         q.save(id, q.open(id), byteArrayOf(1))
         q.forget(id)
         val next = q.open(id)
@@ -116,7 +116,7 @@ class PhonePiecesTest {
         val dir = File(tmp.root, "q")
         // Un directorio en su sitio: existe y no se lee.
         File(dir, id).mkdirs()
-        val q = UploadQueues(AccountFiles(dir))
+        val q = SessionFiles(AccountFiles(dir))
         assertThrows(IOException::class.java) { q.load(id, q.open(id)) }
         assertEquals(setOf(id), q.ids())
     }

@@ -2,8 +2,11 @@ package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.crypto.CHUNK_OVERHEAD
 import io.github.marcosalcaraz.fersdrive.crypto.DEFAULT_CHUNK_LOG2
+import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
+import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.HEADER_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.KEY_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.MAX_SAFE_INTEGER
 import io.github.marcosalcaraz.fersdrive.login.FixedCookies
 import io.github.marcosalcaraz.fersdrive.login.LoginApi
@@ -22,6 +25,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.DateTimeException
 import java.time.Instant
+import java.util.Locale
 
 /** Cómo está envuelta la NK de un nodo; [OTHER] nunca se abre. */
 enum class WrapKind { MASTER, PARENT, SEALED, OTHER }
@@ -42,10 +46,19 @@ class DriveNode(
     val trashed: Boolean,
     val updatedAt: Long,
     val changeSeq: Long,
+    /** De otra persona, compartido conmigo. */
+    val foreign: Boolean = false,
 ) {
+    /** El mismo nodo dentro de lo recibido, colgado de [parent] (null: una raíz). */
+    fun received(parent: Id?) = DriveNode(
+        id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, starred,
+        shared = false, trashed, updatedAt, changeSeq, foreign = true,
+    )
+
+
     /** Mismo tramo del camino de claves: lo abierto con uno vale para el otro. */
     fun sameKeyPath(o: DriveNode): Boolean = this === o ||
-        id == o.id && parent == o.parent && folder == o.folder && wrapKind == o.wrapKind && epoch == o.epoch &&
+        id == o.id && parent == o.parent && folder == o.folder && foreign == o.foreign && wrapKind == o.wrapKind && epoch == o.epoch &&
         wrappedKey.contentEquals(o.wrappedKey)
 }
 
@@ -57,6 +70,35 @@ class SyncPage(
     val prefsVersion: Long,
 )
 
+/** Quien comparte algo conmigo, tal como lo presenta el servidor. */
+class Owner(val id: Id, val username: String, val pkEnc: ByteArray, val pkSign: ByteArray, val pkSig: ByteArray) {
+    fun same(o: Owner) = id == o.id && username == o.username && pkEnc.contentEquals(o.pkEnc) &&
+        pkSign.contentEquals(o.pkSign) && pkSig.contentEquals(o.pkSig)
+}
+
+enum class Trust {
+    /** Sin aceptar todavía. */
+    NEW,
+    PINNED,
+
+    /** Otras claves que las fijadas, firma inválida o un nombre que ya era de otro. */
+    CHANGED,
+}
+
+/** Grant recibido: la NK de [node] sellada para mí y firmada por su dueño. */
+class Received(
+    val id: Id,
+    val node: Id,
+    val role: GrantRole,
+    val epoch: Long,
+    val sealed: ByteArray,
+    val signature: ByteArray,
+    val owner: Owner,
+) {
+    fun same(o: Received) = id == o.id && node == o.node && role == o.role && epoch == o.epoch &&
+        sealed.contentEquals(o.sealed) && signature.contentEquals(o.signature) && owner.same(o.owner)
+}
+
 class DriveVersion(
     val id: Id,
     val blobId: Id,
@@ -64,6 +106,7 @@ class DriveVersion(
     val encVmeta: ByteArray,
     val chunkLog2: Int,
     val cipherSize: Long,
+    val derivatives: Set<DerivativeKind> = emptySet(),
 )
 
 /** Contenido cifrado de una versión, desde el byte pedido. */
@@ -125,8 +168,12 @@ class Rewrapped(val from: Id, val to: Id, val wrappedKey: ByteArray, val epoch: 
 
 /** Peticiones con la sesión que se fijó al abrir el explorador. Bloquean. */
 interface DriveTransport : LoginTransport {
-    /** `PUT` binario con su resumen SHA-256. */
-    fun put(path: String, body: ByteArray, sha256: String): PutCall
+    /** `PUT` binario, con su resumen SHA-256 si la ruta lo pide. */
+    fun put(path: String, body: ByteArray, sha256: String?): PutCall
+
+    /** `GET` binario; lanza `bad_response` si pasa de [max] bytes. */
+    @Throws(IOException::class)
+    fun get(path: String, max: Int): ByteArray
 
     /** `GET /api/blobs/:id` desde [from]; [size] es el tamaño cifrado total. */
     @Throws(IOException::class)
@@ -163,7 +210,26 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
         }
     }
 
-    override fun put(path: String, body: ByteArray, sha256: String): PutCall = object : PutCall {
+    override fun get(path: String, max: Int): ByteArray {
+        require(origin.startsWith("https://"))
+        val conn = URL(origin + path).openConnection() as HttpURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 60_000
+            conn.useCaches = false
+            conn.setRequestProperty("User-Agent", userAgent)
+            conn.setRequestProperty("Cookie", cookies)
+            conn.setRequestProperty("Accept-Encoding", "identity")
+            val status = conn.responseCode
+            if (status != 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
+            return conn.inputStream.use { readAtMost(it, max) }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    override fun put(path: String, body: ByteArray, sha256: String?): PutCall = object : PutCall {
         @Volatile private var conn: HttpURLConnection? = null
         @Volatile private var cancelled = false
 
@@ -182,7 +248,7 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
                 c.setRequestProperty("Cookie", cookies)
                 c.setRequestProperty("Content-Type", "application/octet-stream")
                 c.setRequestProperty("x-fd-csrf", "1")
-                c.setRequestProperty("x-fd-sha256", sha256)
+                sha256?.let { c.setRequestProperty("x-fd-sha256", it) }
                 c.doOutput = true
                 c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
@@ -206,6 +272,18 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
     }
 }
 
+/** Todo el cuerpo, si no pasa de [max]. */
+internal fun readAtMost(input: InputStream, max: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) return out.toByteArray()
+        if (out.size() + n > max) throw LoginError("bad_response")
+        out.write(buf, 0, n)
+    }
+}
+
 /** Peticiones del explorador. Valida forma y tamaños; la confianza la da el cifrado. */
 class DriveApi(private val transport: DriveTransport) {
     val account = LoginApi(transport)
@@ -222,6 +300,51 @@ class DriveApi(private val transport: DriveTransport) {
             prefsVersion = if (o.has("prefsVersion")) o.count("prefsVersion") else 0,
         )
     }
+
+    /** Grants recibidos (el servidor da como mucho [PAGE]). */
+    fun received(): List<Received> {
+        val all = list("/api/shares/received")
+        if (all.size > PAGE) throw LoginError("bad_response")
+        return all.map { o ->
+            read {
+                val owner = o.getJSONObject("owner")
+                Received(
+                    id = Id.parse(o.getString("id")),
+                    node = Id.parse(o.getJSONObject("node").getString("id")),
+                    role = when (o.getString("role")) {
+                        "reader" -> GrantRole.READER
+                        "editor" -> GrantRole.EDITOR
+                        else -> throw LoginError("bad_response")
+                    },
+                    epoch = o.count("keyEpoch").also { require(it <= 0xffffffffL) },
+                    sealed = o.bounded("sealedKey", MAX_KEY),
+                    signature = o.bounded("signature", MAX_KEY),
+                    owner = Owner(
+                        Id.parse(owner.getString("id")),
+                        owner.getString("username").also { require(it.length <= MAX_USERNAME) },
+                        owner.bounded("pkEnc", MAX_KEY),
+                        owner.bounded("pkSign", MAX_KEY),
+                        owner.bounded("pkSig", MAX_KEY),
+                    ).also { require(it.pkEnc.size == KEY_BYTES) },
+                )
+            }
+        }
+    }
+
+    /** Nodos de un grant posteriores a [after], en orden de id, y si quedan más. */
+    fun receivedNodes(grant: Id, after: Id?): Pair<List<DriveNode>, Boolean> =
+        account.call("GET", "/api/shares/received/$grant/nodes?limit=$PAGE${after?.let { "&after=$it" } ?: ""}") { o ->
+            val nodes = o.getJSONArray("nodes")
+            if (nodes.length() > PAGE) throw LoginError("bad_response")
+            nodes.objects().map(::node) to o.getBoolean("hasMore")
+        }
+
+    fun derivative(version: Id, kind: DerivativeKind): ByteArray =
+        transport.get("/api/versions/$version/derivatives/${kind.path}", Derivatives.maxCipher(kind))
+
+    /** El servidor solo admite uno de cada tipo: si ya lo hay (`409`), se queda el que está. */
+    fun putDerivative(version: Id, kind: DerivativeKind, sealed: ByteArray): PutCall =
+        transport.put("/api/versions/$version/derivatives/${kind.path}", sealed, null)
 
     /** `enc_prefs` o null si la cuenta aún no tiene. */
     fun prefs(): ByteArray? = account.call("GET", "/api/me/prefs") { o ->
@@ -366,6 +489,9 @@ class DriveApi(private val transport: DriveTransport) {
             encVmeta = o.bounded("encVmeta", MAX_META),
             chunkLog2 = o.getInt("chunkLog2"),
             cipherSize = o.count("cipherSize"),
+            derivatives = o.optJSONArray("derivatives")?.let { a ->
+                DerivativeKind.entries.filterTo(HashSet()) { k -> (0 until a.length()).any { a.opt(it) == k.path } }
+            } ?: emptySet(),
         )
     }
 
@@ -405,6 +531,7 @@ class DriveApi(private val transport: DriveTransport) {
         const val PAGE = 1000
         private const val MAX_META = 8192
         private const val MAX_KEY = 256
+        private const val MAX_USERNAME = 64
 
         /** Tamaño aproximado mientras no se ha descifrado `enc_vmeta` (`estimatePlainSize` de la web). */
         fun estimatePlainSize(cipherBytes: Long): Long {
@@ -415,6 +542,8 @@ class DriveApi(private val transport: DriveTransport) {
         }
     }
 }
+
+private val DerivativeKind.path get() = name.lowercase(Locale.ROOT)
 
 private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 

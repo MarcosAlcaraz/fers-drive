@@ -54,7 +54,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     private val floors = FloorStore(File(controller.app.filesDir, "floors"))
 
     /** Cola de subidas de cada cuenta, cifrada con sus claves. */
-    private val queues = UploadQueues(AccountFiles(File(controller.app.filesDir, "uploads")))
+    private val queues = SessionFiles(AccountFiles(File(controller.app.filesDir, "uploads")))
     val phone = PhoneFiles(controller.app)
 
     /** Aparte de los demás: otra app puede dejar bloqueados estos hilos. */

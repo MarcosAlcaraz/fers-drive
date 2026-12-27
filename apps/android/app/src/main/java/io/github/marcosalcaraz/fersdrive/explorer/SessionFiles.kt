@@ -4,11 +4,12 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Colas de subidas cifradas, una por cuenta. Cada explorador guarda con la generación en que se abrió:
+ * Un archivo cifrado por cuenta que no sobrevive a su sesión (la cola de subidas, la copia del árbol, la
+ * actividad). Cada explorador guarda con la generación en que se abrió:
  * tras [forget] ya no vale ninguna anterior, así que un guardado tardío no recrea lo borrado. Accesos a
  * disco, de uno en uno y fuera del hilo principal, salvo [open] y [forget].
  */
-class UploadQueues(private val files: AccountFiles) {
+class SessionFiles(private val files: AccountFiles) {
     private val generations = ConcurrentHashMap<String, Int>()
 
     /** Generación que escribió el archivo que hay; sin anotar, la 0: viene de antes de abrirse la app. */
@@ -47,7 +48,7 @@ class UploadQueues(private val files: AccountFiles) {
     @Synchronized
     fun retain(ids: Set<String>) = files.retain(ids)
 
-    /** Cuentas con una cola guardada. */
+    /** Cuentas con algo guardado. */
     @Synchronized
     fun ids(): Set<String> = files.ids()
 }
