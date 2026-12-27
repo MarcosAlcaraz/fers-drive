@@ -10,6 +10,7 @@ import io.github.marcosalcaraz.fersdrive.login.FakeServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -35,7 +36,7 @@ class SharedTest : WriteTestBase() {
     }
     private var testSettle: () -> Unit = {}
 
-    private fun kotlinx.coroutines.test.TestScope.ready(): Explorer {
+    private fun TestScope.ready(): Explorer {
         testSettle = { settle() }
         return opened().shared()
     }
@@ -202,41 +203,103 @@ class SharedTest : WriteTestBase() {
         assertEquals(listOf("suyo.txt"), e.names())
     }
 
+    /** Un explorador cuyas peticiones van en hilos de verdad, para dejar una a medias. */
+    private fun TestScope.threaded(): Explorer {
+        host.remember()
+        val d = StandardTestDispatcher(testScheduler)
+        return Explorer(host, "full", drive, backgroundScope, Dispatchers.IO, d, files = d)
+    }
+
+    private fun TestScope.until(done: () -> Boolean) {
+        val limit = System.nanoTime() + 10_000_000_000
+        while (!done() && System.nanoTime() < limit) {
+            Thread.sleep(2)
+            pass(1)
+        }
+        assertTrue(done())
+    }
+
+    /** El contenido de lo recibido sale del servidor y se queda por el camino hasta [release]. */
+    private inner class Hung {
+        private val gate = CountDownLatch(1)
+        private val left = CountDownLatch(1)
+        val waiting get() = left.count == 0L
+        init {
+            drive.after = {
+                left.countDown()
+                gate.await(20, TimeUnit.SECONDS)
+            }
+        }
+        fun release() {
+            drive.after = {}
+            gate.countDown()
+        }
+    }
+
     @Test fun `lo de otros, por lento que sea, no frena lo propio`() = runTest {
         drive.accept(ana)
         drive.share(ana, team)
-        // La petición de su contenido se queda colgada, en un hilo de verdad.
-        val hung = CountDownLatch(1)
-        val asked = CountDownLatch(1)
-        drive.onCall = {
-            if (it.startsWith("/api/shares/received/")) {
-                asked.countDown()
-                hung.await(20, TimeUnit.SECONDS)
-            }
-            null
-        }
-        fun until(done: () -> Boolean) {
-            val limit = System.nanoTime() + 10_000_000_000
-            while (!done() && System.nanoTime() < limit) {
-                Thread.sleep(2)
-                pass(1)
-            }
-            assertTrue(done())
-        }
-        host.remember()
-        val d = StandardTestDispatcher(testScheduler)
-        val e = Explorer(host, "full", drive, backgroundScope, Dispatchers.IO, d, files = d)
+        val hung = Hung()
+        val e = threaded()
         try {
             e.open()
-            until { asked.count == 0L }
+            until { hung.waiting }
             e.changes.createFolder(Ids.root, "Mia")
             until { drive.childrenOf(Ids.root).isNotEmpty() && e.names() == listOf("Mia") }
             assertNull(e.changeError())
         } finally {
-            hung.countDown()
+            hung.release()
         }
         e.openSection(Section.SHARED)
         until { e.names() == listOf("Equipo") }
+        e.close()
+    }
+
+    @Test fun `una lista pedida antes de un cambio no lo deshace a la vista`() = runTest {
+        drive.accept(ana)
+        drive.share(ana, team, GrantRole.EDITOR)
+        val e = threaded()
+        e.open()
+        until { !e.ui.value.refreshing && e.ui.value.synced }
+        e.openFolder(team)
+        until { e.names() == listOf("acta.txt") }
+        val hung = Hung()
+        try {
+            e.pull()
+            until { hung.waiting }
+            e.changes.rename(doc, "nueva.txt")
+            until { drive.nameOf(doc) == "nueva.txt" && e.names() == listOf("nueva.txt") }
+        } finally {
+            hung.release()
+        }
+        until { !e.ui.value.refreshing }
+        pass(2)
+        assertEquals(listOf("nueva.txt"), e.names())
+        e.close()
+    }
+
+    @Test fun `lo que llega cuando su dueno ya no es de confianza no se pone`() = runTest {
+        drive.accept(ana)
+        drive.share(ana, team)
+        val hung = Hung()
+        val e = threaded()
+        try {
+            e.open()
+            until { hung.waiting }
+            drive.accept(counter = 2)
+            val before = drive.calls.count { it == "/api/me/prefs" }
+            e.refresh()
+            until { drive.calls.count { it == "/api/me/prefs" } > before }
+            pass(1)
+            // Y ya no se puede volver a preguntar.
+            drive.onCall = { if (it == "/api/shares/received") throw java.io.IOException("cut") else null }
+        } finally {
+            hung.release()
+        }
+        e.openSection(Section.SHARED)
+        until { !e.ui.value.refreshing }
+        assertEquals("network", e.ui.value.sharedError)
+        assertEquals(emptyList<String>(), e.names())
         e.close()
     }
 
@@ -450,31 +513,6 @@ class SharedTest : WriteTestBase() {
         pass(1)
         assertNotNull(e.changeError())
         assertEquals(0, drive.writes.size)
-    }
-
-    @Test fun `una lista pedida antes de un cambio no lo deshace a la vista`() = runTest {
-        repeat(20) { drive.file(team, "f$it.txt") }
-        drive.accept(ana)
-        drive.share(ana, team, GrantRole.EDITOR)
-        val e = ready()
-        e.openFolder(team)
-        settle()
-        e.changes.rename(doc, "acta 1.txt")
-        pass(2)
-        // Se renombra cuando su página ya salió del servidor y faltan otras por llegar.
-        var first: Id? = null
-        drive.pageSize = 2
-        drive.after = { path ->
-            if (first == null && path.startsWith("/api/shares/received/")) {
-                first = drive.childrenOf(team).plus(team).minBy { it.toString() }
-                e.changes.rename(first!!, "Renombrado")
-            }
-        }
-        e.pull()
-        pass(3)
-        assertNull(e.changeError())
-        assertEquals("Renombrado", drive.nameOf(first!!))
-        assertTrue(e.names().toString(), e.names().contains("Renombrado") || (e.ui.value.crumbs.single().name as NodeName.Known).name == "Renombrado")
     }
 
     @Test fun `lo abierto de otros no se olvida antes de saber que hay`() = runTest {

@@ -1002,7 +1002,7 @@ class Explorer(
     /** Todo en el teléfono: ni la consulta ni los resultados provocan ninguna petición. */
     private suspend fun find(t: DriveTree, q: SearchQuery) {
         fun result(rows: List<Row>, found: Int, unread: Int) {
-            if (closed || stack.lastOrNull() != Section.SEARCH || _ui.value.query != q) return
+            if (closed || stack.lastOrNull() != Section.SEARCH) return
             show(Section.SEARCH, Listing(FolderState.READY, rows = rows))
             _ui.value = _ui.value.copy(found = found, unread = unread)
         }
