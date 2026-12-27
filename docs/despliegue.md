@@ -116,6 +116,8 @@ Cloudflare Turnstile en login, registro, recuperación y solicitudes de archivos
    curl -s -o /dev/null -w '%{http_code}\n' https://turnstile-drive.example.com/api/health   # 404
    curl -s -o /dev/null -w '%{http_code}\n' https://drive.example.com/turnstile.html          # 404
    ```
+   Abre la web y comprueba en la consola del navegador que `navigator.serviceWorker.controller` no es `null`: sin Service Worker, los vídeos se descargan enteros antes de reproducirse.
+
    En **Panel → Estado y seguridad**, «Turnstile» debe decir «activo en un origen dedicado».
 
 ## Cloudflare Access (opcional)

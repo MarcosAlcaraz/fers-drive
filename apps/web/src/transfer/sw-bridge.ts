@@ -130,6 +130,8 @@ export async function openMedia(
   store: DriveStore,
   nodeId: string,
   versionId?: string,
+  /** Al cancelar, deja de bajar el archivo (sin SW se baja entero antes de reproducir). */
+  signal?: AbortSignal,
 ): Promise<MediaSource_> {
   const file = await openFile(store, nodeId, versionId);
   // Sin tipo útil en los metadatos (algunos sistemas no lo dan al subir), el de la extensión.
@@ -174,7 +176,11 @@ export async function openMedia(
     await file.close();
     throw Object.assign(new Error('too_large_for_browser'), { code: 'too_large_for_browser' });
   }
-  const blob = await new Response(file.stream()).blob();
+  const pass = new TransformStream<Uint8Array, Uint8Array>();
+  const [blob] = await Promise.all([
+    new Response(pass.readable).blob(),
+    file.stream().pipeTo(pass.writable, { signal }),
+  ]);
   const url = URL.createObjectURL(new Blob([blob], { type: mime }));
   return {
     url,

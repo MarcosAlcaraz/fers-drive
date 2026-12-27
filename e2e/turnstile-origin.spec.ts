@@ -28,6 +28,14 @@ test('el origen dedicado solo sirve el widget y la app ya no lo sirve', async ({
   expect(index.headers()['content-security-policy']).toContain(`frame-src ${E2E_TURNSTILE_ORIGIN}`);
 });
 
+// Un solo 404 en su lista de precarga impide instalarlo: sin él no hay vídeo por streaming.
+test('el Service Worker se instala y controla la página', async ({ page }) => {
+  await page.goto('/login');
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state), { timeout: 20_000 })
+    .toBe('activated');
+});
+
 test('login con Turnstile aislado en otro origen', async ({ page }) => {
   const problems: string[] = [];
   page.on('console', (msg) => {

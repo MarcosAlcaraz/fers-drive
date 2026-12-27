@@ -46,14 +46,14 @@ self.addEventListener('fetch', (event) => {
 
 // Sin `directoryIndex` ni `cleanURLs`: `/` y las rutas de la SPA no deben salir del precache, sino
 // pasar por la navegación de red primero (sw-navigation.ts, pasarelas de acceso como Cloudflare
-// Access). Los recursos con hash y `/turnstile.html` siguen saliendo del precache.
+// Access). Los recursos con hash siguen saliendo del precache.
 precacheAndRoute(self.__WB_MANIFEST, { directoryIndex: '', cleanURLs: false });
 cleanupOutdatedCaches();
 const shell = createHandlerBoundToURL('/index.html');
 registerRoute(
   new NavigationRoute(
     networkFirstNavigation((request) => self.fetch(request), shell),
-    { denylist: [/^\/api\//, /^\/_stream\//] },
+    { denylist: [/^\/api\//, /^\/_stream\//, /^\/turnstile\.html/] },
   ),
 );
 
