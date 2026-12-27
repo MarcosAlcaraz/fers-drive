@@ -27,4 +27,4 @@
 
 - [x] 6.1 Pruebas JVM: servidor malicioso, cortes, sesión, copia manipulada, ajuste, y tiempos con 100 000 nodos
 - [x] 6.2 `android.md`, `app-nativa.md`, `criptografia.md` y CHANGELOG
-- [ ] 6.3 Batería completa, lint y APK de release
+- [x] 6.3 Batería completa, lint y APK de release

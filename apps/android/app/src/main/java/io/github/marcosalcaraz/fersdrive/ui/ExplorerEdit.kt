@@ -97,8 +97,8 @@ internal class EditState {
 internal fun Modifier.pickable(actions: Actions, row: FileRow, selection: Set<Id>): Modifier {
     val toggle = { actions.explorer.select(if (row.id in selection) selection - row.id else selection + row.id) }
     // Sin conexión, o en la papelera, no hay nada que hacer con lo marcado.
-    val markable = actions.explorer.ui.value.synced && !row.trashed
-    return combinedClickable(onLongClick = toggle.takeIf { markable }) { if (selection.isEmpty()) actions.open(row) else toggle() }
+    val mark = { if (actions.explorer.ui.value.synced) toggle() }
+    return combinedClickable(onLongClick = mark.takeIf { !row.trashed }) { if (selection.isEmpty()) actions.open(row) else toggle() }
         .semantics { if (selection.isNotEmpty()) selected = row.id in selection }
 }
 

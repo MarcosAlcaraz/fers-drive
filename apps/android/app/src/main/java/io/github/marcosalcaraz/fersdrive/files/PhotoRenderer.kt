@@ -1,3 +1,6 @@
+// Con la clase del sistema basta para leer la orientación.
+@file:SuppressLint("ExifInterface")
+
 package io.github.marcosalcaraz.fersdrive.files
 
 import android.annotation.SuppressLint
@@ -68,7 +71,6 @@ object PhotoRenderer {
     }
 
     /** Con la clase del sistema basta: solo se lee una etiqueta, de un archivo del propio teléfono. */
-    @SuppressLint("ExifInterface")
     private fun orientation(input: InputStream): Matrix? {
         val m = Matrix()
         when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {

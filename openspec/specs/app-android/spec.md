@@ -240,18 +240,26 @@ La app SHALL permitir ver a pantalla completa los vídeos del visor, con giro de
 - **THEN** el vídeo se detiene y solo se ve la pantalla de bloqueo
 
 ### Requirement: Explorador nativo opcional
-La app SHALL ofrecer en Ajustes «Explorador nativo (en pruebas)», por dispositivo y desactivado por defecto. Desactivado, la app MUST comportarse como sin él: sin peticiones propias, sin abrir claves y con la web como única pantalla de archivos.
+La app SHALL mostrar «Mi unidad» en el explorador nativo por defecto, con un ajuste por dispositivo para apagarlo. Quien lo hubiera apagado expresamente MUST conservarlo apagado. Apagado, la app MUST comportarse como sin él: sin peticiones propias, sin abrir claves, sin copia del árbol y con la web como única pantalla de archivos.
 
 #### Scenario: Apagado
 - **WHEN** el ajuste está desactivado y el usuario abre la app
-- **THEN** ve la web de su cuenta, como antes, y la app no pide el árbol ni las claves
+- **THEN** ve la web de su cuenta y la app no pide el árbol ni las claves
 
 #### Scenario: Encendido
 - **WHEN** el usuario lo activa con la sesión iniciada
 - **THEN** «Mi unidad» se abre en la pantalla nativa
 
+#### Scenario: Actualización sin haber tocado el ajuste
+- **WHEN** alguien que nunca cambió el ajuste actualiza la app con la sesión iniciada
+- **THEN** «Mi unidad» se abre en la pantalla nativa
+
+#### Scenario: Apagado antes de actualizar
+- **WHEN** alguien que lo encendió y lo volvió a apagar actualiza la app
+- **THEN** sigue viendo la web
+
 ### Requirement: Desbloqueo nativo
-Con sesión viva, el explorador SHALL abrir las claves guardadas en el teléfono. Si no las hay o no se abren, SHALL pedir la contraseña, derivarla en la app y comprobar la identidad antes de usarlas; MUST NOT enviar al servidor nada derivado de ella. MUST rechazar parámetros de derivación fuera de los límites.
+Con sesión viva, el explorador SHALL abrir las claves guardadas en el teléfono. Si no las hay o no se abren, SHALL pedir la contraseña, derivarla en la app y comprobar la identidad antes de usarlas; MUST NOT enviar al servidor nada derivado de ella. MUST rechazar parámetros de derivación fuera de los límites. La pantalla SHALL explicar por qué la pide y ofrecer seguir en la web.
 
 #### Scenario: Cuenta que entró por la web
 - **WHEN** el explorador se abre sin claves guardadas
@@ -261,8 +269,12 @@ Con sesión viva, el explorador SHALL abrir las claves guardadas en el teléfono
 - **WHEN** el servidor sirve una clave pública que no corresponde a la privada
 - **THEN** la app avisa de una posible manipulación y no abre nada
 
+#### Scenario: Seguir en la web
+- **WHEN** la app pide la contraseña tras actualizarse y el usuario elige seguir en la web
+- **THEN** ve la web de siempre, sin volver a iniciar sesión
+
 ### Requirement: Claves y datos del explorador en memoria
-Las claves y los datos descifrados del explorador MUST borrarse de la memoria al cerrar la sesión, caducar, cambiar por otra, quitar la cuenta o desactivar el explorador. Con el bloqueo de la app activo MUST NOT verse nada descifrado, tampoco en la notificación. Bloquear SHALL NOT cortar las transferencias; cerrar la sesión, que caduque o quitar la cuenta MUST cancelarlas y borrar el registro de subidas.
+Las claves y los datos descifrados del explorador MUST borrarse de la memoria, y la copia del árbol, las miniaturas y la actividad, del teléfono, al cerrar la sesión, caducar o quitar la cuenta; de la memoria, también al cambiar de sesión o apagar el explorador. Con el bloqueo de la app activo MUST NOT verse nada descifrado, tampoco en la notificación. Bloquear SHALL NOT cortar las transferencias; cerrar la sesión, que caduque o quitar la cuenta MUST cancelarlas y borrar el registro de subidas.
 
 #### Scenario: Sesión caducada a mitad
 - **WHEN** el servidor responde 401 con el explorador abierto
@@ -292,7 +304,7 @@ El explorador SHALL sincronizar el árbol propio con el cursor de `/api/sync` y 
 - **THEN** la sincronización termina con un error y no se repite sin fin
 
 ### Requirement: Suelos de epoch en la app
-La app MUST rechazar un nodo cuya epoch, o la de cualquiera de sus carpetas, sea menor que la del llavero o la mayor abierta en este teléfono, también si su clave está en caché. Las marcas del teléfono SHALL conservarse al cerrar la sesión y SHALL poder olvidarse desde Ajustes, con confirmación. Si el llavero falta tras haberlo visto, retrocede o no coincide, SHALL avisar.
+La app MUST rechazar un nodo cuya epoch, o la de cualquiera de sus carpetas, o la del grant que lo abre, sea menor que la del llavero o la mayor abierta en este teléfono, también si su clave está en caché. Las marcas del teléfono SHALL conservarse al cerrar la sesión y SHALL poder olvidarse desde Ajustes, con confirmación. Si el llavero falta tras haberlo visto, retrocede o no coincide, SHALL avisar.
 
 #### Scenario: Epoch anterior
 - **WHEN** el servidor vuelve a servir una carpeta con el sobre de antes de una rotación ya vista
@@ -303,7 +315,7 @@ La app MUST rechazar un nodo cuya epoch, o la de cualquiera de sus carpetas, sea
 - **THEN** la unidad se sigue abriendo
 
 ### Requirement: Carpetas en la pantalla nativa
-El explorador SHALL mostrar «Mi unidad» en lista o cuadrícula con los textos, iconos y orden de la web, ruta de navegación, orden por nombre, fecha o tamaño, y tirar para actualizar. SHALL distinguir cargando, vacío, sin conexión, carpeta no encontrada y nombre ilegible. Los objetivos táctiles MUST medir al menos 48 dp y tener nombre para el lector de pantalla. Descifrar y ordenar MUST ocurrir fuera del hilo principal.
+El explorador SHALL mostrar «Mi unidad», Compartido conmigo, Recientes y Destacados en lista o cuadrícula con los textos, iconos y orden de la web, ruta de navegación, orden por nombre, fecha o tamaño, y tirar para actualizar. SHALL distinguir cargando, vacío, sin conexión, carpeta no encontrada y nombre ilegible. Los objetivos táctiles MUST medir al menos 48 dp y tener nombre para el lector de pantalla. Descifrar y ordenar MUST ocurrir fuera del hilo principal.
 
 #### Scenario: Sin red
 - **WHEN** se actualiza sin conexión con la unidad ya cargada
@@ -314,7 +326,7 @@ El explorador SHALL mostrar «Mi unidad» en lista o cuadrícula con los textos,
 - **THEN** vuelve a la carpeta anterior, en la misma posición, y desde «Mi unidad» sale de la app
 
 ### Requirement: Descargar, abrir y enviar desde el explorador
-La app SHALL descargar, abrir con otra app y enviar un archivo propio descifrándolo en streaming, con progreso y cancelación. Cada trozo MUST comprobarse antes de escribirse, y un fallo, una cancelación o el cierre de la sesión MUST borrar lo escrito. Un corte de red SHALL reanudarse desde el último byte.
+La app SHALL descargar, abrir con otra app y enviar un archivo propio o recibido descifrándolo en streaming, con progreso y cancelación. Cada trozo MUST comprobarse antes de escribirse, y un fallo, una cancelación o el cierre de la sesión MUST borrar lo escrito. Un corte de red SHALL reanudarse desde el último byte.
 
 #### Scenario: Corte de red
 - **WHEN** la conexión se corta a mitad de una descarga y vuelve
@@ -329,7 +341,7 @@ La app SHALL descargar, abrir con otra app y enviar un archivo propio descifrán
 - **THEN** la descarga falla con un aviso y se puede reintentar
 
 ### Requirement: Paso a la web desde el explorador
-Lo que no es nativo (vista previa, compartir, detalles, papelera, versiones, compartido conmigo, búsqueda y ajustes de la cuenta) SHALL abrirse en la web, en el elemento o la vista correspondiente, sin recargar una página ya cargada. Atrás SHALL volver al explorador. Lo compartido hacia la app desde otras apps SHALL subirse en nativo si el explorador de esa cuenta está encendido y abierto; si no, SHALL mostrar la web.
+Lo que no es nativo (vista previa, compartir, detalles, papelera, versiones, aceptar lo recibido y ajustes de la cuenta) SHALL abrirse en la web, en el elemento o la vista correspondiente, sin recargar una página ya cargada. Atrás SHALL volver al explorador. Lo compartido hacia la app desde otras apps SHALL subirse en nativo si el explorador de esa cuenta está encendido y abierto; si no, SHALL mostrar la web.
 
 #### Scenario: Vista previa
 - **WHEN** el usuario toca una foto en el explorador
@@ -344,7 +356,7 @@ Lo que no es nativo (vista previa, compartir, detalles, papelera, versiones, com
 - **THEN** lo sube la web, como antes
 
 ### Requirement: Escritura comprobada en la app
-Antes de cada petición que escriba con la clave de una carpeta o un archivo, y en cada reintento, la app MUST comprobar su camino de claves hasta la raíz propia, que todo está aceptado, los suelos de epoch con el llavero al día y que no hay una rotación pendiente. Si algo falla MUST NOT cifrar nada hacia ese destino. Las claves y los nonces MUST ser nuevos en cada creación. Lo que exija rotar claves SHALL rechazarse antes de cambiar nada y ofrecerse en la web.
+Antes de cada petición que escriba con la clave de una carpeta o un archivo, y en cada reintento, la app MUST comprobar su camino de claves hasta la raíz propia o hasta el grant recibido, que todo está aceptado, el permiso de editor, los suelos de epoch con el llavero al día y que no hay una rotación pendiente. Si algo falla MUST NOT cifrar nada. Las claves y los nonces MUST ser nuevos en cada creación. Lo que exija rotar claves SHALL rechazarse antes de cambiar nada y ofrecerse en la web.
 
 #### Scenario: Carpeta revertida
 - **WHEN** el servidor vuelve a servir la carpeta destino con una epoch anterior a su suelo
@@ -359,7 +371,7 @@ Antes de cada petición que escriba con la clave de una carpeta o un archivo, y 
 - **THEN** la web lo abre con el mismo formato, y al revés
 
 ### Requirement: Cambios en el explorador
-El explorador SHALL crear carpetas, renombrar, mover con un selector propio, copiar, mandar a la papelera y destacar elementos propios, de uno en uno o con selección múltiple. Mover y mandar a la papelera SHALL poder deshacerse. Ante una respuesta perdida MUST sincronizar y comprobar si el cambio ya ocurrió antes de repetirlo. Un lote que falla SHALL decir cuántos elementos completó y reintentar solo el resto.
+El explorador SHALL crear carpetas, renombrar, mover con un selector propio, copiar, mandar a la papelera y destacar, de uno en uno o con selección múltiple. Mover y mandar a la papelera SHALL poder deshacerse. Ante una respuesta perdida MUST sincronizar y comprobar si el cambio ya ocurrió antes de repetirlo. Un lote que falla SHALL decir cuántos elementos completó y reintentar solo el resto.
 
 #### Scenario: Respuesta perdida al crear
 - **WHEN** el servidor crea la carpeta pero la respuesta no llega
@@ -431,3 +443,77 @@ Leer un archivo de otra app SHALL poder cortarse en cualquier momento y MUST fal
 #### Scenario: Archivo en la nube
 - **WHEN** la app que guarda el archivo lo entrega despacio pero sin pararse
 - **THEN** la subida continúa hasta terminar
+
+### Requirement: Compartido conmigo en la app
+El explorador SHALL mostrar lo recibido de los dueños cuyas claves coinciden con las fijadas en el llavero, y MUST NOT pedir ni abrir nada de un dueño sin aceptar o con claves cambiadas: SHALL avisar y ofrecer la web. La clave MUST salir del grant firmado más cercano. Un nodo recibido MUST NOT sustituir a uno propio ni colgar de otro grant. Lo recibido SHALL acotarse sin afectar a lo propio.
+
+#### Scenario: Dueño sin aceptar
+- **WHEN** alguien nuevo comparte una carpeta
+- **THEN** la app avisa de que hay algo por aceptar en la web y no pide ni abre su contenido
+
+#### Scenario: Claves del dueño cambiadas
+- **WHEN** el servidor sirve otras claves para un dueño ya fijado
+- **THEN** lo suyo deja de verse y la app lo dice
+
+#### Scenario: Llavero que no es de fiar
+- **WHEN** el llavero retrocede o no se puede descifrar
+- **THEN** no se abre nada recibido y lo propio se sigue leyendo
+
+#### Scenario: Demasiado contenido recibido
+- **WHEN** lo recibido no cabe en los topes del teléfono
+- **THEN** «Mi unidad» sigue funcionando y lo recibido se ofrece en la web
+
+### Requirement: Cambios en lo recibido
+Con permiso de editor, el explorador SHALL crear, renombrar, copiar y subir dentro de lo recibido, y mover o mandar a la papelera lo que esté dentro de una raíz con ese permiso. Mover MUST quedarse dentro de la misma raíz y del mismo dueño. Todo lo legible SHALL poder copiarse a «Mi unidad», con claves nuevas. Sin permiso, la acción MUST NOT ofrecerse ni enviarse.
+
+#### Scenario: Solo lectura
+- **WHEN** el grant es de lectura
+- **THEN** no aparecen renombrar, mover, subir ni papelera, y sí descargar y copiar a «Mi unidad»
+
+#### Scenario: Mover fuera de la raíz
+- **WHEN** se intenta mover algo recibido a «Mi unidad» o a otra raíz recibida
+- **THEN** no se envía nada
+
+### Requirement: Búsqueda en la app
+El explorador SHALL buscar por nombre en el teléfono, sin acentos ni mayúsculas, con todas las palabras y los filtros de tipo, propietario, fecha y ubicación de la web. La consulta y los resultados MUST NOT salir del teléfono, ni deducirse de peticiones de tamaños o miniaturas. Con las claves abiertas solo SHALL mostrar nombres recién descifrados. MUST NOT bloquear la pantalla.
+
+#### Scenario: Palabras en otro orden
+- **WHEN** el usuario busca «MENU cancion» y existe «Canción del menú.txt»
+- **THEN** aparece con su ruta y el servidor no recibe ninguna petición por ello
+
+#### Scenario: Muchos resultados
+- **WHEN** coinciden más de 2000 elementos
+- **THEN** se muestran los 2000 mejores y se dice cuántos hay
+
+### Requirement: Recientes y destacados en la app
+«Recientes» SHALL ordenar los archivos por su última actividad en este teléfono o, si son propios, su fecha, agrupados en hoy, esta semana, este mes y antes. «Destacados» SHALL mostrar lo destacado propio y recibido fuera de la papelera. La actividad MUST guardarse cifrada, con un máximo de 500 entradas.
+
+#### Scenario: Abrir un archivo antiguo
+- **WHEN** el usuario descarga un archivo de hace un año
+- **THEN** aparece en «Hoy» dentro de Recientes, también tras reiniciar la app
+
+### Requirement: Miniaturas en la app
+El explorador SHALL mostrar la miniatura cifrada de la versión vigente. Antes de decodificarla MUST comprobar su clave, tamaño, relleno, formato y dimensiones. En disco MUST guardarse solo cifrada, con un tope. Al subir una foto SHALL generar miniatura y vista previa sin metadatos y con memoria acotada; si no puede, la subida SHALL terminar igual y la web la genera.
+
+#### Scenario: Miniatura hostil
+- **WHEN** quien subió el archivo pone como miniatura una imagen de 30000 píxeles, un SVG o la de otra versión
+- **THEN** se ve el icono del tipo de archivo y nada se decodifica
+
+#### Scenario: Foto que no se puede decodificar
+- **WHEN** se sube una foto dañada
+- **THEN** la subida termina bien, sin miniatura
+
+### Requirement: Copia cifrada del árbol
+La app SHALL guardar en el teléfono una copia cifrada de lo sincronizado, sin claves de la cuenta, ligada a cuenta, servidor y sesión, y SHALL mostrarla al abrir y sin conexión, solo para consultar. Una copia antigua, dañada o repuesta MUST NOT bajar suelos ni marcas ni permitir escribir antes de sincronizar. MUST borrarse al cerrar la sesión, si el servidor la rechaza, al quitar la cuenta o al apagar el explorador.
+
+#### Scenario: Sin conexión
+- **WHEN** el usuario abre la app sin red tras haberla usado
+- **THEN** navega por sus carpetas y busca, con un aviso, y no puede cambiar ni subir nada
+
+#### Scenario: Copia antigua repuesta
+- **WHEN** alguien repone una copia de antes de una rotación ya vista
+- **THEN** la carpeta rotada no se abre con su epoch anterior y la sincronización la pone al día
+
+#### Scenario: Otra sesión
+- **WHEN** la cuenta inicia otra sesión en el teléfono
+- **THEN** la copia anterior no se abre

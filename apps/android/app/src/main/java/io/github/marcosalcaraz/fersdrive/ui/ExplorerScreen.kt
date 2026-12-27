@@ -786,7 +786,8 @@ private fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean,
             )
             val readable = row.name is NodeName.Known
             // En la papelera, o sin conexión, solo se mira.
-            val synced = actions.explorer.ui.value.synced && !row.trashed
+            val state by actions.explorer.ui.collectAsState()
+            val synced = state.synced && !row.trashed
             if (readable && !synced && row.folder && !row.trashed) item(R.drawable.ic_folder, R.string.explorer_action_open) { actions.open(row) }
             if (readable && synced) {
                 if (row.folder) item(R.drawable.ic_folder, R.string.explorer_action_open) { actions.open(row) }
