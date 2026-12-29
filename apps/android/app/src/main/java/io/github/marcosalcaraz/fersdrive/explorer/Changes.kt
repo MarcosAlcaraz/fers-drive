@@ -44,6 +44,9 @@ internal interface DriveLink {
     /** Versión vigente de un archivo, que es la del árbol. */
     suspend fun freshVersion(node: Id): DriveVersion
 
+    /** Abre la versión vigente de un archivo: el único camino hasta su contenido, para guardarlo o para verlo. */
+    suspend fun openContent(node: Id): Opened
+
     /** El árbol cambió sin sincronizar: hay que volver a pintar la carpeta. */
     fun changed()
 

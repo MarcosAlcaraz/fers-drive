@@ -110,6 +110,14 @@ interface ExplorerHost {
      * [Derivatives]. [open] da el archivo desde el principio cada vez. Bloquea: fuera del hilo principal.
      */
     fun render(open: () -> InputStream): Map<DerivativeKind, ByteArray>?
+
+    // --- Visor -----------------------------------------------------------------------------
+
+    /** Un proceso aislado para decodificar un solo archivo. */
+    fun decoder(): Decoder
+
+    /** Reproductor que lee de [reader], sin quedárselo. Avisa a [listener] en el hilo principal. */
+    fun playback(reader: ContentReader, video: Boolean, position: Long, listener: Playback.Listener): Playback
 }
 
 enum class Step {
@@ -185,6 +193,16 @@ data class Activity(val uploading: Boolean, val downloading: Boolean, val done: 
 
 class FileMeta(val size: Long, val mime: String?)
 
+/** La versión vigente de un archivo, ya comprobada, con sus claves de contenido: quien la recibe la cierra. */
+class Opened(
+    val node: Id,
+    val version: DriveVersion,
+    val keys: ContentKeys,
+    val meta: FileMeta,
+) : AutoCloseable {
+    override fun close() = keys.close()
+}
+
 data class Transfer(
     val id: Int,
     val node: Id,
@@ -259,6 +277,7 @@ class Explorer(
         override suspend fun freshen(force: Boolean, shared: Boolean) = self.freshen(force, shared)
         override suspend fun current(node: Id, force: Boolean) = self.current(tree, node, force)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
+        override suspend fun openContent(node: Id) = self.openContent(tree, node)
         override fun changed() = self.changed()
         override fun uploaded(node: Id) = self.record(node, Recents.Kind.UPLOAD)
         override fun errorOf(e: Exception) = self.errorOf(e)
@@ -266,6 +285,26 @@ class Explorer(
     }
     internal val changes = Changes(link, scope, host::copyName)
     internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
+    private val _viewer = MutableStateFlow<Viewer?>(null)
+
+    /** Lo que se está viendo a pantalla completa, o null. */
+    val viewer = _viewer.asStateFlow()
+
+    /** Abre [row] en el visor, para pasar por los archivos de la lista en el orden en que están. */
+    fun view(row: Row) {
+        if (closed || host.locked || _ui.value.step != Step.READY) return
+        val items = _ui.value.rows.filter(Viewer::shows)
+        val at = items.indexOfFirst { it.id == row.id }
+        if (at < 0) return
+        closeViewer()
+        _viewer.value = Viewer(link, host, scope, outer, { _ui.value.synced }, ::opened, ::closeViewer, items, at)
+    }
+
+    fun closeViewer() {
+        _viewer.value?.dispose()
+        _viewer.value = null
+    }
+
     val change get() = changes.ui
     val uploadsUi get() = uploads.ui
 
@@ -893,8 +932,8 @@ class Explorer(
         }
     }
 
-    /** Abierto en la vista previa de la web. */
-    fun opened(node: Id) = record(node, Recents.Kind.OPEN)
+    /** Abierto en el visor. */
+    internal fun opened(node: Id) = record(node, Recents.Kind.OPEN)
 
     // --- Carpetas y vistas -----------------------------------------------------------------
 
@@ -917,7 +956,10 @@ class Explorer(
         val sort = _ui.value.sort
         listing?.cancel()
         listing = scope.launch {
-            if (place == Section.SEARCH) return@launch find(t, _ui.value.query)
+            if (place == Section.SEARCH) {
+                find(t, _ui.value.query)
+                return@launch refreshViewer(t)
+            }
             val nodes = withContext(work) { if (open(t, place) == null) nodesOf(t, place) else emptyList() }
             val pending = withContext(work) { nodes.filter { t.peekName(it) == NodeName.Pending } }
             if (pending.size > BATCH) show(place, withContext(work) { read(t, place, sort, nodes) })
@@ -934,7 +976,21 @@ class Explorer(
             }
             show(place, withContext(work) { read(t, place, sort) })
             saveFloors(t)
+            refreshViewer(t)
         }
+    }
+
+    /** Lo que pasa a los archivos del visor mientras está abierto: otro nombre, destacado, o que ya no están. */
+    private suspend fun refreshViewer(t: DriveTree) {
+        val v = _viewer.value ?: return
+        val ids = v.ids
+        val fresh = withContext(work) {
+            val trashed = HashMap<Id, Boolean>()
+            val nodes = ids.mapNotNull(t::node).filter { !t.isTrashed(it, trashed) }
+            t.decryptNames(nodes)
+            rows(t, nodes)
+        }
+        if (!closed && _viewer.value === v) v.refresh(fresh)
     }
 
     /** Las marcas siguen pendientes, para el próximo guardado, hasta que se confirma su escritura. */
@@ -1061,6 +1117,10 @@ class Explorer(
 
     /** Atrás dentro del explorador; false en «Mi unidad». */
     fun back(): Boolean {
+        _viewer.value?.let {
+            if (!it.leaveFullscreen()) closeViewer()
+            return true
+        }
         if (_ui.value.step != Step.READY || isRoot) return false
         scroll.remove(stack.removeAt(stack.lastIndex))
         changeFolder()
@@ -1220,23 +1280,18 @@ class Explorer(
         _transfers.update { it + Transfer(id, node, name, mode) }
         lateinit var me: Running
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            var keys: ContentKeys? = null
+            var opened: Opened? = null
             var target: FileSink? = null
             try {
                 val sink = downloadSlots.withPermit {
-                    val v = freshVersion(t, node)
-                    // `keys` se asigna dentro: si se cancela al volver, el `finally` las borra igual.
-                    val meta = withContext(work) {
-                        t.openVersion(node, v) { cvk, m ->
-                            keys = ContentKeys(cvk, v.blobId, v.chunkLog2)
-                            metaOf(m.size, m.fields["mime"])
-                        }
-                    }
+                    val o = openContent(t, node).also { opened = it }
+                    val v = o.version
+                    val meta = o.meta
                     change(id) { it.copy(size = meta.size) }
                     val sink = host.sink(mode, name, meta.mime.orEmpty(), meta.size).also { target = it }
                     val stream = BlobStream(v.cipherSize) { from -> api.blob(v.id, from, v.cipherSize) }
                     me.stream = stream
-                    withContext(io) { download(keys!!, stream, v.cipherSize, meta.size, sink, me.publication, progress(id, meta.size)) }
+                    withContext(io) { download(o.keys, stream, v.cipherSize, meta.size, sink, me.publication, progress(id, meta.size)) }
                     sink
                 }
                 _transfers.update { list -> list.filter { it.id != id } }
@@ -1253,7 +1308,7 @@ class Explorer(
                 val error = errorOf(e)
                 if (error.status == 401) lost() else change(id) { it.copy(error = error.code) }
             } finally {
-                keys?.close()
+                opened?.close()
                 running.remove(id)
             }
         }
@@ -1275,6 +1330,23 @@ class Explorer(
         resync(withContext(work) { t.node(node)?.foreign == true })
         ask()?.let { return it }
         throw LoginError("version_mismatch")
+    }
+
+    /** La versión vigente, abierta por el camino de claves de ahora. */
+    private suspend fun openContent(t: DriveTree, node: Id): Opened {
+        val v = freshVersion(t, node)
+        var opened: Opened? = null
+        try {
+            return withContext(work) {
+                t.openVersion(node, v) { cvk, m ->
+                    Opened(node, v, ContentKeys(cvk, v.blobId, v.chunkLog2), metaOf(m.size, m.fields["mime"])).also { opened = it }
+                }
+            }
+        } catch (e: Throwable) {
+            // Cancelado justo al volver: nadie más las cerraría.
+            opened?.close()
+            throw e
+        }
     }
 
     private fun change(id: Int, block: (Transfer) -> Transfer) =
@@ -1364,6 +1436,7 @@ class Explorer(
 
     private fun dispose(keepFloors: Boolean = true, forget: Boolean = false) {
         closed = true
+        closeViewer()
         uploads.close(forget)
         _selection.value = emptySet()
         _shared.value = null

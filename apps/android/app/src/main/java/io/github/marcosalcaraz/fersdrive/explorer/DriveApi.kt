@@ -188,12 +188,39 @@ interface DriveTransport : LoginTransport {
     /** `GET /api/blobs/:id` desde [from]; [size] es el tamaño cifrado total. */
     @Throws(IOException::class)
     fun blob(version: Id, from: Long, size: Long): BlobResponse
+
+    /** Solo los bytes `[from, to]`, ambos incluidos. */
+    @Throws(IOException::class)
+    fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse
+}
+
+/** Una respuesta a un rango que no es ese rango no se lee: con otra posición, todo lo demás fallaría sin decir por qué. */
+internal fun checkRange(status: Int, contentRange: String?, length: Long, from: Long, to: Long, size: Long) {
+    val error = when (status) {
+        206 -> null
+        200 -> "bad_response"
+        401 -> "unauthorized"
+        404 -> "not_found"
+        else -> "http_error"
+    }
+    if (error != null) throw LoginError(error, status = status)
+    if (contentRange != "bytes $from-$to/$size" || length != -1L && length != to - from + 1) throw LoginError("bad_response")
 }
 
 class DriveHttp(private val origin: String, private val userAgent: String, private val cookies: String) :
     DriveTransport, LoginTransport by LoginHttp(origin, userAgent, FixedCookies(cookies), MAX_BODY) {
 
-    override fun blob(version: Id, from: Long, size: Long): BlobResponse {
+    override fun blob(version: Id, from: Long, size: Long): BlobResponse = open(version, if (from > 0) "bytes=$from-" else null) { conn ->
+        val status = conn.responseCode
+        if (status != if (from > 0) 206 else 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
+        if (from > 0 && conn.getHeaderField("Content-Range") != "bytes $from-${size - 1}/$size") throw LoginError("bad_response")
+    }
+
+    override fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse = open(version, "bytes=$from-$to") { conn ->
+        checkRange(conn.responseCode, conn.getHeaderField("Content-Range"), conn.contentLengthLong, from, to, size)
+    }
+
+    private fun open(version: Id, range: String?, check: (HttpURLConnection) -> Unit): BlobResponse {
         require(origin.startsWith("https://"))
         val conn = URL("$origin/api/blobs/$version").openConnection() as HttpURLConnection
         try {
@@ -205,10 +232,8 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
             conn.setRequestProperty("Cookie", cookies)
             // Sin compresión: los bytes cifrados se cuentan tal cual.
             conn.setRequestProperty("Accept-Encoding", "identity")
-            if (from > 0) conn.setRequestProperty("Range", "bytes=$from-")
-            val status = conn.responseCode
-            if (status != if (from > 0) 206 else 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
-            if (from > 0 && conn.getHeaderField("Content-Range") != "bytes $from-${size - 1}/$size") throw LoginError("bad_response")
+            range?.let { conn.setRequestProperty("Range", it) }
+            check(conn)
             val body = conn.inputStream
             return object : BlobResponse {
                 override val input = body
@@ -541,6 +566,8 @@ class DriveApi(private val transport: DriveTransport) {
     }
 
     fun blob(version: Id, from: Long, size: Long): BlobResponse = transport.blob(version, from, size)
+
+    fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse = transport.range(version, from, to, size)
 
     private fun version(o: JSONObject): DriveVersion {
         require(o.getInt("formatVersion") == 1)
