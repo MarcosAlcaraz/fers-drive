@@ -295,6 +295,19 @@ internal fun readAtMost(input: InputStream, max: Int): ByteArray {
 }
 
 /** Peticiones del explorador. Valida forma y tamaños; la confianza la da el cifrado. */
+/** Espacio de la cuenta. [quota] null: sin cuota. [left] null: no se sabe. */
+data class Storage(val used: Long, val quota: Long?, val left: Long?) {
+    enum class Level { OK, LOW, FULL }
+
+    val fraction get() = if (quota == null) null else if (used >= quota) 1f else (used.toDouble() / quota).toFloat()
+    val level get() = when {
+        quota == null -> Level.OK
+        used >= quota -> Level.FULL
+        used >= quota * 0.9 -> Level.LOW
+        else -> Level.OK
+    }
+}
+
 class DriveApi(private val transport: DriveTransport) {
     val account = LoginApi(transport)
 
@@ -374,6 +387,18 @@ class DriveApi(private val transport: DriveTransport) {
     /** `enc_prefs` o null si la cuenta aún no tiene. */
     fun prefs(): ByteArray? = account.call("GET", "/api/me/prefs") { o ->
         if (o.optStringOrNull("encPrefs") == null) null else o.b64("encPrefs")
+    }
+
+    fun storage(): Storage = account.call("GET", "/api/me/usage") { o ->
+        val used = o.count("usedBytes")
+        val quota = if (o.isNull("quotaBytes")) null else o.count("quotaBytes")
+        Storage(used, quota, quota?.let { maxOf(0, it - used) })
+    }
+
+    /** Lo que aún cabe en el servidor: hasta su tope y lo útil de sus discos, que calcula él. Solo administradores. */
+    fun serverLeft(): Long = account.call("GET", "/api/admin/storage") { o ->
+        val cap = o.getJSONObject("limits").count("maxBytes") - o.count("usedBytes")
+        maxOf(0, minOf(cap, o.getJSONObject("pool").count("usableBytes")))
     }
 
     /** `call` espera un objeto; esto, una lista. */

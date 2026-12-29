@@ -197,6 +197,7 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - miniaturas en cuadrícula con muchas fotos y desplazamiento rápido; subir una foto en vertical, una HEIC y una de 50 megapíxeles, y ver su miniatura en la app y en la web;
     - con TalkBack: buscador, filtros, avisos, resultados y secciones de Recientes;
     - atrás por varias carpetas (vuelve a la misma posición) y salir desde «Mi unidad»;
+    - abrir el menú lateral → al pie, lo usado y lo que queda (con cuota, de la cuenta; un administrador sin cuota, del servidor);
     - tocar una foto → vista previa de la web → atrás vuelve a la carpeta. Repetir con «Compartir y más…», cada vista del menú lateral y un vídeo a pantalla completa (al volver, deja de sonar);
     - empezar una subida en la web, volver al explorador y abrir otra cosa en la web: la subida sigue;
     - descargar, abrir con y enviar: uno grande cortando la wifi a mitad (continúa), cancelar (no queda nada en Descargas), llenar el teléfono, y en Android 8 o 9 el permiso;

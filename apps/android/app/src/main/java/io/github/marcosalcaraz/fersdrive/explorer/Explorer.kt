@@ -1313,6 +1313,37 @@ class Explorer(
         save(t.node, t.name, t.mode)
     }
 
+    // --- Almacenamiento --------------------------------------------------------------------
+
+    private val _storage = MutableStateFlow<Storage?>(null)
+
+    /** Lo último que dijo el servidor, o null si aún no se sabe. */
+    val storage = _storage.asStateFlow()
+    private var measuring: Job? = null
+
+    /** Al abrir el menú. Si falla, queda lo de antes. */
+    fun measure() {
+        if (closed || !_ui.value.open || measuring?.isActive == true) return
+        measuring = scope.launch {
+            try {
+                val mine = withContext(io) { api.storage() }
+                // Sin cuota, el límite es el del servidor, que solo conoce un administrador.
+                val left = if (mine.quota != null) mine.left else try {
+                    withContext(io) { api.serverLeft() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                _storage.value = mine.copy(left = left)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (errorOf(e).status == 401) lost()
+            }
+        }
+    }
+
     // --- Cerrar ----------------------------------------------------------------------------
 
     private fun lost() {
