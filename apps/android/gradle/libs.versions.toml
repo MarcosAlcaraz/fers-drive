@@ -16,6 +16,7 @@ lazysodium = "5.2.0"
 jna = "5.19.1"
 javascriptengine = "1.1.1"
 zxing = "3.6.0"
+media3 = "1.11.2"
 
 [libraries]
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
@@ -40,6 +41,7 @@ lazysodium-android = { module = "com.goterl:lazysodium-android", version.ref = "
 lazysodium-java = { module = "com.goterl:lazysodium-java", version.ref = "lazysodium" }
 androidx-javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "javascriptengine" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 
 [plugins]

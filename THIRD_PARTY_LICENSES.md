@@ -49,6 +49,7 @@ Also in the APK:
 | Library | Version | License |
 | --- | --- | --- |
 | [AndroidX JavaScriptEngine](https://developer.android.com/jetpack/androidx/releases/javascriptengine) | 1.1.1 | Apache-2.0 |
+| [AndroidX Media3 ExoPlayer](https://github.com/androidx/media) | 1.11.2 | Apache-2.0 |
 | [ZXing core](https://github.com/zxing/zxing) (QR code) | 3.6.0 | Apache-2.0 |
 | [Lucide](https://lucide.dev) icons (converted to Android vector drawables, `res/drawable`) | 1.95.0 | ISC |
 | zxcvbn-ts and its dictionaries (`assets/strength.js`, same versions as the web app) | see below | MIT |
