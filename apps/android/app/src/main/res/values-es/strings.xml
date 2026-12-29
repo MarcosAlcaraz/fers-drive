@@ -491,4 +491,29 @@
         <item quantity="many">indexando %d elementos…</item>
         <item quantity="other">indexando %d elementos…</item>
     </plurals>
+
+    <!-- Visor -->
+    <string name="viewer_back">Volver</string>
+    <string name="viewer_web">Ver en la web</string>
+    <string name="viewer_type">No hay vista previa para este tipo de archivo.</string>
+    <string name="viewer_size">El archivo es demasiado grande para la vista previa.</string>
+    <string name="viewer_unsupported">Este dispositivo no puede reproducir este vídeo o audio. Puedes descargarlo y abrirlo con otra aplicación.</string>
+    <string name="viewer_password">Este PDF está protegido con contraseña y aquí no se puede abrir. Ábrelo con otra aplicación o en la web.</string>
+    <string name="viewer_undecodable">El archivo está dañado o este dispositivo no sabe mostrarlo.</string>
+    <string name="viewer_timeout">Mostrar este archivo está tardando demasiado.</string>
+    <string name="viewer_offline">Sin conexión con el servidor. El contenido de los archivos no se guarda en el teléfono.</string>
+    <string name="viewer_reduced">Vista previa reducida (el original no se puede mostrar aquí). Descárgalo para verlo completo.</string>
+    <string name="viewer_sound_only">Este dispositivo solo puede reproducir el sonido de este vídeo. Descárgalo para verlo con otra aplicación.</string>
+    <string name="viewer_play">Reproducir</string>
+    <string name="viewer_pause">Pausar</string>
+    <string name="viewer_position">Posición</string>
+    <string name="viewer_time">%1$s de %2$s</string>
+    <string name="viewer_fullscreen">Pantalla completa</string>
+    <string name="viewer_fullscreen_exit">Salir de pantalla completa</string>
+    <string name="viewer_controls">Mostrar u ocultar los controles</string>
+    <string name="viewer_zoom_in">Acercar</string>
+    <string name="viewer_zoom_out">Alejar</string>
+    <string name="viewer_page">Página %1$d de %2$d</string>
+    <string name="viewer_empty">El archivo está vacío.</string>
+    <string name="viewer_copy_all">Copiar todo</string>
 </resources>
