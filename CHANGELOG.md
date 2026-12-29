@@ -16,7 +16,10 @@ All notable changes to this project are documented in this file. The format foll
 - Android app: the native file browser now includes Shared with me, search with filters, Recent, Starred and thumbnails. Shared items open only from people whose keys you have accepted; accepting someone still happens in the web page. Before writing to a shared folder the app checks the current permission and keys, and never writes with outdated ones. Search runs on the phone and sends nothing to the server. Photos uploaded from the app get their encrypted thumbnail right away.
 - Android app: the file browser opens instantly with the last synchronised copy of your drive and lets you look around and search without a connection. The copy is encrypted, contains no keys and is deleted when you sign out.
 - Android app: the side menu of the native file browser shows the storage used and left. For an administrator without a quota, what is left on the server.
+<<<<<<< HEAD
 - Android app: photos, videos, audio, PDF and text open in a native viewer instead of the web page. Swipe to move through the files of the list, pinch or double-tap to zoom, and use the same actions as in the list. Videos play without downloading the whole file, and nothing decrypted is written to the phone. Images and PDF files are decoded in an isolated process with no permissions. "View on the web" stays available. The download is larger because it includes the Media3 player.
+=======
+>>>>>>> origin/main
 - Web app: `/folders/<id>#item=<id>` opens an item of a folder and `#select=<id>` selects it. Going back or to another page closes an open preview.
 - Android app: full-screen video. Videos stop when the app locks or you switch accounts.
 

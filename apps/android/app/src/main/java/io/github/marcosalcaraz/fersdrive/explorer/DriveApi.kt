@@ -420,6 +420,7 @@ class DriveApi(private val transport: DriveTransport) {
         Storage(used, quota, quota?.let { maxOf(0, it - used) })
     }
 
+<<<<<<< HEAD
     /** Lo que aún cabe en el servidor: hasta su tope y sin bajar del mínimo libre de cada disco. Solo administradores. */
     fun serverLeft(): Long = account.call("GET", "/api/admin/storage") { o ->
         val limits = o.getJSONObject("limits")
@@ -436,6 +437,12 @@ class DriveApi(private val transport: DriveTransport) {
         }
         val cap = if (limits.isNull("maxBytes")) Long.MAX_VALUE else limits.count("maxBytes") - o.count("usedBytes")
         maxOf(0, minOf(cap, disks))
+=======
+    /** Lo que aún cabe en el servidor: hasta su tope y lo útil de sus discos, que calcula él. Solo administradores. */
+    fun serverLeft(): Long = account.call("GET", "/api/admin/storage") { o ->
+        val cap = o.getJSONObject("limits").count("maxBytes") - o.count("usedBytes")
+        maxOf(0, minOf(cap, o.getJSONObject("pool").count("usableBytes")))
+>>>>>>> origin/main
     }
 
     /** `call` espera un objeto; esto, una lista. */
