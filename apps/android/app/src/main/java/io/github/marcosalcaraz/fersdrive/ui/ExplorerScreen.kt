@@ -155,12 +155,7 @@ internal class Actions(val controller: AppController, val accountId: String, val
         row.name == NodeName.Sealed -> webItem(row, select = true)
         row.trashed -> webItem(row, select = true)
         row.folder -> explorer.openFolder(row.id)
-        // La vista previa es de la web, y sin conexión no hay.
-        !explorer.ui.value.synced -> Unit
-        else -> {
-            explorer.opened(row.id)
-            webItem(row, select = false)
-        }
+        else -> explorer.view(row)
     }
 
     fun trash(rows: List<FileRow>) = explorer.changes.trash(rows.map { it.id }, (rows.singleOrNull()?.name as? NodeName.Known)?.name)
@@ -272,6 +267,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     val selection by actions.explorer.selection.collectAsState()
     val selected = remember(ui.rows, selection) { ui.rows.filter { it.id in selection } }
     val edit = remember(actions) { EditState() }
+    val viewer by actions.explorer.viewer.collectAsState()
     fun go(section: Section) {
         close()
         actions.explorer.openSection(section)
@@ -279,7 +275,9 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     LaunchedEffect(drawer.isOpen) { if (drawer.isOpen) actions.explorer.measure() }
     BackHandler(selection.isNotEmpty()) { actions.explorer.select(emptySet()) }
     BackHandler(drawer.isOpen) { close() }
+    // Debajo del visor sigue la lista, en su sitio, pero para el lector de pantalla no está.
     ModalNavigationDrawer(
+        modifier = if (viewer != null) Modifier.clearAndSetSemantics {} else Modifier,
         drawerState = drawer,
         gesturesEnabled = drawer.isOpen,
         drawerContent = {
@@ -323,8 +321,9 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                 Transfers(actions)
             }
         }
-        EditDialogs(actions, ui, edit)
     }
+    viewer?.let { key(it) { ViewerScreen(actions, it, edit) } }
+    EditDialogs(actions, ui, edit)
 }
 
 /** Lo usado y lo que queda, como al pie del menú de la web. */
@@ -802,8 +801,9 @@ private fun Marks(row: FileRow) {
     if (row.name == NodeName.Sealed) Icon(painterResource(R.drawable.ic_inbox), null, Modifier.padding(start = 6.dp).size(14.dp), tint)
 }
 
+/** [viewing]: ya en el visor. */
 @Composable
-private fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean, setOpen: (Boolean) -> Unit) {
+internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean, viewing: Boolean = false, setOpen: (Boolean) -> Unit) {
     val label = stringResource(R.string.explorer_more, nameText(row.name))
     Box {
         IconButton({ setOpen(true) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_ellipsis_vertical), label) }
@@ -828,10 +828,11 @@ private fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean,
             if (readable && synced) {
                 if (row.folder) item(R.drawable.ic_folder, R.string.explorer_action_open) { actions.open(row) }
                 else {
-                    item(R.drawable.ic_file, R.string.explorer_action_preview, web = true) { actions.open(row) }
+                    if (!viewing) item(R.drawable.ic_file, R.string.explorer_action_preview) { actions.open(row) }
                     item(R.drawable.ic_download, R.string.explorer_action_download) { actions.save(row, SaveMode.DOWNLOAD) }
                     item(R.drawable.ic_external_link, R.string.explorer_action_open_with) { actions.save(row, SaveMode.OPEN) }
                     item(R.drawable.ic_send, R.string.explorer_action_send) { actions.save(row, SaveMode.SHARE) }
+                    if (viewing) item(R.drawable.ic_file, R.string.viewer_web, web = true) { actions.webItem(row, select = false) }
                 }
                 HorizontalDivider()
                 if (row.canWrite) item(R.drawable.ic_pencil, R.string.explorer_rename) { edit.renaming = row }
@@ -853,7 +854,7 @@ private fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean,
 // --- Descargas -----------------------------------------------------------------------------
 
 @Composable
-private fun Transfers(actions: Actions) {
+internal fun Transfers(actions: Actions) {
     val transfers by actions.explorer.transfers.collectAsState()
     if (transfers.isEmpty()) return
     val dates = rememberDates()
@@ -896,7 +897,7 @@ private fun TransferRow(actions: Actions, t: Transfer, dates: FileDates) {
 }
 
 @Composable
-private fun transferError(code: String) = stringResource(
+internal fun transferError(code: String) = stringResource(
     when (code) {
         "network" -> R.string.login_error_network
         "damaged", "no_key_path" -> R.string.explorer_transfer_damaged
@@ -919,9 +920,9 @@ internal fun kindOf(row: FileRow, meta: FileMeta?): FileKind =
     if (row.kind != FileKind.GENERIC || meta?.mime == null) row.kind else FileKind.of(false, null, meta.mime)
 
 @Composable
-internal fun KindIcon(kind: FileKind, size: Int = 24) {
+internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = isSystemInDarkTheme()) {
     val style = STYLES.getValue(kind)
-    Icon(painterResource(style.icon), null, Modifier.size(size.dp), tint = if (isSystemInDarkTheme()) style.dark else style.light)
+    Icon(painterResource(style.icon), null, Modifier.size(size.dp), tint = if (dark) style.dark else style.light)
 }
 
 internal fun kindLabel(kind: FileKind) = STYLES.getValue(kind).label

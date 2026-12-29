@@ -67,6 +67,13 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Decodifica imágenes y PDF sin permisos, sin red y sin datos de la app; un proceso por archivo. -->
+        <service
+            android:name=".viewer.DecoderService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":decoder" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

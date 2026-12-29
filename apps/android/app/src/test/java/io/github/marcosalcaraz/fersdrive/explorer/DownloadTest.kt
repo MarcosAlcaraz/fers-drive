@@ -19,7 +19,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class DownloadTest : CryptoTestBase() {
@@ -80,6 +82,35 @@ class DownloadTest : CryptoTestBase() {
             download(keys, s, blob.size.toLong(), plain.size.toLong(), sink, publication) { if (it > 8000) s.cancel() }
         }
         assertTrue(sink.aborted)
+    }
+
+    @Test fun `cancelar corta tambien mientras conecta o espera para insistir`() {
+        for (opening in listOf(true, false)) {
+            val waiting = CountDownLatch(1)
+            val cut = CountDownLatch(1)
+            val s = BlobStream(blob.size.toLong()) {
+                object : BlobResponse {
+                    override val input: InputStream get() {
+                        waiting.countDown()
+                        if (opening) cut.await(10, TimeUnit.SECONDS)
+                        throw IOException("sin red")
+                    }
+                    override fun close() {
+                        // Sin conexión, lo que queda es la pausa: a la tercera, de cuatro segundos.
+                        cut.countDown()
+                    }
+                }
+            }
+            var error: Throwable? = null
+            val t = thread { error = runCatching { run(s) }.exceptionOrNull() }
+            assertTrue(waiting.await(5, TimeUnit.SECONDS))
+            if (!opening) Thread.sleep(3500)
+            val from = System.nanoTime()
+            s.cancel()
+            t.join(8000)
+            assertTrue("$opening", !t.isAlive && error is Cancelled)
+            assertTrue("$opening", (System.nanoTime() - from) / 1_000_000 < 2000)
+        }
     }
 
     @Test fun `un archivo vacio tambien se crea`() {

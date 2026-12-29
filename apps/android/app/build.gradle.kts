@@ -124,6 +124,8 @@ dependencies {
     // Medidor de contraseñas de la web en un proceso aislado; QR del alta de TOTP.
     implementation(libs.androidx.javascriptengine)
     implementation(libs.zxing.core)
+    // Vídeo y audio del visor: solo el reproductor, sin interfaz, sesión, HLS ni red propia.
+    implementation(libs.androidx.media3.exoplayer)
     // JNA para Android va en su AAR; el JAR que arrastra lazysodium es el de escritorio.
     implementation(libs.lazysodium.android) { exclude(group = "net.java.dev.jna") }
     implementation(variantOf(libs.jna) { artifactType("aar") })

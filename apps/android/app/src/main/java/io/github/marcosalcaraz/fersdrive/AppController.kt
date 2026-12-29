@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -38,6 +39,7 @@ import io.github.marcosalcaraz.fersdrive.login.PasswordStrength
 import io.github.marcosalcaraz.fersdrive.login.ShownKey
 import io.github.marcosalcaraz.fersdrive.login.SignedIn
 import io.github.marcosalcaraz.fersdrive.settings.AppSettings
+import io.github.marcosalcaraz.fersdrive.settings.Settings
 import io.github.marcosalcaraz.fersdrive.update.UpdateChecker
 import io.github.marcosalcaraz.fersdrive.upload.Transfers
 import io.github.marcosalcaraz.fersdrive.upload.UploadService
@@ -175,10 +177,14 @@ class AppController(val app: Application) {
         }
         // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
         scope.launch {
-            lock.locked.collect { holdMedia() }
+            lock.locked.collect {
+                if (it) explorers.closeViewers()
+                holdMedia()
+            }
         }
         scope.launch {
             activeId.collect {
+                explorers.closeViewers(except = it)
                 fullscreen.exit()
                 holdMedia()
             }
@@ -529,6 +535,9 @@ class AppController(val app: Application) {
     fun hideSwitcher() {
         _switcher.value = false
     }
+
+    /** La ventana no se deja capturar. Antes de Android 13 es la única forma de tapar la miniatura de Recientes. */
+    fun secureWindow(s: Settings) = s.flagSecure || (Build.VERSION.SDK_INT < 33 && lock.enabled())
 
     fun show(screen: Screen) {
         if (screen != Screen.WEB) fullscreen.exit()

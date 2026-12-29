@@ -110,7 +110,21 @@ Es la pantalla por defecto. Se apaga en Ajustes → «Explorador nativo», por d
 - **Subidas** (`Uploads.kt`): archivos y carpetas con el selector del sistema, y lo compartido desde otras apps si el explorador está encendido y abierto (si no, lo sube la web). Dos a la vez, en grupos de hasta 8 trozos de 1 MiB según la red; como mucho unos 32 MiB en memoria. Se pausan, cancelan y reanudan con los trozos que faltan. Hasta 10 000 archivos y 64 niveles por carpeta. Si la app donde está el archivo deja de responder (2 minutos sin entregar nada, 10 al abrirlo), la subida falla y se puede reintentar.
 - **Reanudar tras cerrarse la app**: la cola queda en `files/uploads/<cuenta>`, cifrada con una clave derivada de la clave maestra y sin claves de contenido. Continúa al volver a abrir el explorador si se conserva el permiso sobre el archivo y no ha cambiado (tamaño y fecha). Sin fecha se empieza de cero. Lo que vino de otra app no conserva el permiso: la app lo avisa y pide elegirlo de nuevo. Se borra al cerrar la sesión, si caduca y al quitar la cuenta; con el explorador apagado se conserva. Un permiso se suelta cuando ninguna cuenta lo usa; si hay subidas pendientes en una cuenta sin abrir, se espera a abrirla. La web del mismo teléfono ve esas subidas como interrumpidas: no hay que cancelarlas allí.
 - **Ir a la web**: con sus rutas, y `/folders/<carpeta>#item=<id>` (abre el elemento) o `#select=<id>` (lo selecciona). Si la página ya está cargada se navega con `history.pushState`, sin recargarla; si aún no está lista, espera hasta 8 segundos. Atrás vuelve al explorador al llegar al punto de entrada. Un servidor anterior a esto abre la carpeta sin más.
+- **Visor**: al tocar un archivo; ver [abajo](#visor-nativo).
 - **Recibido sin aceptar** (solicitudes e importaciones): sale como «Recibido, sin aceptar» y se abre en la web.
+
+## Visor nativo
+
+Fotos, vídeo, audio, PDF y texto a pantalla completa, sin la página del servidor (`explorer/Viewer.kt`, `viewer/`, `ui/ViewerScreen.kt`). Se desliza de un archivo a otro en el orden de la lista. Vive con el explorador: girar no lo cierra; bloquear la app, cambiar de cuenta o perder la sesión, sí, y borra sus claves.
+
+- **Contenido**: se abre como una descarga, con la versión vigente y las mismas comprobaciones. Fotos y texto se bajan enteros a memoria. Vídeo y PDF se leen por rangos con `ContentReader`: bloques de 1 MiB (4 si el archivo usa trozos mayores), 8 MiB en memoria y ningún byte sin comprobar. Nada en claro en disco.
+- **Proceso aislado** (`DecoderService`): decodifica imágenes y PDF sin permisos ni claves, uno por archivo, y muere con él. La app comprueba las medidas de lo que devuelve, y lo mata si la hace esperar 20 segundos, sin contar la red. Antes de Android 10 solo puede haber uno: hasta que consta que murió el anterior no se abre otro archivo.
+- **PDF**: `PdfRenderer` lee un descriptor de `openProxyFileDescriptor`, respaldado por `ContentReader`. La política de AOSP permite que un proceso aislado lo lea (Android 8 a 16); si un fabricante lo impidiera, se vería «está dañado o este dispositivo no sabe mostrarlo».
+- **Vídeo y audio**: Media3 ExoPlayer, solo el reproductor, con un `DataSource` propio. Sin caché, sin métricas y con sus registros apagados. Los formatos dependen de los códecs del teléfono.
+- **Riesgo residual del vídeo y el audio**: sus contenedores (MP4, MKV, Ogg…) se analizan dentro de la app, que tiene claves, y no en el proceso aislado. Es código Java con topes de memoria y de vueltas (`viewer/Containers.kt`), y los códecs van en el proceso de Android, pero un archivo preparado aún podría gastar memoria o CPU de la app. Conviene mantener Media3 al día.
+- **Permiso retirado**: el visor cierra el archivo en cuanto la app se entera, al sincronizar o si el servidor niega una lectura. Un servidor malicioso puede ocultárselo.
+- **Topes**: imagen de 32 MiB, 50 megapíxeles y 30 000 px de lado; PDF de 64 MiB; texto de 1 MiB. Un SVG solo enseña su vista previa cifrada, si la tiene. Las animaciones necesitan Android 9.
+- **Texto**: UTF-8, UTF-16 o Windows-1252; nunca se interpreta como HTML ni Markdown.
 
 ## Cifrado nativo
 
@@ -198,7 +212,7 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - con TalkBack: buscador, filtros, avisos, resultados y secciones de Recientes;
     - atrás por varias carpetas (vuelve a la misma posición) y salir desde «Mi unidad»;
     - abrir el menú lateral → al pie, lo usado y lo que queda (con cuota, de la cuenta; un administrador sin cuota, del servidor);
-    - tocar una foto → vista previa de la web → atrás vuelve a la carpeta. Repetir con «Compartir y más…», cada vista del menú lateral y un vídeo a pantalla completa (al volver, deja de sonar);
+    - abrir la web desde el explorador con «Compartir y más…» → atrás vuelve a la carpeta. Repetir con «Ver en la web» del visor (vuelve al visor), cada vista del menú lateral y un vídeo a pantalla completa (al volver, deja de sonar);
     - empezar una subida en la web, volver al explorador y abrir otra cosa en la web: la subida sigue;
     - descargar, abrir con y enviar: uno grande cortando la wifi a mitad (continúa), cancelar (no queda nada en Descargas), llenar el teléfono, y en Android 8 o 9 el permiso;
     - bloquear la app durante «Abrir con»: el selector sale al desbloquear y no se ve ningún nombre, tampoco en Recientes;
@@ -215,7 +229,22 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - elegir archivos y cancelar en la pregunta de duplicados: `adb shell dumpsys activity permissions` no conserva esos permisos;
     - con dos cuentas, subir el mismo archivo en las dos y cerrar la sesión de una: la otra continúa tras cerrar la app;
     - lector de pantalla (cada fila dice nombre, tipo, fecha y tamaño), texto grande, tema oscuro, inglés y girar.
-15. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
+15. **Visor nativo**, con la APK de release (en ella actúa R8) y, si se puede, en un Android 8 o 9 y en uno reciente de otra marca:
+    - tocar una foto en una carpeta, una búsqueda, Recientes, Destacados y «Compartido conmigo»; deslizar varias; atrás vuelve al mismo sitio. Lo mismo al ir a otra foto y volver;
+    - fotos: vertical con EXIF, HEIC, AVIF, PNG con transparencia, GIF y WebP animados, SVG (vista previa reducida o ficha) y una de 50 megapíxeles; pellizcar, doble toque y arrastrar; ampliada, no se pasa a otra al arrastrar;
+    - PDF: **que se abra** (es lo que comprueba el descriptor en el proceso aislado), uno de más de 200 páginas, ampliar y desplazarse en diagonal, uno con contraseña, uno roto y uno de más de 64 MiB;
+    - vídeo: uno grande, saltar a la mitad, pantalla completa, girar, atrás, sonido solo, uno no admitido, y con «Impedir capturas» una captura sale negra. Cortar la wifi: sigue al volver, o avisa y «Reintentar» continúa donde iba;
+    - audio: que ceda ante una llamada u otra app y pause al desconectar los auriculares;
+    - texto con acentos en varias codificaciones, código, un `.html` con `<script>` (se ve el código), seleccionar entre líneas y «Copiar todo»;
+    - bloquear la app y cambiar de cuenta con un vídeo sonando: se calla, y al volver se ve la lista. Lo mismo con la red muy lenta, justo al abrirlo: sin tirones;
+    - dejar de compartir desde otra cuenta un vídeo que se está viendo: se para en la siguiente sincronización;
+    - desde el visor: descargar, abrir con, enviar, destacar, renombrar y tirar (pasa al siguiente, y «Deshacer»);
+    - deslizar deprisa por 50 fotos: `adb shell ps -A | grep decoder` acaba con uno o ninguno, y la memoria no crece sin fin. En Android 8 y 9, además, que todas acaben abriéndose, sin quedarse en un error que «Reintentar» no quite;
+    - con la red muy lenta, una foto de 20 MB que tarde más de 20 segundos en bajar: se abre;
+    - pasar deprisa las páginas de un PDF pesado: las que quedan a la vista salen sin esperar a todas las anteriores;
+    - modo avión: la ficha dice que no hay conexión, y al volver la red se abre;
+    - TalkBack: nombre al pasar de archivo, acciones «Acercar» y «Alejar», páginas del PDF, controles del vídeo que no se esconden; texto grande e inglés.
+16. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
 
 ## Licencia
 

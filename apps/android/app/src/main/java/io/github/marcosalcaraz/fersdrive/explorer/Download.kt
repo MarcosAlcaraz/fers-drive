@@ -7,6 +7,8 @@ import io.github.marcosalcaraz.fersdrive.login.LoginError
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /** Dónde acaba un archivo descifrado. */
@@ -51,18 +53,23 @@ class Publication {
  */
 class BlobStream(
     private val size: Long,
-    private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    pause: ((Long) -> Unit)? = null,
     private val request: (from: Long) -> BlobResponse,
 ) : InputStream() {
     private var pos = 0L
     private var retries = 0
+    private val ended = CountDownLatch(1)
+
+    /** Entre intentos; cancelar la acaba. */
+    private val pause: (Long) -> Unit = pause ?: { ended.await(it, TimeUnit.MILLISECONDS) }
     @Volatile private var response: BlobResponse? = null
     @Volatile var cancelled = false
         private set
 
-    /** Desde otro hilo: corta la lectura en curso. */
+    /** Desde otro hilo: corta la lectura en curso, también si aún está conectando. Toca la red. */
     fun cancel() {
         cancelled = true
+        ended.countDown()
         response?.close()
     }
 
@@ -78,7 +85,7 @@ class BlobStream(
             try {
                 val r = response ?: request(pos).also {
                     response = it
-                    // Cancelado mientras se abría: `cancel` no la vio.
+                    // Todavía no conecta. Cancelado justo antes de guardarla: `cancel` no la vio.
                     if (cancelled) throw Cancelled()
                 }
                 val n = r.input.read(b, off, minOf(len.toLong(), size - pos).toInt())

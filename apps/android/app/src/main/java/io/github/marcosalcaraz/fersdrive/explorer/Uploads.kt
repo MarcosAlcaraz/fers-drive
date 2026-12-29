@@ -789,7 +789,8 @@ internal class Uploads(
                     if (v.id != item.version) return@withLock
                     for ((kind, image) in images) {
                         val sealed = withContext(link.work) { link.tree.openVersion(item.node, v) { cvk, _ -> Derivatives.seal(cvk, v.blobId, kind, image) } }
-                        withContext(link.io) { link.api.check(link.api.putDerivative(v.id, kind, sealed).send()) }
+                        val call = link.api.putDerivative(v.id, kind, sealed)
+                        cuttable(link.io, call::cancel) { link.api.check(call.send()) }
                     }
                 }
             }

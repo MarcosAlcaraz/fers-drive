@@ -30,7 +30,7 @@ object PhotoRenderer {
         open().use { BitmapFactory.decodeStream(it, null, bounds) }
         val sample = Derivatives.sampleFor(bounds.outWidth, bounds.outHeight) ?: return null
         // En los demás formatos la orientación ya la aplica el decodificador.
-        val turn = if (bounds.outMimeType == "image/jpeg") open().use(::orientation) else null
+        val turn = if (bounds.outMimeType == "image/jpeg") open().use(::orientationOf) else null
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
@@ -69,26 +69,26 @@ object PhotoRenderer {
         }
         return null
     }
+}
 
-    /** Con la clase del sistema basta: solo se lee una etiqueta, de un archivo del propio teléfono. */
-    private fun orientation(input: InputStream): Matrix? {
-        val m = Matrix()
-        when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                m.setRotate(90f)
-                m.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                m.setRotate(-90f)
-                m.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(-90f)
-            else -> return null
+/** Con la clase del sistema basta: solo se lee una etiqueta, de un archivo del propio teléfono o dentro del proceso aislado. */
+internal fun orientationOf(input: InputStream): Matrix? {
+    val m = Matrix()
+    when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            m.setRotate(90f)
+            m.postScale(-1f, 1f)
         }
-        return m
+        ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            m.setRotate(-90f)
+            m.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(-90f)
+        else -> return null
     }
+    return m
 }

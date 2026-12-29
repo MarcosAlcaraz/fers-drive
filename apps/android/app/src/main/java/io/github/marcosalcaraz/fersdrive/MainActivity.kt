@@ -85,7 +85,7 @@ class MainActivity : AppCompatActivity(), ActivityHost {
                 }.distinctUntilChanged().collect { (s, secrets) ->
                     // Antes de Android 13 no hay forma de quitar solo la miniatura de Recientes:
                     // con el bloqueo activo se usa FLAG_SECURE (también impide capturas).
-                    val secure = secrets || s.flagSecure || (Build.VERSION.SDK_INT < 33 && app.lock.enabled())
+                    val secure = secrets || app.secureWindow(s)
                     if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     // Con el bloqueo activo, la miniatura de Recientes no enseña contenido.

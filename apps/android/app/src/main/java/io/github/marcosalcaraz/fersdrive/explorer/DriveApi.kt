@@ -121,10 +121,19 @@ class DriveVersion(
 
 /** Contenido cifrado de una versión, desde el byte pedido. */
 interface BlobResponse {
+    /** La primera vez conecta y comprueba la respuesta: bloquea y lanza lo que falle. */
+    @get:Throws(IOException::class)
     val input: InputStream
 
-    /** Corta la conexión; se puede llamar desde otro hilo. */
+    /** Corta la conexión; se puede llamar desde otro hilo, también mientras conecta. */
     fun close()
+}
+
+/** Como [PutCall], para bajar algo pequeño. */
+interface GetCall {
+    @Throws(IOException::class)
+    fun read(): ByteArray
+    fun cancel()
 }
 
 /** Una petición que se puede cortar desde otro hilo, también antes de empezar. */
@@ -181,81 +190,99 @@ interface DriveTransport : LoginTransport {
     /** `PUT` binario, con su resumen SHA-256 si la ruta lo pide. */
     fun put(path: String, body: ByteArray, sha256: String?): PutCall
 
-    /** `GET` binario; lanza `bad_response` si pasa de [max] bytes. */
-    @Throws(IOException::class)
-    fun get(path: String, max: Int): ByteArray
+    /** `GET` binario; al leerlo lanza `bad_response` si pasa de [max] bytes. */
+    fun get(path: String, max: Int): GetCall
 
     /** `GET /api/blobs/:id` desde [from]; [size] es el tamaño cifrado total. */
-    @Throws(IOException::class)
     fun blob(version: Id, from: Long, size: Long): BlobResponse
+
+    /** Solo los bytes `[from, to]`, ambos incluidos. */
+    fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse
+}
+
+/** Una respuesta a un rango que no es ese rango no se lee: con otra posición, todo lo demás fallaría sin decir por qué. */
+internal fun checkRange(status: Int, contentRange: String?, length: Long, from: Long, to: Long, size: Long) {
+    val error = when (status) {
+        206 -> null
+        200 -> "bad_response"
+        401 -> "unauthorized"
+        404 -> "not_found"
+        else -> "http_error"
+    }
+    if (error != null) throw LoginError(error, status = status)
+    if (contentRange != "bytes $from-$to/$size" || length != -1L && length != to - from + 1) throw LoginError("bad_response")
 }
 
 class DriveHttp(private val origin: String, private val userAgent: String, private val cookies: String) :
     DriveTransport, LoginTransport by LoginHttp(origin, userAgent, FixedCookies(cookies), MAX_BODY) {
 
-    override fun blob(version: Id, from: Long, size: Long): BlobResponse {
-        require(origin.startsWith("https://"))
-        val conn = URL("$origin/api/blobs/$version").openConnection() as HttpURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 60_000
-            conn.useCaches = false
-            conn.setRequestProperty("User-Agent", userAgent)
-            conn.setRequestProperty("Cookie", cookies)
-            // Sin compresión: los bytes cifrados se cuentan tal cual.
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            if (from > 0) conn.setRequestProperty("Range", "bytes=$from-")
-            val status = conn.responseCode
-            if (status != if (from > 0) 206 else 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
-            if (from > 0 && conn.getHeaderField("Content-Range") != "bytes $from-${size - 1}/$size") throw LoginError("bad_response")
-            val body = conn.inputStream
-            return object : BlobResponse {
-                override val input = body
-                override fun close() = conn.disconnect()
-            }
-        } catch (e: Exception) {
-            conn.disconnect()
-            throw e
+    override fun blob(version: Id, from: Long, size: Long): BlobResponse = open(version, if (from > 0) "bytes=$from-" else null) { conn ->
+        val status = conn.responseCode
+        if (status != if (from > 0) 206 else 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
+        if (from > 0 && conn.getHeaderField("Content-Range") != "bytes $from-${size - 1}/$size") throw LoginError("bad_response")
+    }
+
+    override fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse = open(version, "bytes=$from-$to") { conn ->
+        checkRange(conn.responseCode, conn.getHeaderField("Content-Range"), conn.contentLengthLong, from, to, size)
+    }
+
+    /** No conecta hasta que se pide `input`: así se puede cortar desde el primer momento. */
+    private fun open(version: Id, range: String?, check: (HttpURLConnection) -> Unit): BlobResponse {
+        val exchange = exchange("/api/blobs/$version")
+        return object : BlobResponse {
+            private var body: InputStream? = null
+            override val input get() = body ?: exchange.run { conn ->
+                prepare(conn, 60_000)
+                // Sin compresión: los bytes cifrados se cuentan tal cual.
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                range?.let { conn.setRequestProperty("Range", it) }
+                check(conn)
+                conn.inputStream
+            }.also { body = it }
+
+            override fun close() = exchange.cut()
         }
     }
 
-    override fun get(path: String, max: Int): ByteArray {
+    private fun exchange(path: String): Exchange {
         require(origin.startsWith("https://"))
-        val conn = URL(origin + path).openConnection() as HttpURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 60_000
-            conn.useCaches = false
-            conn.setRequestProperty("User-Agent", userAgent)
-            conn.setRequestProperty("Cookie", cookies)
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            val status = conn.responseCode
-            if (status != 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
-            return conn.inputStream.use { readAtMost(it, max) }
+        return Exchange(URL(origin + path))
+    }
+
+    private fun prepare(conn: HttpURLConnection, readMs: Int) {
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 15_000
+        conn.readTimeout = readMs
+        conn.useCaches = false
+        conn.setRequestProperty("User-Agent", userAgent)
+        conn.setRequestProperty("Cookie", cookies)
+    }
+
+    override fun get(path: String, max: Int): GetCall = object : GetCall {
+        private val exchange = exchange(path)
+
+        override fun read(): ByteArray = try {
+            exchange.run { conn ->
+                prepare(conn, 60_000)
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                val status = conn.responseCode
+                if (status != 200) throw LoginError(if (status == 401) "unauthorized" else "http_error", status = status)
+                conn.inputStream.use { readAtMost(it, max) }
+            }
         } finally {
-            conn.disconnect()
+            exchange.end()
         }
+
+        override fun cancel() = exchange.cut()
     }
 
     override fun put(path: String, body: ByteArray, sha256: String?): PutCall = object : PutCall {
-        @Volatile private var conn: HttpURLConnection? = null
-        @Volatile private var cancelled = false
+        private val exchange = exchange(path)
 
-        override fun send(): LoginResponse {
-            require(origin.startsWith("https://"))
-            val c = URL(origin + path).openConnection() as HttpURLConnection
-            conn = c
-            try {
-                if (cancelled) throw Cancelled()
+        override fun send(): LoginResponse = try {
+            exchange.run { c ->
                 c.requestMethod = "PUT"
-                c.instanceFollowRedirects = false
-                c.connectTimeout = 15_000
-                c.readTimeout = 120_000
-                c.useCaches = false
-                c.setRequestProperty("User-Agent", userAgent)
-                c.setRequestProperty("Cookie", cookies)
+                prepare(c, 120_000)
                 c.setRequestProperty("Content-Type", "application/octet-stream")
                 c.setRequestProperty("x-fd-csrf", "1")
                 sha256?.let { c.setRequestProperty("x-fd-sha256", it) }
@@ -264,16 +291,13 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
                 c.outputStream.use { it.write(body) }
                 val status = c.responseCode
                 val stream = if (status >= 400) c.errorStream else c.inputStream
-                return LoginResponse(status, stream?.use { LoginHttp.readBounded(it, MAX_BODY) } ?: "")
-            } finally {
-                c.disconnect()
+                LoginResponse(status, stream?.use { LoginHttp.readBounded(it, MAX_BODY) } ?: "")
             }
+        } finally {
+            exchange.end()
         }
 
-        override fun cancel() {
-            cancelled = true
-            conn?.disconnect()
-        }
+        override fun cancel() = exchange.cut()
     }
 
     private companion object {
@@ -377,7 +401,7 @@ class DriveApi(private val transport: DriveTransport) {
         }?.takeIf { it.id == node }
     }
 
-    fun derivative(version: Id, kind: DerivativeKind): ByteArray =
+    fun derivative(version: Id, kind: DerivativeKind): GetCall =
         transport.get("/api/versions/$version/derivatives/${kind.path}", Derivatives.maxCipher(kind))
 
     /** El servidor solo admite uno de cada tipo: si ya lo hay (`409`), se queda el que está. */
@@ -529,6 +553,8 @@ class DriveApi(private val transport: DriveTransport) {
     }
 
     fun blob(version: Id, from: Long, size: Long): BlobResponse = transport.blob(version, from, size)
+
+    fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse = transport.range(version, from, to, size)
 
     private fun version(o: JSONObject): DriveVersion {
         require(o.getInt("formatVersion") == 1)

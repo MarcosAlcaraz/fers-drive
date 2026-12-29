@@ -1,5 +1,6 @@
 package io.github.marcosalcaraz.fersdrive.explorer
 
+import android.app.ActivityManager
 import android.os.Build
 import android.os.Environment
 import android.webkit.MimeTypeMap
@@ -17,6 +18,8 @@ import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.KeyVault
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.SignedIn
+import io.github.marcosalcaraz.fersdrive.viewer.IsolatedDecoder
+import io.github.marcosalcaraz.fersdrive.viewer.MediaPlayback
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -199,6 +202,9 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         }
     }
 
+    /** Cierra lo que se esté viendo, con sus claves; en la cuenta [except], no. */
+    fun closeViewers(except: String? = null) = live.forEach { (id, e) -> if (id != except) e.explorer.closeViewer() }
+
     /** Para lo que está en marcha en todas las cuentas; se puede seguir después. */
     fun halt(reason: String) = live.values.forEach { it.explorer.halt(reason) }
 
@@ -377,6 +383,17 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         override fun loadThumb(version: Id) = thumbs.get(account.id, thumbsGeneration, version)
         override fun saveThumb(version: Id, sealed: ByteArray) = thumbs.put(account.id, thumbsGeneration, version, sealed)
         override fun render(open: () -> InputStream) = PhotoRenderer.render(open)
+
+        override fun decoder(): Decoder {
+            val app = controller.app
+            val screen = app.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
+            // El doble de la pantalla, para ampliar; con poca memoria, justo la pantalla.
+            val low = app.getSystemService(ActivityManager::class.java).isLowRamDevice
+            return IsolatedDecoder(app, (if (low) screen else screen * 2).coerceIn(1024, 4096), if (low) 4_000_000 else 12_000_000)
+        }
+
+        override fun playback(reader: ContentReader, video: Boolean, position: Long, listener: Playback.Listener) =
+            MediaPlayback(controller.app, reader, video, position, listener)
     }
 
     private inner class Sink(val target: SaveTarget, val mode: SaveMode, val mime: String) : FileSink {

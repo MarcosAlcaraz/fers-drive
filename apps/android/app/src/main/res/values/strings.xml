@@ -477,4 +477,29 @@
         <item quantity="one">indexing %d item…</item>
         <item quantity="other">indexing %d items…</item>
     </plurals>
+
+    <!-- Visor -->
+    <string name="viewer_back">Back</string>
+    <string name="viewer_web">View on the web</string>
+    <string name="viewer_type">There is no preview for this type of file.</string>
+    <string name="viewer_size">This file is too large to preview.</string>
+    <string name="viewer_unsupported">This device cannot play this video or audio. You can download it and open it with another app.</string>
+    <string name="viewer_password">This PDF is protected with a password and can\'t be opened here. Open it with another app or on the web.</string>
+    <string name="viewer_undecodable">The file is damaged or this device can\'t show it.</string>
+    <string name="viewer_timeout">Showing this file is taking too long.</string>
+    <string name="viewer_offline">No connection to the server. File contents are not kept on the phone.</string>
+    <string name="viewer_reduced">Reduced preview (the original can\'t be shown here). Download it to see it in full.</string>
+    <string name="viewer_sound_only">This device can only play the sound of this video. Download it to watch it in another app.</string>
+    <string name="viewer_play">Play</string>
+    <string name="viewer_pause">Pause</string>
+    <string name="viewer_position">Position</string>
+    <string name="viewer_time">%1$s of %2$s</string>
+    <string name="viewer_fullscreen">Full screen</string>
+    <string name="viewer_fullscreen_exit">Exit full screen</string>
+    <string name="viewer_controls">Show or hide the controls</string>
+    <string name="viewer_zoom_in">Zoom in</string>
+    <string name="viewer_zoom_out">Zoom out</string>
+    <string name="viewer_page">Page %1$d of %2$d</string>
+    <string name="viewer_empty">This file is empty.</string>
+    <string name="viewer_copy_all">Copy all</string>
 </resources>
