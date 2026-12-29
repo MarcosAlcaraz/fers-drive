@@ -214,6 +214,13 @@
     <string name="explorer_shared_with_me">Shared with me</string>
     <string name="explorer_trash">Trash</string>
     <string name="explorer_account_settings">Account settings</string>
+    <string name="explorer_storage">Storage</string>
+    <string name="explorer_storage_used">%1$s used</string>
+    <string name="explorer_storage_used_of">%1$s of %2$s used</string>
+    <string name="explorer_storage_left">%1$s left</string>
+    <string name="explorer_storage_server_left">%1$s left on the server</string>
+    <string name="explorer_storage_low">You are running low on space.</string>
+    <string name="explorer_storage_full">Your storage is full: you cannot upload or copy more files.</string>
     <string name="explorer_in_web">Opens in the web page</string>
     <string name="explorer_new">New</string>
     <string name="explorer_layout_list">List layout</string>

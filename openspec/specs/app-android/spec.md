@@ -277,6 +277,17 @@ Con sesión viva, el explorador SHALL abrir las claves guardadas en el teléfono
 - **WHEN** quien eligió seguir en la web abre el selector de cuentas
 - **THEN** puede activar el explorador en esa cuenta; también al encender el ajuste
 
+### Requirement: Almacenamiento en el menú del explorador
+El menú lateral SHALL mostrar el espacio usado y el que queda, actualizado al abrirlo. Sin cuota, lo que queda es lo que admite el servidor y solo se muestra a un administrador. Si no se puede consultar, MUST conservar el último dato o no mostrar nada.
+
+#### Scenario: Cuenta con cuota
+- **WHEN** el usuario abre el menú
+- **THEN** ve lo usado, su cuota y lo que le queda, y un aviso desde el 90 %
+
+#### Scenario: Administrador sin cuota
+- **WHEN** un administrador sin cuota abre el menú
+- **THEN** ve lo usado y lo que cabe en el servidor según el tope global y el mínimo libre de los discos
+
 ### Requirement: Claves y datos del explorador en memoria
 Las claves y los datos descifrados del explorador MUST borrarse de la memoria, y la copia del árbol, las miniaturas y la actividad, del teléfono, al cerrar la sesión, caducar o quitar la cuenta; de la memoria, también al cambiar de sesión o apagar el explorador. Con el bloqueo de la app activo MUST NOT verse nada descifrado, tampoco en la notificación. Bloquear SHALL NOT cortar las transferencias; cerrar la sesión, que caduque o quitar la cuenta MUST cancelarlas y borrar el registro de subidas.
 

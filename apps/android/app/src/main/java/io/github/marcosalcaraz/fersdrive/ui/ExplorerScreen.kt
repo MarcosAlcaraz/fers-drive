@@ -111,6 +111,7 @@ import io.github.marcosalcaraz.fersdrive.explorer.Row as FileRow
 import io.github.marcosalcaraz.fersdrive.explorer.Section
 import io.github.marcosalcaraz.fersdrive.explorer.SortKey
 import io.github.marcosalcaraz.fersdrive.explorer.Step
+import io.github.marcosalcaraz.fersdrive.explorer.Storage
 import io.github.marcosalcaraz.fersdrive.explorer.Thumb
 import io.github.marcosalcaraz.fersdrive.explorer.Transfer
 import io.github.marcosalcaraz.fersdrive.explorer.Watch
@@ -275,6 +276,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
         close()
         actions.explorer.openSection(section)
     }
+    LaunchedEffect(drawer.isOpen) { if (drawer.isOpen) actions.explorer.measure() }
     BackHandler(selection.isNotEmpty()) { actions.explorer.select(emptySet()) }
     BackHandler(drawer.isOpen) { close() }
     ModalNavigationDrawer(
@@ -299,6 +301,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                             actions.web(path)
                         }
                     }
+                    StorageMeter(actions)
                 }
             }
         },
@@ -321,6 +324,35 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
             }
         }
         EditDialogs(actions, ui, edit)
+    }
+}
+
+/** Lo usado y lo que queda, como al pie del menú de la web. */
+@Composable
+private fun StorageMeter(actions: Actions) {
+    val storage = actions.explorer.storage.collectAsState().value ?: return
+    val dates = rememberDates()
+    val color = if (storage.level == Storage.Level.OK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+    Column(
+        Modifier.fillMaxWidth().padding(16.dp).semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(stringResource(R.string.explorer_storage), style = MaterialTheme.typography.titleSmall)
+        storage.fraction?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth(), color = color) }
+        Text(
+            storage.quota?.let { stringResource(R.string.explorer_storage_used_of, dates.bytes(storage.used), dates.bytes(it)) }
+                ?: stringResource(R.string.explorer_storage_used, dates.bytes(storage.used)),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        storage.left?.let {
+            val text = if (storage.quota == null) R.string.explorer_storage_server_left else R.string.explorer_storage_left
+            Text(stringResource(text, dates.bytes(it)), style = MaterialTheme.typography.bodyMedium)
+        }
+        when (storage.level) {
+            Storage.Level.OK -> null
+            Storage.Level.LOW -> R.string.explorer_storage_low
+            Storage.Level.FULL -> R.string.explorer_storage_full
+        }?.let { Text(stringResource(it), color = color, style = MaterialTheme.typography.bodyMedium) }
     }
 }
 

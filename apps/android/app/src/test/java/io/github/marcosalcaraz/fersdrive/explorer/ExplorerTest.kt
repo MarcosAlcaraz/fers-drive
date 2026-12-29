@@ -43,6 +43,52 @@ class ExplorerTest : CryptoTestBase() {
 
     private fun Explorer.find(name: String) = ui.value.rows.first { (it.name as? NodeName.Known)?.name == name }
 
+    // --- Almacenamiento ---------------------------------------------------------------------
+
+    private fun usage(used: Long, quota: String) = FakeServer.ok("""{"usedBytes":$used,"quotaBytes":$quota}""")
+
+    private fun disk(id: String, free: Long, status: String = "active", min: String = "null", with: String = "") =
+        """{"id":"$id","status":"$status","available":true,"freeBytes":$free,"minFreeBytes":$min,"sharesFilesystemWith":[$with]}"""
+
+    private fun server(max: Long, vararg disks: String) =
+        FakeServer.ok("""{"usedBytes":30,"limits":{"maxBytes":$max,"minFreeBytes":50},"targets":[${disks.joinToString()}]}""")
+
+    @Test fun `con cuota se ve lo usado y lo que queda`() = runTest {
+        val e = opened()
+        assertNull(e.storage.value)
+        for ((used, expected) in listOf(20L to Storage.Level.OK, 90L to Storage.Level.LOW, 120L to Storage.Level.FULL)) {
+            drive.onCall = { if (it == "/api/me/usage") usage(used, "100") else null }
+            e.measure()
+            settle()
+            assertEquals(Storage(used, 100, maxOf(0, 100 - used)), e.storage.value)
+            assertEquals(expected, e.storage.value!!.level)
+        }
+        assertFalse("/api/admin/storage" in drive.calls)
+        // Sin conexión queda lo último.
+        drive.offline = true
+        e.measure()
+        settle()
+        assertEquals(120L, e.storage.value!!.used)
+    }
+
+    @Test fun `sin cuota queda lo que admita el servidor`() = runTest {
+        val e = opened()
+        fun left(res: io.github.marcosalcaraz.fersdrive.login.LoginResponse): Long? {
+            drive.onCall = { if (it == "/api/me/usage") usage(20, "null") else if (it == "/api/admin/storage") res else null }
+            e.measure()
+            settle()
+            assertEquals(20L, e.storage.value!!.used)
+            assertNull(e.storage.value!!.quota)
+            return e.storage.value!!.left
+        }
+        assertEquals("el tope", 70L, left(server(100, disk("a", 1000))))
+        assertEquals("el disco", 10L, left(server(1000, disk("a", 60))))
+        assertEquals("cada disco una vez", 30L, left(server(1000, disk("a", 60), disk("b", 60, with = "\"a\""), disk("c", 40, min = "20"), disk("d", 900, status = "retired"))))
+        assertEquals(0L, left(server(10, disk("a", 1000))))
+        assertNull("no es administrador", left(FakeServer.error(403, "forbidden")))
+        assertEquals(Step.READY, e.ui.value.step)
+    }
+
     // --- Abrir ------------------------------------------------------------------------------
 
     @Test fun `con claves guardadas no pide nada`() = runTest {
