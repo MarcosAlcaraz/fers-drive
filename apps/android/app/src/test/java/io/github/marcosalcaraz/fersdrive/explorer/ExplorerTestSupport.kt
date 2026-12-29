@@ -542,6 +542,55 @@ class FakeDrive : DriveTransport {
             override fun close() = Unit
         }
     }
+
+    /** Rangos pedidos y qué se responde en su lugar. */
+    val asked = ArrayList<LongRange>()
+    var onRange: (ByteArray, Long, Long) -> ByteArray = { data, from, to -> data.copyOfRange(from.toInt(), to.toInt() + 1) }
+
+    override fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse {
+        asked += from..to
+        if (offline) throw IOException("offline")
+        if (revoked) throw LoginError("unauthorized", status = 401)
+        val body = onRange(blobs.getValue(version), from, to)
+        return object : BlobResponse {
+            override val input: InputStream = body.inputStream()
+            override fun close() = Unit
+        }
+    }
+}
+
+/** Decodificador que solo apunta lo que le llega. */
+class FakeDecoder(private val host: FakeExplorerHost) : Decoder {
+    /** Lo que recibió entero, con su `commit`. */
+    val images = ArrayList<Pair<ByteArray, Boolean>>()
+    var closed = false
+    override suspend fun image(size: Int, derivative: Boolean, fill: suspend (FileSink) -> Unit): Picture {
+        val sink = FakeSink(SaveMode.OPEN, "", "")
+        fill(sink)
+        if (!sink.committed) throw DecodeError("gone")
+        val bytes = sink.out?.toByteArray() ?: ByteArray(0)
+        assertEquals(size, bytes.size)
+        images += bytes to derivative
+        return host.decoded(bytes, derivative)
+    }
+    override suspend fun pdf(reader: ContentReader): PdfPages = host.pdf(reader)
+    override fun close() {
+        closed = true
+    }
+}
+
+class FakePicture(override val width: Int = 4, override val height: Int = 3, override val animated: Boolean = false) : Picture
+
+class FakePlayback(val reader: ContentReader, val video: Boolean, val start: Long, val listener: Playback.Listener) : Playback {
+    override var position = start
+    var resumed = 0
+    var released = false
+    override fun resume() {
+        resumed++
+    }
+    override fun release() {
+        released = true
+    }
 }
 
 class FakeSink(val mode: SaveMode, val name: String, val mime: String) : FileSink {
@@ -672,6 +721,15 @@ class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     }
     var rendered: (InputStream) -> Map<DerivativeKind, ByteArray>? = { null }
     override fun render(open: () -> InputStream) = open().use { rendered(it) }
+
+    // --- Visor ---
+    val decoders = ArrayList<FakeDecoder>()
+    val playbacks = ArrayList<FakePlayback>()
+    var decoded: suspend (ByteArray, Boolean) -> Picture = { _, _ -> FakePicture() }
+    var pdf: suspend (ContentReader) -> PdfPages = { throw DecodeError("damaged") }
+    override fun decoder() = FakeDecoder(this).also { decoders += it }
+    override fun playback(reader: ContentReader, video: Boolean, position: Long, listener: Playback.Listener) =
+        FakePlayback(reader, video, position, listener).also { playbacks += it }
 
     override fun source(ref: String): UploadSource = sources[ref] ?: FakeSource(ByteArray(0), ref = ref).apply { gone = true }
     override fun sweep() = grants.sweep(grants.epoch, listOf(refs()))
