@@ -47,11 +47,8 @@ class ExplorerTest : CryptoTestBase() {
 
     private fun usage(used: Long, quota: String) = FakeServer.ok("""{"usedBytes":$used,"quotaBytes":$quota}""")
 
-    private fun disk(id: String, free: Long, status: String = "active", min: String = "null", with: String = "") =
-        """{"id":"$id","status":"$status","available":true,"freeBytes":$free,"minFreeBytes":$min,"sharesFilesystemWith":[$with]}"""
-
-    private fun server(max: Long, vararg disks: String) =
-        FakeServer.ok("""{"usedBytes":30,"limits":{"maxBytes":$max,"minFreeBytes":50},"targets":[${disks.joinToString()}]}""")
+    private fun server(max: Long, usable: Long) =
+        FakeServer.ok("""{"usedBytes":30,"limits":{"maxBytes":$max},"pool":{"usableBytes":$usable}}""")
 
     @Test fun `con cuota se ve lo usado y lo que queda`() = runTest {
         val e = opened()
@@ -81,10 +78,9 @@ class ExplorerTest : CryptoTestBase() {
             assertNull(e.storage.value!!.quota)
             return e.storage.value!!.left
         }
-        assertEquals("el tope", 70L, left(server(100, disk("a", 1000))))
-        assertEquals("el disco", 10L, left(server(1000, disk("a", 60))))
-        assertEquals("cada disco una vez", 30L, left(server(1000, disk("a", 60), disk("b", 60, with = "\"a\""), disk("c", 40, min = "20"), disk("d", 900, status = "retired"))))
-        assertEquals(0L, left(server(10, disk("a", 1000))))
+        assertEquals("el tope", 70L, left(server(100, 1000)))
+        assertEquals("los discos", 10L, left(server(1000, 10)))
+        assertEquals(0L, left(server(10, 1000)))
         assertNull("no es administrador", left(FakeServer.error(403, "forbidden")))
         assertEquals(Step.READY, e.ui.value.step)
     }
