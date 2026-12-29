@@ -355,35 +355,6 @@ private fun StorageMeter(actions: Actions) {
     }
 }
 
-/** Lo usado y lo que queda, como al pie del menú de la web. */
-@Composable
-private fun StorageMeter(actions: Actions) {
-    val storage = actions.explorer.storage.collectAsState().value ?: return
-    val dates = rememberDates()
-    val color = if (storage.level == Storage.Level.OK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-    Column(
-        Modifier.fillMaxWidth().padding(16.dp).semantics(mergeDescendants = true) {},
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(stringResource(R.string.explorer_storage), style = MaterialTheme.typography.titleSmall)
-        storage.fraction?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth(), color = color) }
-        Text(
-            storage.quota?.let { stringResource(R.string.explorer_storage_used_of, dates.bytes(storage.used), dates.bytes(it)) }
-                ?: stringResource(R.string.explorer_storage_used, dates.bytes(storage.used)),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        storage.left?.let {
-            val text = if (storage.quota == null) R.string.explorer_storage_server_left else R.string.explorer_storage_left
-            Text(stringResource(text, dates.bytes(it)), style = MaterialTheme.typography.bodyMedium)
-        }
-        when (storage.level) {
-            Storage.Level.OK -> null
-            Storage.Level.LOW -> R.string.explorer_storage_low
-            Storage.Level.FULL -> R.string.explorer_storage_full
-        }?.let { Text(stringResource(it), color = color, style = MaterialTheme.typography.bodyMedium) }
-    }
-}
-
 @Composable
 private fun DrawerItem(icon: Int, label: Int, selected: Boolean = false, web: Boolean = false, onClick: () -> Unit) {
     NavigationDrawerItem(
