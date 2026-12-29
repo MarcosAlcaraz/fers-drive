@@ -23,17 +23,24 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.marcosalcaraz.fersdrive.explorer.ContentReader
 import io.github.marcosalcaraz.fersdrive.explorer.Playback
+import io.github.marcosalcaraz.fersdrive.explorer.interrupted
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.IOException
-import java.io.InterruptedIOException
 
 /** No llegan los datos, por lo que diga [cause]. Cualquier otro fallo del reproductor es del formato. */
 class ContentError(override val cause: Exception) : IOException(cause)
+
+/** [ContentReader.read], distinguiendo para ExoPlayer lo que no llega de lo que ya no hace falta. */
+internal fun ContentReader.play(at: Long, into: ByteArray, offset: Int, length: Int): Int = try {
+    read(at, into, offset, length)
+} catch (e: Exception) {
+    // Interrumpido porque salta a otro punto: no es un fallo.
+    throw if (e.interrupted) e else ContentError(e)
+}
 
 /** El primer [ContentError] de la cadena, sin fiarse de que acabe. */
 internal fun contentError(e: Throwable?): ContentError? = generateSequence(e) { it.cause }.take(16).filterIsInstance<ContentError>().firstOrNull()
@@ -59,14 +66,7 @@ class ContentDataSource(private val reader: ContentReader) : BaseDataSource(fals
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (left == 0L) return C.RESULT_END_OF_INPUT
-        val n = try {
-            reader.read(at, buffer, offset, minOf(length.toLong(), left).toInt())
-        } catch (e: InterruptedIOException) {
-            // Salta a otro punto: no es un fallo.
-            throw e
-        } catch (e: Exception) {
-            throw ContentError(e)
-        }
+        val n = reader.play(at, buffer, offset, minOf(length.toLong(), left).toInt())
         if (n < 0) return C.RESULT_END_OF_INPUT
         at += n
         left -= n
@@ -142,13 +142,14 @@ class MediaPlayback(context: Context, reader: ContentReader, private val video: 
     init {
         // Ni siquiera los errores: podrían llevar datos del archivo.
         Log.setLogLevel(Log.LOG_LEVEL_OFF)
-        val source = ProgressiveMediaSource.Factory(DataSource.Factory { ContentDataSource(reader) }, DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true))
+        val source = ProgressiveMediaSource.Factory(DataSource.Factory { ContentDataSource(reader) }, Containers)
             // De los cortes se ocupa ContentReader.
             .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(0) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo) = C.TIME_UNSET
             })
         player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true), source)
             // Todo en memoria de la app: acotado aunque el vídeo tenga mucho caudal.
+            // Una muestra suelta puede pasarse del tope, y de eso se ocupa [Containers].
             .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes(BUFFER).setPrioritizeTimeOverSizeThresholds(false).build())
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -159,6 +160,9 @@ class MediaPlayback(context: Context, reader: ContentReader, private val video: 
             // Sin métricas al sistema.
             .setUsePlatformDiagnostics(false)
             .build()
+        // Ni subtítulos ni metadatos: no se enseñan, y son más que interpretar.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).setTrackTypeDisabled(C.TRACK_TYPE_METADATA, true).build()
         player.addListener(events)
         player.setMediaItem(MediaItem.fromUri(Uri.parse("fd:content")), start)
         player.prepare()

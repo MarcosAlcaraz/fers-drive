@@ -118,9 +118,11 @@ Es la pantalla por defecto. Se apaga en Ajustes → «Explorador nativo», por d
 Fotos, vídeo, audio, PDF y texto a pantalla completa, sin la página del servidor (`explorer/Viewer.kt`, `viewer/`, `ui/ViewerScreen.kt`). Se desliza de un archivo a otro en el orden de la lista. Vive con el explorador: girar no lo cierra; bloquear la app, cambiar de cuenta o perder la sesión, sí, y borra sus claves.
 
 - **Contenido**: se abre como una descarga, con la versión vigente y las mismas comprobaciones. Fotos y texto se bajan enteros a memoria. Vídeo y PDF se leen por rangos con `ContentReader`: bloques de 1 MiB (4 si el archivo usa trozos mayores), 8 MiB en memoria y ningún byte sin comprobar. Nada en claro en disco.
-- **Proceso aislado** (`DecoderService`): decodifica imágenes y PDF sin permisos ni claves, uno por archivo, y muere con él. La app comprueba las medidas de lo que devuelve, y lo mata a los 20 segundos. Antes de Android 10 solo puede haber uno, así que se espera a que muera el anterior.
+- **Proceso aislado** (`DecoderService`): decodifica imágenes y PDF sin permisos ni claves, uno por archivo, y muere con él. La app comprueba las medidas de lo que devuelve, y lo mata si la hace esperar 20 segundos, sin contar la red. Antes de Android 10 solo puede haber uno: hasta que consta que murió el anterior no se abre otro archivo.
 - **PDF**: `PdfRenderer` lee un descriptor de `openProxyFileDescriptor`, respaldado por `ContentReader`. La política de AOSP permite que un proceso aislado lo lea (Android 8 a 16); si un fabricante lo impidiera, se vería «está dañado o este dispositivo no sabe mostrarlo».
 - **Vídeo y audio**: Media3 ExoPlayer, solo el reproductor, con un `DataSource` propio. Sin caché, sin métricas y con sus registros apagados. Los formatos dependen de los códecs del teléfono.
+- **Riesgo residual del vídeo y el audio**: sus contenedores (MP4, MKV, Ogg…) se analizan dentro de la app, que tiene claves, y no en el proceso aislado. Es código Java con topes de memoria y de vueltas (`viewer/Containers.kt`), y los códecs van en el proceso de Android, pero un archivo preparado aún podría gastar memoria o CPU de la app. Conviene mantener Media3 al día.
+- **Permiso retirado**: el visor cierra el archivo en cuanto la app se entera, al sincronizar o si el servidor niega una lectura. Un servidor malicioso puede ocultárselo.
 - **Topes**: imagen de 32 MiB, 50 megapíxeles y 30 000 px de lado; PDF de 64 MiB; texto de 1 MiB. Un SVG solo enseña su vista previa cifrada, si la tiene. Las animaciones necesitan Android 9.
 - **Texto**: UTF-8, UTF-16 o Windows-1252; nunca se interpreta como HTML ni Markdown.
 
@@ -234,9 +236,12 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - vídeo: uno grande, saltar a la mitad, pantalla completa, girar, atrás, sonido solo, uno no admitido, y con «Impedir capturas» una captura sale negra. Cortar la wifi: sigue al volver, o avisa y «Reintentar» continúa donde iba;
     - audio: que ceda ante una llamada u otra app y pause al desconectar los auriculares;
     - texto con acentos en varias codificaciones, código, un `.html` con `<script>` (se ve el código), seleccionar entre líneas y «Copiar todo»;
-    - bloquear la app y cambiar de cuenta con un vídeo sonando: se calla, y al volver se ve la lista;
+    - bloquear la app y cambiar de cuenta con un vídeo sonando: se calla, y al volver se ve la lista. Lo mismo con la red muy lenta, justo al abrirlo: sin tirones;
+    - dejar de compartir desde otra cuenta un vídeo que se está viendo: se para en la siguiente sincronización;
     - desde el visor: descargar, abrir con, enviar, destacar, renombrar y tirar (pasa al siguiente, y «Deshacer»);
-    - deslizar deprisa por 50 fotos: `adb shell ps -A | grep decoder` acaba con uno o ninguno, y la memoria no crece sin fin;
+    - deslizar deprisa por 50 fotos: `adb shell ps -A | grep decoder` acaba con uno o ninguno, y la memoria no crece sin fin. En Android 8 y 9, además, que todas acaben abriéndose, sin quedarse en un error que «Reintentar» no quite;
+    - con la red muy lenta, una foto de 20 MB que tarde más de 20 segundos en bajar: se abre;
+    - pasar deprisa las páginas de un PDF pesado: las que quedan a la vista salen sin esperar a todas las anteriores;
     - modo avión: la ficha dice que no hay conexión, y al volver la red se abre;
     - TalkBack: nombre al pasar de archivo, acciones «Acercar» y «Alejar», páginas del PDF, controles del vídeo que no se esconden; texto grande e inglés.
 16. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.

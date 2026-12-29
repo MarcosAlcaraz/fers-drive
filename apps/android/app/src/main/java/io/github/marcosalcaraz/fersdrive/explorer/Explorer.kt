@@ -956,10 +956,9 @@ class Explorer(
         val sort = _ui.value.sort
         listing?.cancel()
         listing = scope.launch {
-            if (place == Section.SEARCH) {
-                find(t, _ui.value.query)
-                return@launch refreshViewer(t)
-            }
+            // Lo primero: si se retiró el permiso de lo que se está viendo, no espera a que se lea la carpeta.
+            refreshViewer(t)
+            if (place == Section.SEARCH) return@launch find(t, _ui.value.query)
             val nodes = withContext(work) { if (open(t, place) == null) nodesOf(t, place) else emptyList() }
             val pending = withContext(work) { nodes.filter { t.peekName(it) == NodeName.Pending } }
             if (pending.size > BATCH) show(place, withContext(work) { read(t, place, sort, nodes) })
@@ -976,7 +975,6 @@ class Explorer(
             }
             show(place, withContext(work) { read(t, place, sort) })
             saveFloors(t)
-            refreshViewer(t)
         }
     }
 
@@ -1238,7 +1236,7 @@ class Explorer(
         if (DerivativeKind.THUMB in v.derivatives) {
             image = withContext(io) { host.loadThumb(v.id) }?.let { open(it) }
             if (image == null) {
-                val sealed = withContext(io) { api.derivative(v.id, DerivativeKind.THUMB) }
+                val sealed = api.derivative(v.id, DerivativeKind.THUMB).let { cuttable(io, it::cancel, it::read) }
                 image = open(sealed)
                 if (image != null) withContext(io) { host.saveThumb(v.id, sealed) }
             }

@@ -15,7 +15,9 @@ import android.os.ProxyFileDescriptorCallback
 import android.os.RemoteException
 import android.os.storage.StorageManager
 import android.system.ErrnoException
+import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,26 +27,17 @@ import io.github.marcosalcaraz.fersdrive.explorer.Decoder
 import io.github.marcosalcaraz.fersdrive.explorer.FileSink
 import io.github.marcosalcaraz.fersdrive.explorer.PdfPages
 import io.github.marcosalcaraz.fersdrive.explorer.Picture
-import io.github.marcosalcaraz.fersdrive.explorer.WriteError
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.EmptyCoroutineContext
 
 /** Imagen en memoria de la app; si es animada, [play] la va cambiando. */
-class BitmapPicture internal constructor(first: Bitmap, private val head: Head, private val frames: DecoderInput?) : Picture {
-    override val width get() = head.width
-    override val height get() = head.height
+class BitmapPicture internal constructor(first: Bitmap, private val frames: Frames?, private val kill: () -> Unit) : Picture {
+    override val width = first.width
+    override val height = first.height
     override val animated get() = frames != null
     var bitmap by mutableStateOf(first)
         private set
@@ -60,10 +53,10 @@ class BitmapPicture internal constructor(first: Bitmap, private val head: Head, 
                 val next = if (spare.size < 2) Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) else spare.removeFirst()
                 try {
                     // Entero o nada: cancelar a mitad de un fotograma descolocaría los siguientes.
-                    if (!withContext(Dispatchers.IO) { frames.next(head, next.put(head)) }) return
+                    if (!withContext(Dispatchers.IO) { frames.next(next.put(width)) }) return
                 } catch (_: DecodeError) {
-                    // Se queda en el último.
-                    return
+                    // Se queda en el último, y a un proceso que no cumple no se le espera más.
+                    return kill()
                 }
                 spare += bitmap
                 bitmap = next
@@ -72,74 +65,125 @@ class BitmapPicture internal constructor(first: Bitmap, private val head: Head, 
     }
 }
 
-private fun Bitmap.put(h: Head) = { y: Int, rows: Int, colors: IntArray -> setPixels(colors, 0, h.width, 0, y, h.width, rows) }
+private fun Bitmap.put(width: Int) = { y: Int, rows: Int, colors: IntArray -> setPixels(colors, 0, width, 0, y, width, rows) }
+
+private class End(private val pipe: ParcelFileDescriptor, write: Boolean) : PipeEnd {
+    private val poll = StructPollfd().apply {
+        fd = pipe.fileDescriptor
+        events = (if (write) OsConstants.POLLOUT else OsConstants.POLLIN).toShort()
+    }
+
+    private fun <T> system(block: () -> T): T = try {
+        block()
+    } catch (e: ErrnoException) {
+        throw IOException(e)
+    }
+
+    override fun ready(ms: Int) = system {
+        try {
+            Os.poll(arrayOf(poll), ms) > 0
+        } catch (e: ErrnoException) {
+            if (e.errno != OsConstants.EINTR) throw e
+            false
+        }
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int) = system { Os.read(pipe.fileDescriptor, b, off, len) }.let { if (it == 0) -1 else it }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        var at = off
+        while (at < off + len) at += system { Os.write(pipe.fileDescriptor, b, at, off + len - at) }
+    }
+
+    override fun close() = pipe.close()
+}
 
 /**
  * [Decoder] en el proceso de [DecoderService], uno nuevo por archivo. [edge] y [pixels]: lo mayor que se pide
- * de vuelta. Desde el hilo principal; la espera va en otros.
+ * de vuelta. Su vida la lleva [DecoderSession]; aquí queda lo que es de Android. Desde el hilo principal; la
+ * espera va en otros.
  */
 class IsolatedDecoder(private val context: Context, private val edge: Int, private val pixels: Int) : Decoder {
-    private var service: CompletableDeferred<IBinder>? = null
-    @Volatile private var closed = false
-    @Volatile private var expired = false
-
-    /** La animación en marcha. */
-    private var frames: InputStream? = null
-
     private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (closed) kill(binder) else service?.complete(binder)
-        }
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) = session.connected(binder)
         override fun onServiceDisconnected(name: ComponentName) = Unit
-        override fun onNullBinding(name: ComponentName) = gone()
-        override fun onBindingDied(name: ComponentName) = gone()
-        private fun gone() {
-            service?.completeExceptionally(DecodeError("gone"))
+        override fun onNullBinding(name: ComponentName) = session.gone()
+        override fun onBindingDied(name: ComponentName) = session.gone()
+    }
+
+    private val host: DecoderHost<IBinder> = object : DecoderHost<IBinder> {
+        override fun bind(): Boolean {
+            val intent = Intent(context, DecoderService::class.java)
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, "v${counter.incrementAndGet()}", context.mainExecutor, connection)
+            } else context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        }
+
+        override fun unbind() = context.unbindService(connection)
+
+        override fun kill(b: IBinder, dead: () -> Unit) {
+            try {
+                b.linkToDeath(dead, 0)
+                transact(b, DecoderWire.KILL) {}
+            } catch (_: RemoteException) {
+                // Solo si ya murió.
+                if (!b.isBinderAlive) dead()
+            }
+        }
+
+        override fun send(b: IBinder, request: Request): Pipes {
+            val (input, output) = ParcelFileDescriptor.createPipe()
+            var body: Array<ParcelFileDescriptor>? = null
+            var sent = false
+            try {
+                if (request is Request.Image) body = ParcelFileDescriptor.createPipe()
+                transact(b, request.code) { p ->
+                    when (request) {
+                        is Request.Image -> {
+                            p.writeFileDescriptor(body!![0].fileDescriptor)
+                            p.writeFileDescriptor(output.fileDescriptor)
+                            p.writeInt(request.size)
+                            p.writeInt(if (request.derivative) 1 else 0)
+                            p.writeInt(edge)
+                            p.writeInt(pixels)
+                        }
+                        is Request.Pdf -> {
+                            p.writeFileDescriptor((request.file as ParcelFileDescriptor).fileDescriptor)
+                            p.writeFileDescriptor(output.fileDescriptor)
+                        }
+                        is Request.Page -> {
+                            p.writeFileDescriptor(output.fileDescriptor)
+                            p.writeInt(request.index)
+                            p.writeInt(request.width)
+                            p.writeInt(edge)
+                            p.writeInt(minOf(pixels, PAGE_PIXELS))
+                        }
+                    }
+                }
+                sent = true
+                return Pipes(End(input, write = false), body?.let { End(it[1], write = true) })
+            } catch (_: RemoteException) {
+                throw DecodeError("gone")
+            } finally {
+                // Con los extremos del otro abiertos aquí, si muere no nos enteraríamos.
+                output.close()
+                body?.get(0)?.close()
+                if (!sent) {
+                    input.close()
+                    body?.get(1)?.close()
+                }
+            }
         }
     }
 
-    private suspend fun service(): IBinder {
-        if (closed) throw DecodeError("gone")
-        val s = service ?: CompletableDeferred<IBinder>().also {
-            service = it
-            // Antes de Android 10 no se puede pedir otro proceso: hay que esperar a que muera el del archivo anterior.
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) withTimeoutOrNull(DEATH_MS) { dying?.await() }
-            if (closed) throw DecodeError("gone")
-            bind()
-        }
-        return withTimeoutOrNull(BIND_MS) { s.await() } ?: throw DecodeError("gone")
-    }
+    private val session: DecoderSession<IBinder> = DecoderSession(host, if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) dying else null, Dispatchers.IO)
 
-    private fun bind() {
-        val intent = Intent(context, DecoderService::class.java)
-        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, "v${counter.incrementAndGet()}", context.mainExecutor, connection)
-        } else context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        if (!ok) service?.completeExceptionally(DecodeError("gone"))
-    }
+    override fun close() = session.close()
 
-    override fun close() {
-        if (closed) return
-        closed = true
-        // Puede estar leyéndose: acaba enseguida, porque el otro lado muere ahora.
-        frames?.let { Dispatchers.IO.dispatch(EmptyCoroutineContext) { synchronized(it) { it.close() } } }
-        val s = service ?: return
-        // Sin nadie conectado Android también acaba con un proceso aislado, aunque este no atienda.
-        context.unbindService(connection)
-        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-        if (s.isCompleted && s.getCompletionExceptionOrNull() == null) kill(s.getCompleted())
-        else s.completeExceptionally(DecodeError("gone"))
-    }
-
-    private fun kill(binder: IBinder) {
-        val dead = CompletableDeferred<Unit>()
-        dying = dead
-        try {
-            binder.linkToDeath({ dead.complete(Unit) }, 0)
-            transact(binder, DecoderWire.KILL) {}
-        } catch (_: RemoteException) {
-            dead.complete(Unit)
-        }
+    private val Request.code get() = when (this) {
+        is Request.Image -> DecoderWire.IMAGE
+        is Request.Pdf -> DecoderWire.PDF
+        is Request.Page -> DecoderWire.PAGE
     }
 
     private fun transact(binder: IBinder, code: Int, args: (Parcel) -> Unit) {
@@ -153,118 +197,25 @@ class IsolatedDecoder(private val context: Context, private val edge: Int, priva
         }
     }
 
-    /** Pide algo y lee la respuesta con [read]. Lo que se pase de [ms] se mata. */
-    private suspend fun <T> ask(code: Int, args: (Parcel, ParcelFileDescriptor) -> Unit, before: suspend () -> Unit = {}, read: (DecoderInput) -> T): T {
-        val binder = service()
-        val (input, output) = ParcelFileDescriptor.createPipe()
-        val stream = ParcelFileDescriptor.AutoCloseInputStream(input)
-        var keep = false
-        try {
-            try {
-                transact(binder, code) { args(it, output) }
-            } catch (_: RemoteException) {
-                throw DecodeError("gone")
-            } finally {
-                output.close()
-            }
-            before()
-            // La lectura no se puede cancelar: acaba porque llega o porque el otro lado muere. Aunque ya nadie
-            // la espere, el plazo sigue contando.
-            return withContext(NonCancellable) {
-                val watch = launch {
-                    delay(TIMEOUT_MS)
-                    expired = true
-                    close()
-                }
-                try {
-                    val answer = withContext(Dispatchers.IO) { read(DecoderInput(stream)) }
-                    if ((answer as? Picture)?.animated == true && !closed) {
-                        keep = true
-                        frames = stream
-                    }
-                    answer
-                } finally {
-                    watch.cancel()
-                }
-            }
-        } catch (e: DecodeError) {
-            throw if (expired) DecodeError("timeout") else e
-        } catch (_: OutOfMemoryError) {
-            throw DecodeError("too_large")
-        } finally {
-            if (!keep) stream.close()
+    private suspend fun picture(request: Request, fill: suspend (FileSink) -> Unit = {}): Picture =
+        session.picture(request, edge, pixels, fill) { head, input, frames ->
+            val image = Bitmap.createBitmap(head.width, head.height, Bitmap.Config.ARGB_8888)
+            input.pixels(head, image.put(head.width))
+            BitmapPicture(image, frames, ::close)
         }
-    }
 
-    private fun picture(input: DecoderInput): Picture {
-        val head = input.head(edge, pixels)
-        val image = Bitmap.createBitmap(head.width, head.height, Bitmap.Config.ARGB_8888)
-        input.pixels(head, image.put(head))
-        return BitmapPicture(image, head, input.takeIf { head.animated })
-    }
-
-    override suspend fun image(size: Int, derivative: Boolean, fill: suspend (FileSink) -> Unit): Picture {
-        val (input, output) = ParcelFileDescriptor.createPipe()
-        val sink = PipeSink(ParcelFileDescriptor.AutoCloseOutputStream(output))
-        try {
-            return ask(
-                DecoderWire.IMAGE,
-                { p, out ->
-                    p.writeFileDescriptor(input.fileDescriptor)
-                    p.writeFileDescriptor(out.fileDescriptor)
-                    p.writeInt(size)
-                    p.writeInt(if (derivative) 1 else 0)
-                    p.writeInt(edge)
-                    p.writeInt(pixels)
-                },
-                before = {
-                    // Con este extremo abierto, si el otro proceso muere no nos enteraríamos al escribir.
-                    input.close()
-                    fill(sink)
-                },
-                read = ::picture,
-            )
-        } finally {
-            input.close()
-            sink.abort()
-        }
-    }
+    override suspend fun image(size: Int, derivative: Boolean, fill: suspend (FileSink) -> Unit) = picture(Request.Image(size, derivative), fill)
 
     override suspend fun pdf(reader: ContentReader): PdfPages {
-        val file = withContext(Dispatchers.IO) { proxy(reader) }
-        val (count, width, height) = file.use {
-            checked(reader) {
-                ask(
-                    DecoderWire.PDF,
-                    { p, out ->
-                        p.writeFileDescriptor(it.fileDescriptor)
-                        p.writeFileDescriptor(out.fileDescriptor)
-                    },
-                    read = DecoderInput::pdf,
-                )
-            }
-        }
+        val file = owned(Dispatchers.IO, ParcelFileDescriptor::close) { proxy(reader) }
+        val (count, width, height) = file.use { checked(reader) { session.ask(Request.Pdf(it)) { input, _ -> input.pdf() } } }
         return object : PdfPages {
             override val count = minOf(count, MAX_PAGES)
             override val ratio = width.toFloat() / height
 
             /** De una en una: mientras se desplaza deprisa, las que ya no se ven ni se piden. */
             private val turn = Mutex()
-            override suspend fun page(index: Int, width: Int) = turn.withLock {
-                checked(reader) {
-                    ask(
-                        DecoderWire.PAGE,
-                        { p, out ->
-                            p.writeFileDescriptor(out.fileDescriptor)
-                            p.writeInt(index)
-                            p.writeInt(width)
-                            p.writeInt(edge)
-                            p.writeInt(minOf(pixels, PAGE_PIXELS))
-                        },
-                        read = ::picture,
-                    )
-                }
-            }
+            override suspend fun page(index: Int, width: Int) = turn.withLock { checked(reader) { picture(Request.Page(index, width)) } }
         }
     }
 
@@ -282,6 +233,7 @@ class IsolatedDecoder(private val context: Context, private val edge: Int, priva
     /**
      * Descriptor que lee de [reader] bajo demanda: nada en claro en disco. La política SELinux de AOSP deja a
      * todo dominio de app, también al aislado, leer un `app_fuse_file` que recibe ya abierto (`app.te`).
+     * Su hilo acaba en `onRelease`, cuando se han cerrado este descriptor y el que recibió el otro proceso.
      */
     private fun proxy(reader: ContentReader): ParcelFileDescriptor {
         val thread = HandlerThread("fd-pdf").apply { start() }
@@ -295,7 +247,7 @@ class IsolatedDecoder(private val context: Context, private val edge: Int, priva
                         var n = 0
                         try {
                             while (n < size) {
-                                val r = reader.read(offset + n, data, n, size - n)
+                                val r = session.network.during { reader.read(offset + n, data, n, size - n) }
                                 if (r < 0) break
                                 n += r
                             }
@@ -319,39 +271,13 @@ class IsolatedDecoder(private val context: Context, private val edge: Int, priva
         }
     }
 
-    /** Hacia el otro proceso; sin `commit`, no decodifica nada. */
-    private class PipeSink(private val pipe: OutputStream) : FileSink {
-        override fun open() = object : OutputStream() {
-            override fun write(b: Int) = pipe.write(b)
-            override fun write(b: ByteArray, off: Int, len: Int) = pipe.write(b, off, len)
-        }
-
-        override fun commit() = try {
-            pipe.write(DecoderWire.COMMIT)
-            pipe.close()
-        } catch (e: IOException) {
-            throw WriteError(e)
-        }
-
-        override fun abort() {
-            try {
-                pipe.close()
-            } catch (_: IOException) {
-            }
-        }
-    }
-
     private companion object {
-        /** Tope de la web para decodificar o pintar. */
-        const val TIMEOUT_MS = 20_000L
-        const val BIND_MS = 10_000L
-        const val DEATH_MS = 2_000L
         const val MAX_PAGES = 10_000
         const val PAGE_PIXELS = 8_000_000
 
         val counter = AtomicInteger()
 
-        /** El último proceso al que se pidió que muriera. */
-        @Volatile var dying: CompletableDeferred<Unit>? = null
+        /** Común a todos: en Android 8 y 9 comparten proceso si el anterior no ha muerto. */
+        val dying = Dying(DecoderSession.DEATH_MS)
     }
 }

@@ -234,7 +234,12 @@ class FakeDrive : DriveTransport {
     fun derivativeOf(file: Id, kind: DerivativeKind): ByteArray? =
         derivatives[versionOf(file) to kind.name.lowercase()]?.let { Derivatives.open(cvkOf(file), versions.getValue(file).id("blobId"), kind, it) }
 
-    override fun get(path: String, max: Int): ByteArray {
+    override fun get(path: String, max: Int) = object : GetCall {
+        override fun read() = derivative(path, max)
+        override fun cancel() = Unit
+    }
+
+    private fun derivative(path: String, max: Int): ByteArray {
         calls += path
         if (offline) throw IOException("offline")
         if (revoked) throw LoginError("unauthorized", status = 401)
@@ -547,10 +552,24 @@ class FakeDrive : DriveTransport {
     val asked = ArrayList<LongRange>()
     var onRange: (ByteArray, Long, Long) -> ByteArray = { data, from, to -> data.copyOfRange(from.toInt(), to.toInt() + 1) }
 
+    /** Las respuestas no llegan hasta que las cortan. */
+    @Volatile var stuck: java.util.concurrent.CountDownLatch? = null
+    val stuckStarted = java.util.concurrent.CountDownLatch(1)
+
     override fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse {
         asked += from..to
         if (offline) throw IOException("offline")
         if (revoked) throw LoginError("unauthorized", status = 401)
+        stuck?.let { cut ->
+            return object : BlobResponse {
+                override val input: InputStream get() {
+                    stuckStarted.countDown()
+                    cut.await(20, java.util.concurrent.TimeUnit.SECONDS)
+                    throw IOException("cut")
+                }
+                override fun close() = cut.countDown()
+            }
+        }
         val body = onRange(blobs.getValue(version), from, to)
         return object : BlobResponse {
             override val input: InputStream = body.inputStream()
@@ -585,10 +604,12 @@ class FakePlayback(val reader: ContentReader, val video: Boolean, val start: Lon
     override var position = start
     var resumed = 0
     var released = false
+    var onRelease: () -> Unit = {}
     override fun resume() {
         resumed++
     }
     override fun release() {
+        if (!released) onRelease()
         released = true
     }
 }

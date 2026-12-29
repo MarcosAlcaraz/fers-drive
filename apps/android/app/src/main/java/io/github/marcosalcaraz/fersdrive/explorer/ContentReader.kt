@@ -12,6 +12,8 @@ import io.github.marcosalcaraz.fersdrive.crypto.planRange
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Una versión ya abierta, leída por cualquier parte: pide rangos cifrados y solo entrega bytes de trozos
@@ -26,7 +28,9 @@ class ContentReader(
     private val cipherSize: Long,
     /** Tamaño real, de los metadatos. */
     val size: Long,
-    private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    pause: ((Long) -> Unit)? = null,
+    /** El servidor ya no lo da (sesión o permiso), desde el hilo que leía: lo que quede en búferes no debe seguir. */
+    private val denied: (LoginError) -> Unit = {},
     /** Bytes cifrados `[from, to]`, ambos incluidos. */
     private val request: (from: Long, to: Long) -> BlobResponse,
 ) {
@@ -51,6 +55,10 @@ class ContentReader(
     @Volatile private var response: BlobResponse? = null
     private var ahead = 1
     @Volatile private var closed = false
+    private val ended = CountDownLatch(1)
+
+    /** Entre intentos; cancelar la acaba. */
+    private val pause: (Long) -> Unit = pause ?: { ended.await(it, TimeUnit.MILLISECONDS) }
 
     /** El último fallo; lo que dependa de esa lectura no es de fiar. */
     @Volatile var failure: Exception? = null
@@ -77,8 +85,10 @@ class ContentReader(
         } catch (e: Exception) {
             drop()
             // Cerrar o saltar a otro sitio no es un fallo del archivo.
-            if (e !is Cancelled && e !is InterruptedIOException) failure = e
-            throw if (closed) Cancelled() else e
+            if (closed) throw Cancelled()
+            if (e !is Cancelled && !e.interrupted) failure = e
+            if (e is LoginError && e.denied) denied(e)
+            throw e
         }
         val from = (at - (index shl blockLog2)).toInt()
         val n = minOf(length, block.size - from)
@@ -115,6 +125,7 @@ class ContentReader(
             if (Thread.interrupted()) throw InterruptedIOException()
             try {
                 val r = response ?: request(from + got, until - 1).also {
+                    // Todavía no conecta: así `cancel` siempre tiene qué cortar.
                     response = it
                     next = from + got
                     end = until
@@ -126,11 +137,8 @@ class ContentReader(
                 next += n
                 retries = 0
                 if (next >= end) drop()
-            } catch (e: InterruptedIOException) {
-                // Un plazo agotado es un corte; una interrupción, no.
-                if (e !is java.net.SocketTimeoutException) throw e
-                retry(++retries, e)
             } catch (e: IOException) {
+                if (e.interrupted) throw e
                 retry(++retries, e)
             } catch (e: LoginError) {
                 // 429: el servidor tiene el cupo de transferencias lleno.
@@ -157,9 +165,15 @@ class ContentReader(
         response = null
     }
 
-    /** Desde cualquier hilo y sin esperar: corta la lectura en curso y no deja empezar otra. */
-    fun cancel() {
+    /** Desde cualquier hilo y al momento: ya no entrega nada más. */
+    fun stop() {
         closed = true
+        ended.countDown()
+    }
+
+    /** Además corta la lectura en curso, también si aún está conectando. Toca la red. */
+    fun cancel() {
+        stop()
         response?.close()
     }
 
@@ -175,6 +189,8 @@ class ContentReader(
     }
 
     internal companion object {
+        /** No es que falle: es que ya no se puede ver. */
+        val LoginError.denied get() = status == 401 || status == 403 || status == 404
         const val BLOCK_LOG2 = 20
         const val CACHE = 8 shl 20
 

@@ -3,8 +3,12 @@ package io.github.marcosalcaraz.fersdrive.explorer
 import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
+import io.github.marcosalcaraz.fersdrive.viewer.play
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -16,6 +20,10 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -200,6 +208,113 @@ class ViewerTest : WriteTestBase() {
         e.close()
         pass(5)
         assertTrue(host.playbacks.last().released && closed(host.playbacks.last().reader))
+    }
+
+    @Test fun `un plazo agotado tambien se recupera donde iba`() = runTest {
+        val f = drive.file(Ids.root, "a.mp4", ByteArray(10_000))
+        val e = opened()
+        val v = view(e, f)
+        val p = host.playbacks.single()
+        p.position = 7000
+        val drop = drive.onRange
+        drive.onRange = { _, _, _ -> throw java.net.SocketTimeoutException() }
+        val late = ContentReader(io.github.marcosalcaraz.fersdrive.crypto.ContentKeys(ByteArray(32), Ids.blob, 12), drive.blobs.getValue(drive.versionOf(f)).size.toLong(), 10_000, pause = {}) { a, b -> drive.range(drive.versionOf(f), a, b, 0) }
+        val error = assertThrows(io.github.marcosalcaraz.fersdrive.viewer.ContentError::class.java) { late.play(0, ByteArray(1), 0, 1) }
+        drive.onRange = drop
+        p.listener.interrupted(io.github.marcosalcaraz.fersdrive.viewer.contentError(RuntimeException(error))!!.cause)
+        pass(5)
+        assertEquals(1, p.resumed)
+        assertEquals(7000, p.position)
+        assertTrue(v.now.shown is Shown.Media && !p.released)
+        e.close()
+    }
+
+    @Test fun `al cerrar se corta la lectura antes de soltar el reproductor`() {
+        val f = drive.file(Ids.root, "a.mp4", ByteArray(10_000))
+        host.remember()
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val scope = kotlinx.coroutines.CoroutineScope(main.asCoroutineDispatcher() + kotlinx.coroutines.Job())
+        fun <T> onMain(block: () -> T): T = main.submit(java.util.concurrent.Callable(block)).get(20, TimeUnit.SECONDS)
+        fun until(what: () -> Boolean) {
+            val end = System.nanoTime() + 10_000_000_000
+            while (!onMain(what)) {
+                assertTrue("no llega", System.nanoTime() < end)
+                Thread.sleep(10)
+            }
+        }
+        try {
+            val e = onMain { Explorer(host, "full", drive, scope, Dispatchers.IO, Dispatchers.IO.limitedParallelism(1)).also { it.open() } }
+            until { e.ui.value.rows.isNotEmpty() && e.ui.value.synced }
+            onMain { e.view(e.ui.value.rows.first { it.id == f }) }
+            until { host.playbacks.isNotEmpty() }
+            val p = host.playbacks.single()
+            // El servidor acepta la petición y no contesta nunca.
+            drive.stuck = CountDownLatch(1)
+            val loading = thread { runCatching { p.reader.read(0, ByteArray(1), 0, 1) } }
+            assertTrue(drive.stuckStarted.await(5, TimeUnit.SECONDS))
+            var waited = true
+            // Como soltar ExoPlayer: espera a su hilo de carga.
+            p.onRelease = {
+                loading.join(5000)
+                waited = loading.isAlive
+            }
+            onMain { e.closeViewer() }
+            assertFalse("se esperó a una lectura sin cortar", waited)
+            assertTrue(p.released)
+            until { closed(p.reader) }
+            onMain { e.close() }
+        } finally {
+            scope.cancel()
+            main.shutdown()
+        }
+    }
+
+    // --- Permiso retirado ------------------------------------------------------------------
+
+    @Test fun `si dejan de compartirlo se cierra al enterarse`() = runTest {
+        val ana = drive.Person(Ids.user2, "ana")
+        val team = drive.folder(ana.root, "Equipo")
+        val video = drive.file(team, "a.mp4", ByteArray(10_000))
+        drive.illustrate(video, webp(), DerivativeKind.PREVIEW)
+        drive.accept(ana)
+        val s = drive.share(ana, team)
+        val e = opened()
+        e.openSection(Section.SHARED)
+        settle()
+        e.openFolder(team)
+        settle()
+        val v = view(e, video)
+        val p = host.playbacks.single()
+        assertTrue(v.now.shown is Shown.Media && v.now.poster != null && !closed(p.reader))
+        // Sigue sonando con lo que ya tiene: ninguna lectura falla.
+        drive.shares.remove(s.id)
+        e.pull()
+        settle()
+        assertNull(e.viewer.value)
+        assertTrue(p.released && closed(p.reader) && host.decoders.all { it.closed })
+        assertTrue(v.now.poster == null && v.now.shown is Shown.Loading)
+        e.close()
+    }
+
+    @Test fun `un error de permiso al leer para la reproduccion sin gastar el bufer`() = runTest {
+        val f = drive.file(Ids.root, "a.mp4", ByteArray(10_000))
+        drive.illustrate(f, webp(), DerivativeKind.PREVIEW)
+        val e = opened()
+        val v = view(e, f)
+        val p = host.playbacks.single()
+        assertNotNull(v.now.poster)
+        drive.onRange = { _, _, _ -> throw io.github.marcosalcaraz.fersdrive.login.LoginError("not_found", status = 404) }
+        // El reproductor aún no dice nada: tiene segundos de sobra en su búfer.
+        runCatching { p.reader.read(0, ByteArray(1), 0, 1) }
+        settle()
+        assertEquals("not_found", v.code)
+        assertNull(v.now.poster)
+        assertTrue(p.released && closed(p.reader))
+        // Lo que falle después por haberlo cerrado no cambia el motivo.
+        p.listener.interrupted(Cancelled())
+        settle()
+        assertEquals("not_found", v.code)
+        e.close()
     }
 
     @Test fun `un trozo alterado para el video sin insistir`() = runTest {

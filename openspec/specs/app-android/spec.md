@@ -588,18 +588,40 @@ El visor MUST abrir el contenido por el mismo camino que las descargas: versión
 - **THEN** la app lo rechaza
 
 ### Requirement: Cierre del visor
-Al bloquearse la app, cambiar de cuenta o perderse la sesión, el visor MUST cerrarse, dejar de sonar y borrar sus claves y lo descifrado. La opción «Impedir capturas» MUST aplicarse también a la superficie del vídeo.
+Al bloquearse la app, cambiar de cuenta o perderse la sesión, el visor MUST cerrarse, dejar de sonar y borrar sus claves y lo descifrado, aunque el servidor no conteste. Lo mismo MUST hacer con un archivo en cuanto sepa que ya no tiene permiso para verlo. La opción «Impedir capturas» MUST aplicarse también a la superficie del vídeo.
 
 #### Scenario: Bloqueo durante un vídeo
 - **WHEN** la app se bloquea mientras suena un vídeo
 - **THEN** deja de sonar, y al desbloquear se ve la lista
 
+#### Scenario: Dejan de compartirlo
+- **WHEN** alguien deja de compartir un vídeo que se está viendo y la app sincroniza
+- **THEN** el vídeo se para y se cierra, aunque aún tuviera segundos en el búfer
+
 ### Requirement: Decodificación aislada
-Las imágenes y los PDF MUST decodificarse en un proceso sin permisos, distinto para cada archivo en Android 10 o posterior, que no recibe claves y muere al dejar de ver el archivo. La app MUST comprobar las medidas que devuelve antes de reservar memoria y MUST matarlo si tarda más de 20 segundos. Un fallo de ese proceso MUST NOT cerrar la app.
+Las imágenes y los PDF MUST decodificarse en un proceso sin permisos, distinto para cada archivo en Android 10 o posterior, que no recibe claves y muere al dejar de ver el archivo. La app MUST comprobar las medidas que devuelve antes de reservar memoria. Un fallo de ese proceso MUST NOT cerrar la app.
+
+#### Scenario: Medidas que no se pidieron
+- **WHEN** el proceso contesta con una imagen mayor de lo pedido
+- **THEN** la app la rechaza sin reservar memoria para ella
+
+### Requirement: Plazos del proceso que decodifica
+La app MUST matar el proceso si la hace esperar más de 20 segundos, lea, conteste o anime; la espera a la red MUST NOT contar. En Android 8 y 9 MUST NOT mandarle un archivo sin que conste que murió el proceso del anterior. Cerrar el visor MUST NOT esperar a ese proceso.
 
 #### Scenario: Archivo que cuelga el decodificador
 - **WHEN** un PDF preparado no termina de pintarse
 - **THEN** a los 20 segundos el visor lo dice y ofrece otras formas de abrirlo, y la app sigue funcionando
+
+#### Scenario: Páginas que dejan de verse
+- **WHEN** el usuario pasa deprisa por un PDF lento
+- **THEN** las páginas que ya no se ven no hacen esperar a las que sí, salvo la que ya se estuviera pintando
+
+### Requirement: Contenedores de vídeo y audio acotados
+La app SHALL analizar solo los contenedores de los formatos que abre el visor. MUST limitar la memoria del búfer, de los índices y de cada muestra, y cortar los que no avancen. Un archivo que se pase MUST verse como no admitido, sin bloquear ni cerrar la app.
+
+#### Scenario: Índice gigante
+- **WHEN** un vídeo preparado declara un índice o una muestra de cientos de megabytes
+- **THEN** el visor dice que no se puede reproducir y la app sigue funcionando
 
 ### Requirement: Fotos en el visor
 El visor SHALL mostrar primero la vista previa cifrada y después el original, con su orientación y ampliación de hasta 8 veces, y las animaciones donde Android las decodifique. MUST aplicar los topes de la web (32 MiB, 50 megapíxeles, 30 000 px de lado) antes de reservar memoria. Si el original no se puede mostrar, SHALL quedarse en la vista previa y decirlo. Un SVG MUST NOT decodificarse nunca.

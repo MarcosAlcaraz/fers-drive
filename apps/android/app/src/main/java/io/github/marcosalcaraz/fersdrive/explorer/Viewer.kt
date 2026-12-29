@@ -4,6 +4,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.CryptoError
 import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.memzero
+import io.github.marcosalcaraz.fersdrive.explorer.ContentReader.Companion.denied
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -162,11 +163,17 @@ class Viewer internal constructor(
         var playback: Playback? = null
         @Volatile var stream: BlobStream? = null
         val recovery = Recovery()
+
+        /** Ya se ve otra cosa. */
         var over = false
+
+        /** Ya no tiene nada abierto: porque [over], o porque falló y se enseña el motivo. */
+        var stopped = false
+            private set
         private var decoder: Decoder? = null
 
         fun decoder(): Decoder {
-            if (over) throw CancellationException()
+            if (stopped) throw CancellationException()
             return decoder ?: host.decoder().also { decoder = it }
         }
 
@@ -177,22 +184,26 @@ class Viewer internal constructor(
 
         fun close() {
             over = true
-            job?.cancel()
             stop()
         }
 
         /** Suelta claves, proceso y reproductor; de este queda la posición. */
         fun stop() {
+            if (stopped) return
+            stopped = true
+            job?.cancel()
             renewing?.cancel()
-            playback?.release()
-            dropDecoder()
             val s = stream
             val r = reader
+            // Primero la lectura: el reproductor y el decodificador pueden estar esperándola.
+            r?.stop()
             // Cortar una conexión toca la red.
             if (s != null || r != null) outer.launch(link.io) {
                 s?.cancel()
                 r?.close()
             }
+            playback?.release()
+            dropDecoder()
         }
     }
 
@@ -269,14 +280,16 @@ class Viewer internal constructor(
     }
 
     private fun show(s: Session, shown: Shown) {
-        if (!s.over) _ui.update { it.copy(shown = shown) }
+        if (!s.stopped) _ui.update { it.copy(shown = shown) }
     }
 
     private fun fail(s: Session, e: Exception) {
-        if (e is CancellationException || s.over) return
+        if (e is CancellationException || s.stopped) return
         s.stop()
         val code = codeOf(e) ?: return link.lost()
-        show(s, Shown.None(code))
+        // Sin permiso no queda ni la vista previa.
+        val lost = e is TreeError || e is LoginError && (e.denied || e.code == "not_found")
+        _ui.update { it.copy(shown = Shown.None(code), poster = if (lost) null else it.poster) }
     }
 
     /** null: la sesión ya no vale. */
@@ -339,7 +352,11 @@ class Viewer internal constructor(
     private fun reader(s: Session, o: Opened): ContentReader {
         val v = o.version
         return try {
-            ContentReader(o.keys, v.cipherSize, o.meta.size) { from, to -> link.api.range(v.id, from, to, v.cipherSize) }
+            ContentReader(
+                o.keys, v.cipherSize, o.meta.size,
+                // Sin esperar a que el reproductor gaste lo que ya tiene.
+                denied = { e -> scope.launch { fail(s, e) } },
+            ) { from, to -> link.api.range(v.id, from, to, v.cipherSize) }
         } catch (e: CryptoError) {
             o.close()
             throw e
@@ -363,7 +380,7 @@ class Viewer internal constructor(
         val v = o.version
         if (DerivativeKind.PREVIEW !in v.derivatives) return null
         return try {
-            val sealed = withContext(link.io) { link.api.derivative(v.id, DerivativeKind.PREVIEW) }
+            val sealed = link.api.derivative(v.id, DerivativeKind.PREVIEW).let { cuttable(link.io, it::cancel, it::read) }
             val image = withContext(link.work) {
                 link.tree.openVersion(o.node, v) { cvk, _ -> Derivatives.open(cvk, v.blobId, DerivativeKind.PREVIEW, sealed) }
             } ?: return null
@@ -373,7 +390,7 @@ class Viewer internal constructor(
                     sink.commit()
                 }
             }
-            if (!s.over) _ui.update { it.copy(poster = p) }
+            if (!s.stopped) _ui.update { it.copy(poster = p) }
             p
         } catch (e: CancellationException) {
             throw e
@@ -420,7 +437,7 @@ class Viewer internal constructor(
 
     private inner class Listener(private val s: Session) : Playback.Listener {
         override fun interrupted(e: Exception) {
-            if (s.over) return
+            if (s.stopped) return
             val p = s.playback
             // Lo alterado no mejora repitiéndolo, y sin permiso no se insiste.
             val passing = e is IOException || e is LoginError && (e.status >= 500 || e.status == 429)
@@ -429,7 +446,7 @@ class Viewer internal constructor(
                 try {
                     // Que se siga pudiendo abrir. La versión no cambia: sigue la que se estaba viendo.
                     link.openContent(s.row.id).close()
-                    if (!s.over) p.resume()
+                    if (!s.stopped) p.resume()
                 } catch (e: Exception) {
                     fail(s, e)
                 }

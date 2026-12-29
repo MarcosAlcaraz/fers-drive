@@ -19,6 +19,10 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.annotation.RequiresApi
 import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
 import io.github.marcosalcaraz.fersdrive.explorer.DecodeError
@@ -63,7 +67,8 @@ class DecoderService : Service() {
                     val width = data.readInt()
                     val edge = data.readInt()
                     val pixels = data.readInt()
-                    answer(out) { page(index, width, edge, pixels, it) }
+                    // Se dejó de ver mientras esperaba su turno: no se pinta para nadie.
+                    answer(out) { if (!abandoned(out)) page(index, width, edge, pixels, it) }
                 }
                 DecoderWire.KILL -> Process.killProcess(Process.myPid())
                 else -> return super.onTransact(code, data, reply, flags)
@@ -88,6 +93,18 @@ class DecoderService : Service() {
             }
         } catch (_: IOException) {
             // Ya no hay quien lo lea.
+        }
+    }
+
+    private fun abandoned(out: ParcelFileDescriptor): Boolean {
+        val poll = StructPollfd().apply {
+            fd = out.fileDescriptor
+            events = OsConstants.POLLOUT.toShort()
+        }
+        return try {
+            Os.poll(arrayOf(poll), 0) > 0 && poll.revents.toInt() and OsConstants.POLLERR != 0
+        } catch (_: ErrnoException) {
+            false
         }
     }
 
@@ -178,7 +195,7 @@ class DecoderService : Service() {
             image.draw(canvas)
             write(frame, out)
             if (next == 0L) return out.more(false)
-            SystemClock.sleep((next - SystemClock.uptimeMillis()).coerceIn(MIN_FRAME_MS, MAX_FRAME_MS))
+            SystemClock.sleep((next - SystemClock.uptimeMillis()).coerceIn(MIN_FRAME_MS, DecoderWire.MAX_FRAME_MS))
             out.more(true)
         }
     }
@@ -211,7 +228,6 @@ class DecoderService : Service() {
     private companion object {
         const val FRAME_EDGE = 1024
         const val MIN_FRAME_MS = 16L
-        const val MAX_FRAME_MS = 60_000L
     }
 }
 

@@ -21,6 +21,9 @@ internal object DecoderWire {
 
     const val OK = 1
 
+    /** Lo más que se espera entre dos fotogramas. */
+    const val MAX_FRAME_MS = 60_000L
+
     /** Detrás del archivo, cuando ya está entero y comprobado. */
     const val COMMIT = 0x5a
 
@@ -51,7 +54,7 @@ internal object DecoderWire {
 internal class Head(val width: Int, val height: Int, val animated: Boolean)
 
 /** Lado de la app. */
-internal class DecoderInput(private val input: InputStream) {
+internal class DecoderInput(input: InputStream) {
     private val data = DataInputStream(input.buffered(1 shl 16))
 
     /** El proceso murió o lo mataron. */
@@ -86,8 +89,8 @@ internal class DecoderInput(private val input: InputStream) {
         return t
     }
 
-    /** Copia el siguiente fotograma con [put], si lo hay. Quien cierre la tubería espera a que acabe. */
-    fun next(h: Head, put: (y: Int, rows: Int, colors: IntArray) -> Unit): Boolean = synchronized(input) { more().also { if (it) pixels(h, put) } }
+    /** Copia el siguiente fotograma con [put], si lo hay. */
+    fun next(h: Head, put: (y: Int, rows: Int, colors: IntArray) -> Unit): Boolean = more().also { if (it) pixels(h, put) }
 
     private fun more(): Boolean = reading { data.readUnsignedByte() == DecoderWire.OK }
 

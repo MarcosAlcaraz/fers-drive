@@ -7,6 +7,8 @@ import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.crypto.encryptStream
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.login.LoginError
+import io.github.marcosalcaraz.fersdrive.viewer.ContentError
+import io.github.marcosalcaraz.fersdrive.viewer.play
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -164,6 +167,74 @@ class ContentReaderTest : CryptoTestBase() {
         assertNotNull(error)
         assertNull("cerrarlo no es un fallo", r.failure)
         assertTrue(pauses.isEmpty())
+    }
+
+    /** Una respuesta que no llega hasta que la cortan. */
+    private inner class Silent(val waiting: CountDownLatch = CountDownLatch(1), val cut: CountDownLatch = CountDownLatch(1)) : BlobResponse {
+        override val input: InputStream get() {
+            waiting.countDown()
+            cut.await(10, TimeUnit.SECONDS)
+            throw IOException("cerrado")
+        }
+        override fun close() = cut.countDown()
+    }
+
+    @Test fun `cerrar corta tambien mientras conecta y borra las claves`() {
+        val blob = seal()
+        val keys = ContentKeys(cvk, Ids.blob, 16)
+        val silent = Silent()
+        val r = ContentReader(keys, blob.size.toLong(), plain.size.toLong(), pauses::add) { _, _ -> silent }
+        val reading = thread { runCatching { r.read(0, ByteArray(1), 0, 1) } }
+        assertTrue(silent.waiting.await(5, TimeUnit.SECONDS))
+        val closing = thread { r.close() }
+        closing.join(3000)
+        assertFalse("esperando a que conecte", closing.isAlive)
+        reading.join(3000)
+        assertFalse(reading.isAlive)
+        assertThrows(Exception::class.java) { encryptStream(keys, ByteArray(10).inputStream(), ByteArrayOutputStream()) }
+        assertNull(r.failure)
+    }
+
+    @Test fun `cerrar no espera a la pausa entre intentos`() {
+        val blob = seal()
+        val asked = CountDownLatch(3)
+        // Las dos primeras pausas son de 1 y 2 segundos; la tercera, de 4.
+        val r = ContentReader(ContentKeys(cvk, Ids.blob, 16), blob.size.toLong(), plain.size.toLong()) { _, _ ->
+            asked.countDown()
+            throw IOException("sin red")
+        }
+        val t = thread { runCatching { r.read(0, ByteArray(1), 0, 1) } }
+        assertTrue(asked.await(10, TimeUnit.SECONDS))
+        val from = System.nanoTime()
+        r.close()
+        t.join(5000)
+        assertFalse(t.isAlive)
+        assertTrue((System.nanoTime() - from) / 1_000_000 < 2000)
+    }
+
+    @Test fun `un plazo agotado es un fallo y no una cancelacion`() {
+        val late = reader(seal()) { _, _ -> throw SocketTimeoutException("timeout") }
+        // El reproductor lo recibe como un corte del que recuperarse.
+        val e = assertThrows(ContentError::class.java) { late.play(0, ByteArray(1), 0, 1) }
+        assertTrue(e.cause is SocketTimeoutException)
+        assertEquals(1 + ContentReader.MAX_RETRIES, asked.size)
+        assertTrue("una página pintada así está incompleta", late.failure is SocketTimeoutException)
+        val left = reader(seal())
+        Thread.currentThread().interrupt()
+        val i = assertThrows(InterruptedIOException::class.java) { left.play(0, ByteArray(1), 0, 1) }
+        assertFalse(i is SocketTimeoutException)
+        Thread.interrupted()
+        assertNull(left.failure)
+    }
+
+    @Test fun `avisa en cuanto el servidor lo niega, y solo entonces`() {
+        for ((status, told) in listOf(401 to true, 403 to true, 404 to true, 500 to false)) {
+            val blob = seal()
+            val seen = ArrayList<Int>()
+            val r = ContentReader(ContentKeys(cvk, Ids.blob, 16), blob.size.toLong(), plain.size.toLong(), pauses::add, { seen += it.status }) { _, _ -> throw LoginError("x", status = status) }
+            assertThrows(LoginError::class.java) { r.read(0, ByteArray(1), 0, 1) }
+            assertEquals("$status", if (told) listOf(status) else emptyList(), seen)
+        }
     }
 
     @Test fun `saltar a otro punto no es un fallo`() {
