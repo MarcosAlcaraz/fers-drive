@@ -62,6 +62,7 @@ export const outgoingShareSchema = z.object({
   keyEpoch: z.number().int(),
   granteeKeyVersion: z.number().int(),
   sealedKey: z.string(),
+  signature: z.string(),
   grantee: publicIdentitySchema,
   createdAt: z.string(),
 });

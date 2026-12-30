@@ -58,6 +58,7 @@ vi.mock('../crypto/instance', () => ({
         return { counter: v.c, prefs: v.p };
       }
       if (op === 'rotateSubtree') return rotateSubtree(args);
+      if (op === 'resignGrant') return { signature: new Uint8Array([5]) };
       if (op === 'openRootKey' || op === 'unwrapNodeKey' || op === 'openGrant')
         return { nk: `nk-${op}` };
       if (op === 'rewrapNodeKey') return { wrappedKey: new Uint8Array([9, 9]) };
@@ -202,6 +203,30 @@ describe('DriveStore y un servidor malicioso', () => {
     });
     await expect(store.rotate('mia')).rejects.toMatchObject({ code: 'contact_unknown' });
     expect(rotateSubtree).not.toHaveBeenCalled();
+  });
+
+  it('cambiar el rol: la firma vigente va al worker y un sobre de otra epoch no se firma', async () => {
+    const store = setup();
+    await store.sync();
+    await store.keyring.pin(alicia, 'fp-alicia', false);
+    const share = {
+      id: 's1',
+      nodeId: 'mia',
+      role: 'reader' as const,
+      keyEpoch: 0,
+      granteeKeyVersion: 1,
+      sealedKey: 'AA',
+      signature: 'BB',
+      grantee: alicia,
+      createdAt: '',
+    };
+    await store.changeRole(share, 'editor');
+    expect(calls).toContain('PATCH /api/shares/s1');
+    calls.length = 0;
+    await expect(store.changeRole({ ...share, keyEpoch: 1 }, 'editor')).rejects.toMatchObject({
+      code: 'rotation_stale',
+    });
+    expect(calls).not.toContain('PATCH /api/shares/s1');
   });
 
   it('A1: una rotación pendiente que no pidió esta cuenta no se hace sola', async () => {

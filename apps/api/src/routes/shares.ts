@@ -45,6 +45,7 @@ function outgoingToWire(share: ShareRow, grantee: PublicIdentityRow): OutgoingSh
     keyEpoch: share.keyEpoch,
     granteeKeyVersion: share.granteeKeyVersion,
     sealedKey: b(share.sealedKey),
+    signature: b(share.signature),
     grantee: identityToWire(grantee),
     createdAt: share.createdAt.toISOString(),
   };

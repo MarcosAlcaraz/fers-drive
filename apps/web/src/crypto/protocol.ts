@@ -370,18 +370,23 @@ export interface CryptoOps {
     };
     result: { sealed: Uint8Array; signature: Uint8Array };
   };
-  /** Firma de nuevo un grant existente (cambio de rol) sobre el mismo sobre. */
-  signGrant: {
+  /**
+   * Cambio de rol: comprueba que la firma vigente es la propia, sobre este mismo sobre y el rol
+   * anterior, y solo entonces firma el nuevo. Sin eso, el servidor podría hacer firmar una NK suya.
+   */
+  resignGrant: {
     args: {
       grantId: string;
       nodeId: string;
       granteeId: string;
       role: 'reader' | 'editor';
+      newRole: 'reader' | 'editor';
       epoch: number;
       granteeKeyVersion: number;
       /** `pk_enc` del destinatario para la que se selló (va en la firma). */
       recipientPkEnc: Uint8Array;
       sealed: Uint8Array;
+      signature: Uint8Array;
     };
     result: { signature: Uint8Array };
   };

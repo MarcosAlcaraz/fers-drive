@@ -1600,22 +1600,27 @@ export class DriveStore {
 
   /**
    * Cambia el rol (firma nueva sobre el mismo sobre). Bajar a lector no exige rotar. Las claves del
-   * destinatario deben seguir siendo las fijadas (la firma cubre su `pk_enc`).
+   * destinatario deben seguir siendo las fijadas (la firma cubre su `pk_enc`). El sobre lo sirve el
+   * servidor: debe ser de la epoch vigente y llevar ya la firma propia.
    */
   async changeRole(share: OutgoingShare, role: ShareRole): Promise<void> {
     const trust = await this.keyring.check(share.grantee);
     if (trust.status !== 'pinned' && trust.status !== 'verified') {
       throw coded('contact_key_changed');
     }
-    const { signature } = await getCrypto().call('signGrant', {
+    await this.assertEpochFloors(share.nodeId);
+    if (share.keyEpoch !== this.nodes.get(share.nodeId)?.keyEpoch) throw coded('rotation_stale');
+    const { signature } = await getCrypto().call('resignGrant', {
       grantId: share.id,
       nodeId: share.nodeId,
       granteeId: share.grantee.id,
-      role,
+      role: share.role,
+      newRole: role,
       epoch: share.keyEpoch,
       granteeKeyVersion: share.granteeKeyVersion,
       recipientPkEnc: fromBase64Url(share.grantee.pkEnc),
       sealed: fromBase64Url(share.sealedKey),
+      signature: fromBase64Url(share.signature),
     });
     await api('PATCH', `/api/shares/${share.id}`, {
       role,
@@ -2398,6 +2403,11 @@ export class DriveStore {
       }
       // Ni desde un estado revertido (la cadena y el propio nodo, D-032).
       await this.assertEpochFloors(nodeId);
+      // Tampoco los de dentro: una carpeta ya rotada por su cuenta no vuelve a su clave de antes.
+      for (const n of plan.nodes) {
+        const floor = Math.max(this.keyring.epochFloor(n.id), this.epochMarks.node(n.id));
+        if (n.keyEpoch < floor) throw coded('key_rollback');
+      }
       for (const s of plan.shares) {
         const trust = await this.keyring.check(s.grantee).catch(() => null);
         // Nunca se sella nada para alguien que no está fijado en mi llavero.
