@@ -126,7 +126,7 @@ private const val SPOKEN_MS = 15_000L
 
 /** Siempre oscuro, como los visores de fotos, sea cual sea el tema. */
 @Composable
-internal fun ViewerScreen(actions: Actions, viewer: Viewer, edit: EditState) = FersDriveTheme(dark = true) {
+internal fun ViewerScreen(actions: Actions, viewer: Viewer, edit: EditState) = FersDriveColors(dark = true) {
     val ui by viewer.ui.collectAsState()
     val thumbs by actions.explorer.thumbs.collectAsState()
     val pager = rememberPagerState(ui.index) { ui.items.size }

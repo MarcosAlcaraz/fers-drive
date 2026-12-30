@@ -232,11 +232,17 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         withContext(Dispatchers.Main) { releaseUnused() }
     }
 
-    /** Tras restaurar un respaldo del servidor: olvida suelos y contadores de todas las cuentas. */
-    fun forgetFloors() {
-        live.keys.toList().forEach { close(it, keepFloors = false) }
+    /** Borra las copias de una cuenta. El explorador abierto no las rehace: vuelven al abrirlo otra vez. */
+    suspend fun clearCopies(id: String) {
+        copies.forget(id)
+        withContext(vaultIo) { copies.purge(id) }
+    }
+
+    /** Tras restaurar un respaldo del servidor: olvida los suelos y contadores de una cuenta. */
+    fun forgetFloors(id: String) {
+        close(id, keepFloors = false)
         controller.scope.launch {
-            withContext(vaultIo) { floors.retain(emptySet()) }
+            withContext(vaultIo) { floors.delete(id) }
             controller.toast(controller.app.getString(R.string.explorer_forgotten))
             ensure()
         }

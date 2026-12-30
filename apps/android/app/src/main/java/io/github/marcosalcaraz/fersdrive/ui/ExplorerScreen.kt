@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -306,9 +305,9 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     DrawerItem(R.drawable.ic_clock, R.string.explorer_recent, ui.place == Section.RECENT) { go(Section.RECENT) }
                     DrawerItem(R.drawable.ic_star, R.string.explorer_starred, ui.place == Section.STARRED) { go(Section.STARRED) }
                     DrawerItem(R.drawable.ic_trash_2, R.string.explorer_trash, ui.place == Section.TRASH) { go(Section.TRASH) }
-                    DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings, web = true) {
+                    DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings) {
                         close()
-                        actions.web("/settings")
+                        actions.controller.showAccountSettings()
                     }
                     StorageMeter(actions) { go(Section.TRASH) }
                 }
@@ -513,6 +512,7 @@ private fun Banners(actions: Actions, ui: ExplorerUi) {
         "keyring_fork" -> R.string.explorer_keyring_fork
         else -> R.string.explorer_keyring_unreadable
     }
+    AccountNotices(actions.controller, actions.accountId)
     keyring?.let { Banner(stringResource(it)) }
     if (ui.state == FolderState.READY && ui.rows.any { it.name == NodeName.Rollback }) Banner(stringResource(R.string.explorer_rollback))
     if (ui.floorsUnsaved) Banner(stringResource(R.string.explorer_floors_unsaved))
@@ -960,7 +960,7 @@ internal fun kindOf(row: FileRow, meta: FileMeta?): FileKind =
     if (row.kind != FileKind.GENERIC || meta?.mime == null) row.kind else FileKind.of(false, null, meta.mime)
 
 @Composable
-internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = isSystemInDarkTheme()) {
+internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = LocalDark.current) {
     val style = STYLES.getValue(kind)
     Icon(painterResource(style.icon), null, Modifier.size(size.dp), tint = if (dark) style.dark else style.light)
 }

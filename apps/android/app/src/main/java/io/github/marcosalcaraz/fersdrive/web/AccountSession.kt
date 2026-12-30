@@ -28,6 +28,7 @@ import io.github.marcosalcaraz.fersdrive.AppController
 import io.github.marcosalcaraz.fersdrive.BuildConfig
 import io.github.marcosalcaraz.fersdrive.account.Account
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeHandler
+import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.core.NavigationPolicy
 import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.LoginHost
@@ -246,6 +247,40 @@ class AccountSession(
     /** Pausa lo que suene y, hasta soltarlo, nada arranca solo (ver `MediaView.tsx`). */
     fun holdMedia(hold: Boolean) {
         if (!destroyed) webView.evaluateJavascript(if (hold) HOLD_MEDIA else RELEASE_MEDIA, null)
+    }
+
+    /** Lo que la web de esta cuenta guarda en el teléfono para ver más deprisa. true: IndexedDB lo confirmó. */
+    suspend fun clearWebCopies(user: Id): Boolean = WebStores.run(WebStores.clearCopies(user), ::evaluate)
+
+    /** La web las tiene también en memoria: se recarga, salvo que esté subiendo algo. */
+    suspend fun forgetWebMarks(user: Id, root: Id): Boolean = WebStores.run(WebStores.forgetMarks(user, root), ::evaluate).also {
+        if (it && !destroyed && !uploading) webView.reload()
+    }
+
+    private suspend fun evaluate(script: String): String? = suspendCancellableCoroutine { done ->
+        if (destroyed) done.resume(null) else webView.evaluateJavascript(script) { if (done.isActive) done.resume(it) }
+    }
+
+    private var ending = false
+
+    /**
+     * Sesión terminada: cambia la página por una vacía de la app, en el mismo origen, y borra desde ella las
+     * claves que guardó la web. No depende de que el servidor responda ni de su código; de paso, la página
+     * anterior y lo que tuviera en memoria desaparecen. Después abre la web, que pide entrar.
+     */
+    suspend fun endSession() {
+        if (destroyed || ending) return
+        ending = true
+        try {
+            webView.stopLoading()
+            webView.loadDataWithBaseURL(account.origin + "/", WebStores.BLANK, "text/html", "utf-8", null)
+            val cleared = WebStores.awaitBlank(::evaluate) && WebStores.run(WebStores.CLEAR_KEYS, ::evaluate)
+            // Si falla, todo lo del origen: se pierden también sus preferencias, pero no quedan claves.
+            if (!cleared) controller.clearWebStorage(account)
+        } finally {
+            ending = false
+        }
+        openPage("/")
     }
 
     fun destroy() {

@@ -142,7 +142,9 @@ class AccountFlowTest : CryptoTestBase() {
         toKey(LoginMode.SETUP)
         confirm()
         assertEquals(LoginUi.Step.TOTP_SETUP, step())
-        assertEquals("ABCDEFGH", login.ui?.totp?.secret)
+        assertEquals("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", login.ui?.totp?.secret)
+        // La dirección es la de la app, no la que mandó el servidor.
+        assertTrue(login.ui!!.totp!!.uri, Regex("otpauth://totp/[^/?&#]+:[a-z0-9._-]+\\?issuer=[^&]+&secret=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&algorithm=SHA1&digits=6&period=30").matches(login.ui!!.totp!!.uri))
         assertTrue(sent("/api/auth/setup").isEmpty())
         login.submitTotpSetup("000000", null)
         run()
@@ -495,7 +497,7 @@ class AccountFlowTest : CryptoTestBase() {
     fun `la clave mostrada no aparece en el estado, y se confirma como en la web`() {
         val key = ShownKey(RecoveryKey.format(ByteArray(16) { it.toByte() }), "ana", "Mi nube ñ")
         assertFalse(LoginUi(key = key).toString().contains(key.display))
-        assertFalse(LoginUi(totp = TotpSecret("ABCD", "otpauth://x")).toString().contains("ABCD"))
+        assertFalse(LoginUi(totp = TotpSecret.of("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "Nube", "ana")).toString().contains("ABCD"))
         val group = key.display.split('-')[key.index + 1]
         assertTrue(key.confirms(" ${group.lowercase().chunked(2).joinToString("-")} "))
         assertEquals("0110", ShownKey.normalizeGroup("o.i_l O"))

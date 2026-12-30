@@ -17,6 +17,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -30,7 +32,6 @@ import io.github.marcosalcaraz.fersdrive.ui.MainScreen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity(), ActivityHost {
@@ -79,13 +80,14 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         })
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(app.settingsState, app.logins) { s, logins ->
-                    // Alta, configuración y recuperación: claves y secretos a la vista de principio a fin.
-                    s to logins.values.any { it.mode != LoginMode.LOGIN }
-                }.distinctUntilChanged().collect { (s, secrets) ->
+                combine(app.settingsState, app.logins, app.screen, app.secrets.shown) { s, logins, screen, _ ->
+                    // Alta, configuración, recuperación y ajustes de la cuenta: claves y secretos a la vista.
+                    s to (screen == Screen.ACCOUNT || logins.values.any { it.mode != LoginMode.LOGIN })
+                }.collect { (s, secrets) ->
                     // Antes de Android 13 no hay forma de quitar solo la miniatura de Recientes:
                     // con el bloqueo activo se usa FLAG_SECURE (también impide capturas).
-                    val secure = secrets || app.secureWindow(s)
+                    // `shown`, el de ahora: el que llega aquí puede ser anterior a abrirse la pantalla.
+                    val secure = secrets || app.secrets.shown.value > 0 || app.secureWindow(s)
                     if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     // Con el bloqueo activo, la miniatura de Recientes no enseña contenido.
@@ -93,7 +95,10 @@ class MainActivity : AppCompatActivity(), ActivityHost {
                 }
             }
         }
-        setContent { FersDriveTheme { MainScreen(app, ::authenticate) } }
+        setContent {
+            val settings by app.settingsState.collectAsState()
+            FersDriveTheme(settings.theme) { MainScreen(app, ::authenticate) }
+        }
         // Un intent de compartir solo se procesa una vez (no al recrear la actividad).
         // Desde Recientes, Android repite el intent original: no se vuelve a subir.
         val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
@@ -233,6 +238,14 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         permissionResult = deferred
         askPermission.launch(permission)
         return deferred.await()
+    }
+
+    override fun protectWindow() = window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+    /** Sin el foco, Android no deja mirar el portapapeles. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) app.clipboard.onFocus()
     }
 
     override fun startActivitySafely(intent: Intent): Boolean = try {

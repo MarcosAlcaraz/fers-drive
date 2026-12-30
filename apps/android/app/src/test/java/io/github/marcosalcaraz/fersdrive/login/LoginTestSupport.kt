@@ -69,7 +69,7 @@ class FakeServer(private val totp: Boolean = false, private val user: Id = Ids.u
                     """{"kind":"$link","expiresAt":"x","notice":{"version":7,"es":"Aviso","en":"Notice"},"totpRequired":$totpRequired""" +
                         (if (link == "setup") ""","username":"admin","userId":"$user"}""" else "}"),
                 )
-                "/api/auth/setup/totp" -> ok("""{"secret":"ABCDEFGH","uri":"otpauth://totp/x?secret=ABCDEFGH"}""")
+                "/api/auth/setup/totp" -> ok("""{"secret":"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567","uri":"otpauth://totp/x?secret=OTRO&digits=8"}""")
                 "/api/auth/register", "/api/auth/setup", "/api/auth/recover/finish" -> complete(jar, body)
                 "/api/auth/recover/start" -> {
                     val keys = RecoveryKey.deriveKeys(rk)
