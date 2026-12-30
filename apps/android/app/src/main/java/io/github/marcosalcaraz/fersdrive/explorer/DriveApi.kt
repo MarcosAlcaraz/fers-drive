@@ -6,7 +6,6 @@ import io.github.marcosalcaraz.fersdrive.crypto.DerivativeKind
 import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.HEADER_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.Id
-import io.github.marcosalcaraz.fersdrive.crypto.KEY_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.MAX_SAFE_INTEGER
 import io.github.marcosalcaraz.fersdrive.login.FixedCookies
 import io.github.marcosalcaraz.fersdrive.login.LoginApi
@@ -27,8 +26,10 @@ import java.time.DateTimeException
 import java.time.Instant
 import java.util.Locale
 
-/** Cómo está envuelta la NK de un nodo; [OTHER] nunca se abre. */
-enum class WrapKind { MASTER, PARENT, SEALED, OTHER }
+typealias WrapKind = io.github.marcosalcaraz.fersdrive.crypto.WrapKind
+
+/** Recibido por una solicitud o importado, sin aceptar: su NK no la envuelve la carpeta. */
+val WrapKind.sealed get() = this == WrapKind.SEALED_REQUEST || this == WrapKind.SEALED_IMPORT
 
 /** Un nodo tal como lo sirve `/api/sync`, con tamaños ya acotados. Nada de esto es de fiar. */
 class DriveNode(
@@ -48,6 +49,8 @@ class DriveNode(
     val changeSeq: Long,
     /** De otra persona, compartido conmigo. */
     val foreign: Boolean = false,
+    /** Solicitud o importación a la que va sellada su NK. */
+    val wrapRef: Id? = null,
     /** Cuándo se tiró, según el servidor; 0 si no está en la papelera o no se sabe. */
     val trashedAt: Long = 0,
     val createdAt: Long = 0,
@@ -55,18 +58,18 @@ class DriveNode(
     /** El mismo nodo dentro de lo recibido, colgado de [parent] (null: una raíz). */
     fun received(parent: Id?) = DriveNode(
         id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, starred,
-        shared = false, trashed, updatedAt, changeSeq, foreign = true, trashedAt, createdAt,
+        shared = false, trashed, updatedAt, changeSeq, foreign = true, wrapRef, trashedAt, createdAt,
     )
 
     fun starred(on: Boolean) = DriveNode(
         id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, on, shared, trashed, updatedAt, changeSeq, foreign,
-        trashedAt, createdAt,
+        wrapRef, trashedAt, createdAt,
     )
 
     /** Mismo tramo del camino de claves: lo abierto con uno vale para el otro. */
     fun sameKeyPath(o: DriveNode): Boolean = this === o ||
         id == o.id && parent == o.parent && folder == o.folder && foreign == o.foreign && wrapKind == o.wrapKind && epoch == o.epoch &&
-        wrappedKey.contentEquals(o.wrappedKey)
+        wrapRef == o.wrapRef && wrappedKey.contentEquals(o.wrappedKey)
 
     /** El mismo en todo lo que se enseña. */
     fun same(o: DriveNode): Boolean = this === o ||
@@ -82,8 +85,8 @@ class SyncPage(
     val prefsVersion: Long,
 )
 
-/** Quien comparte algo conmigo, tal como lo presenta el servidor. */
-class Owner(val id: Id, val username: String, val pkEnc: ByteArray, val pkSign: ByteArray, val pkSig: ByteArray) {
+/** Otra persona y sus claves públicas, tal como las presenta el servidor. [keyVersion]: 0 si no la dice. */
+class Owner(val id: Id, val username: String, val pkEnc: ByteArray, val pkSign: ByteArray, val pkSig: ByteArray, val keyVersion: Long = 0) {
     fun same(o: Owner) = id == o.id && username == o.username && pkEnc.contentEquals(o.pkEnc) &&
         pkSign.contentEquals(o.pkSign) && pkSig.contentEquals(o.pkSig)
 }
@@ -221,7 +224,15 @@ internal fun checkRange(status: Int, contentRange: String?, length: Long, from: 
 }
 
 class DriveHttp(private val origin: String, private val userAgent: String, private val cookies: String) :
-    DriveTransport, LoginTransport by LoginHttp(origin, userAgent, FixedCookies(cookies), MAX_BODY) {
+    DriveTransport {
+    override val jar = FixedCookies(cookies)
+
+    /** Una rotación lleva un subárbol entero, y el servidor tarda en guardarlo. */
+    private val rotations = LoginHttp(origin, userAgent, jar, MAX_ROTATION, 120_000)
+    private val plain = LoginHttp(origin, userAgent, jar, MAX_BODY)
+
+    override fun send(method: String, path: String, json: String?): LoginResponse =
+        (if (path.endsWith("/rotation")) rotations else plain).send(method, path, json)
 
     override fun blob(version: Id, from: Long, size: Long): BlobResponse = open(version, if (from > 0) "bytes=$from-" else null) { conn ->
         val status = conn.responseCode
@@ -310,6 +321,9 @@ class DriveHttp(private val origin: String, private val userAgent: String, priva
     private companion object {
         /** Una página de 1000 nodos con los metadatos más largos que admite el servidor. */
         const val MAX_BODY = 16 * 1024 * 1024
+
+        /** Lo que admite el servidor en la otra dirección (`bodyLimit`). */
+        const val MAX_ROTATION = 32 * 1024 * 1024
     }
 }
 
@@ -350,7 +364,7 @@ data class Storage(
     }
 }
 
-class DriveApi(private val transport: DriveTransport) {
+class DriveApi(internal val transport: DriveTransport) {
     val account = LoginApi(transport)
 
     fun sync(since: Long): SyncPage = account.call("GET", "/api/sync?since=$since&limit=$PAGE") { o ->
@@ -376,21 +390,11 @@ class DriveApi(private val transport: DriveTransport) {
                 Received(
                     id = Id.parse(o.getString("id")),
                     node = Id.parse(o.getJSONObject("node").getString("id")),
-                    role = when (o.getString("role")) {
-                        "reader" -> GrantRole.READER
-                        "editor" -> GrantRole.EDITOR
-                        else -> throw LoginError("bad_response")
-                    },
+                    role = role(o),
                     epoch = o.count("keyEpoch").also { require(it <= 0xffffffffL) },
                     sealed = o.bounded("sealedKey", MAX_KEY),
                     signature = o.bounded("signature", MAX_KEY),
-                    owner = Owner(
-                        Id.parse(owner.getString("id")),
-                        owner.getString("username").also { require(it.length <= MAX_USERNAME) },
-                        owner.bounded("pkEnc", MAX_KEY),
-                        owner.bounded("pkSign", MAX_KEY),
-                        owner.bounded("pkSig", MAX_KEY),
-                    ).also { require(it.pkEnc.size == KEY_BYTES) },
+                    owner = person(owner),
                     nested = o.optBoolean("nested", false),
                 )
             }
@@ -431,6 +435,10 @@ class DriveApi(private val transport: DriveTransport) {
         if (o.optStringOrNull("encPrefs") == null) null else o.b64("encPrefs")
     }
 
+    fun keyring(): ServerPrefs = account.call("GET", "/api/me/prefs") { o ->
+        ServerPrefs(if (o.optStringOrNull("encPrefs") == null) null else o.b64("encPrefs"), o.count("version"))
+    }
+
     fun storage(): Storage = account.call("GET", "/api/me/usage") { o ->
         val used = o.count("usedBytes")
         val quota = if (o.isNull("quotaBytes")) null else o.count("quotaBytes")
@@ -454,7 +462,7 @@ class DriveApi(private val transport: DriveTransport) {
     }
 
     /** `call` espera un objeto; esto, una lista. */
-    private fun list(path: String): List<JSONObject> =
+    internal fun list(path: String): List<JSONObject> =
         account.read(transport.send("GET", path, null)) { JSONArray(it).objects() }
 
     /** Versión vigente de un archivo. */
@@ -472,7 +480,7 @@ class DriveApi(private val transport: DriveTransport) {
     /** Versiones completas de un archivo. */
     fun versionIds(node: Id): List<Id> = list("/api/nodes/$node/versions").map { read { Id.parse(it.getString("id")) } }
 
-    private fun <T> read(block: () -> T): T = try {
+    internal fun <T> read(block: () -> T): T = try {
         block()
     } catch (e: LoginError) {
         throw e
@@ -595,7 +603,7 @@ class DriveApi(private val transport: DriveTransport) {
 
     fun range(version: Id, from: Long, to: Long, size: Long): BlobResponse = transport.range(version, from, to, size)
 
-    private fun version(o: JSONObject): DriveVersion {
+    internal fun version(o: JSONObject): DriveVersion {
         require(o.getInt("formatVersion") == 1)
         return DriveVersion(
             id = Id.parse(o.getString("id")),
@@ -612,7 +620,7 @@ class DriveApi(private val transport: DriveTransport) {
         )
     }
 
-    private fun node(o: JSONObject) = DriveNode(
+    internal fun node(o: JSONObject) = DriveNode(
         id = Id.parse(o.getString("id")),
         parent = o.optStringOrNull("parentId")?.let(Id::parse),
         folder = when (o.getString("type")) {
@@ -622,12 +630,7 @@ class DriveApi(private val transport: DriveTransport) {
         },
         encMeta = o.bounded("encMeta", MAX_META),
         wrappedKey = o.bounded("wrappedKey", MAX_KEY),
-        wrapKind = when (o.getString("wrapKind")) {
-            "master" -> WrapKind.MASTER
-            "parent" -> WrapKind.PARENT
-            "sealed_request", "sealed_import" -> WrapKind.SEALED
-            else -> WrapKind.OTHER
-        },
+        wrapKind = wrapKind(o),
         epoch = o.count("keyEpoch").also { require(it <= 0xffffffffL) },
         version = o.optStringOrNull("currentVersionId")?.let(Id::parse),
         cipherBytes = o.count("cipherBytes"),
@@ -636,15 +639,16 @@ class DriveApi(private val transport: DriveTransport) {
         trashed = o.optStringOrNull("trashedAt") != null,
         updatedAt = o.instant("updatedAt"),
         changeSeq = o.count("changeSeq"),
+        wrapRef = o.optStringOrNull("wrapRef")?.let(Id::parse),
         trashedAt = o.instant("trashedAt"),
         createdAt = o.instant("createdAt"),
     )
 
     companion object {
         const val PAGE = 1000
-        private const val MAX_META = 8192
-        private const val MAX_KEY = 256
-        private const val MAX_USERNAME = 64
+        internal const val MAX_META = 8192
+        internal const val MAX_KEY = 256
+        internal const val MAX_USERNAME = 64
 
         /** De sobra para cualquier política: el servidor admite 3650 días. */
         private const val MAX_POLICY = 100_000
@@ -664,11 +668,25 @@ class DriveApi(private val transport: DriveTransport) {
 
 private val DerivativeKind.path get() = name.lowercase(Locale.ROOT)
 
-private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 
-private fun JSONObject.count(key: String): Long = getLong(key).also { require(it in 0..MAX_SAFE_INTEGER) }
+internal fun JSONObject.count(key: String): Long = getLong(key).also { require(it in 0..MAX_SAFE_INTEGER) }
 
-private fun JSONObject.bounded(key: String, max: Int): ByteArray = b64(key).also { require(it.size <= max) }
+internal fun JSONObject.bounded(key: String, max: Int): ByteArray = b64(key).also { require(it.size <= max) }
+
+internal fun wrapKind(o: JSONObject): WrapKind = when (o.getString("wrapKind")) {
+    "master" -> WrapKind.MASTER
+    "parent" -> WrapKind.PARENT
+    "sealed_request" -> WrapKind.SEALED_REQUEST
+    "sealed_import" -> WrapKind.SEALED_IMPORT
+    else -> WrapKind.OTHER
+}
+
+internal fun role(o: JSONObject): GrantRole = when (o.getString("role")) {
+    "reader" -> GrantRole.READER
+    "editor" -> GrantRole.EDITOR
+    else -> throw LoginError("bad_response")
+}
 
 /** Milisegundos, o 0 si no hay o no es una fecha que se pueda enseñar. */
 private fun JSONObject.instant(key: String): Long = try {

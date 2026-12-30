@@ -72,6 +72,9 @@ interface ExplorerHost {
     /** El servidor ya no acepta la sesión con la que se abrió. */
     fun sessionLost()
 
+    /** El servidor de la cuenta, tal como se añadió; nunca lo que diga una respuesta. */
+    val origin: String
+
     /** «Copia de …» en el idioma de la app; desde cualquier hilo. */
     fun copyName(name: String): String
 
@@ -175,9 +178,13 @@ data class ExplorerUi(
     /** Grants recibidos de alguien sin aceptar y de alguien cuyas claves cambiaron. */
     val sharesPending: Int = 0,
     val sharesBlocked: Int = 0,
+    /** Los dueños de unos y otros, para aceptarlos. */
+    val strangers: List<Stranger> = emptyList(),
     val sharedError: String? = null,
     /** Grants que cambiaron y aún no se han vuelto a bajar, y los que no caben en el teléfono. */
     val sharesDown: Int = 0,
+    /** Las marcas contra reversiones no caben en disco: no se escribe en lo que protegen. */
+    val floorsUnsaved: Boolean = false,
     val sharesLeft: Int = 0,
 ) {
     val folder get() = (place as? Place.Folder)?.id
@@ -250,6 +257,10 @@ class Explorer(
     var rootId: Id? = null
         private set
 
+    /** Usuario de esta sesión, en cuanto se sabe; se conserva al cerrar. */
+    var userId: Id? = null
+        private set
+
     /** El primero es siempre «Mi unidad». */
     private val stack = ArrayList<Place>()
 
@@ -264,11 +275,11 @@ class Explorer(
     }
 
     /** Tiene transferencias que cerrarlo cortaría. */
-    val busy get() = running.isNotEmpty() || uploads.busy || changes.ui.value?.running == true
+    val busy get() = running.isNotEmpty() || uploads.busy || changes.ui.value?.running == true || people.busy
 
     // --- Cambios y subidas -----------------------------------------------------------------
 
-    private val link = object : DriveLink {
+    private val link: DriveLink = object : DriveLink {
         private val self = this@Explorer
         override val api get() = self.api
         override val tree get() = checkNotNull(self.tree)
@@ -280,6 +291,16 @@ class Explorer(
         override suspend fun current(node: Id, force: Boolean) = self.current(tree, node, force)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
         override suspend fun openContent(node: Id, chosen: Id?) = self.openContent(tree, node, chosen)
+        override suspend fun readKeyring() = self.readKeyring()
+        override fun keyringSaved(version: Long) {
+            keyringVersion = version
+            keyringStale = false
+        }
+        override suspend fun saveFloors() = self.saveFloors(tree)
+        override suspend fun writable(id: Id) {
+            freshen()
+            if (withContext(work) { tree.pendingOn(id) }.run { first.isNotEmpty() || second.isNotEmpty() }) changes.exclusive { rotations.ensureWritable(id) }
+        }
         override suspend fun versions(node: Id) = self.versions(tree, node)
         override fun freed() {
             self.measure()
@@ -290,7 +311,11 @@ class Explorer(
         override fun errorOf(e: Exception) = self.errorOf(e)
         override fun lost() = self.lost()
     }
-    internal val changes = Changes(link, scope, host::copyName)
+    private val keyring = Keyring(link)
+    internal val rotations: Rotations = Rotations(link, keyring)
+    internal val changes: Changes = Changes(link, rotations, keyring, scope, host::copyName)
+    private val shareOps = ShareOps(link, keyring, rotations, host.origin)
+    internal val people: Sharing = Sharing(link, shareOps, rotations, changes, scope) { _details.value?.reshare() }
     internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
     private val _viewer = MutableStateFlow<Viewer?>(null)
 
@@ -321,7 +346,7 @@ class Explorer(
         val t = tree ?: return
         if (closed || host.locked || _ui.value.step != Step.READY || ids.isEmpty()) return
         closeDetails()
-        val d = Details(link, host, scope, outer, { _ui.value.synced }, { tree, nodes -> rows(tree, nodes) }, ids, ::closeDetails)
+        val d = Details(link, host, scope, outer, { _ui.value.synced }, { tree, nodes -> rows(tree, nodes) }, shareOps::access, ids, ::closeDetails)
         _details.value = d
         scope.launch { d.refresh(t) }
         // Cuántas versiones se conservan.
@@ -333,10 +358,14 @@ class Explorer(
         _details.value = null
     }
 
-    /** Todo lo descifrado que se esté viendo; los detalles, que son nombres como los de la lista, se quedan. */
-    fun closeViewers() {
+    /**
+     * Deja de verse, o se bloquea: fuera lo que enseñara algo descifrado a pantalla completa y «Compartir». Los
+     * detalles, que son nombres como los de la lista, se quedan.
+     */
+    fun hide() {
         _details.value?.closeViewer()
         closeViewer()
+        people.hide()
     }
 
     val change get() = changes.ui
@@ -406,6 +435,8 @@ class Explorer(
         _ui.value.keyringError?.let { throw LoginError(it) }
         // Sin llavero no se conocen los suelos.
         if (keyringStale) throw IOException("keyring")
+        // Antes de escribir, lo que se haya visto hasta ahora queda en disco.
+        saveFloors(t)
         if (!old) return
         val pending = withContext(io) { api.pendingRotations() }
         withContext(work) { t.pendingRotations = pending }
@@ -526,6 +557,7 @@ class Explorer(
                     }
                     server
                 }
+                userId = server.userId
                 val found = keys
                 if (found != null) {
                     install(server, found)
@@ -564,6 +596,7 @@ class Explorer(
         if (closed) return
         hasCopy = true
         rootId = copy.rootId
+        userId = copy.userId
         stack += Place.Folder(copy.rootId)
         _ui.value = ExplorerUi(Step.READY, place = stack.last(), sort = _ui.value.sort)
         list()
@@ -627,7 +660,7 @@ class Explorer(
         }
     }
 
-    /** El árbol se queda sus copias de la MK y de la clave que abre lo recibido. */
+    /** El árbol se queda sus copias de las claves de la cuenta. */
     private suspend fun install(server: ServerKeys, keys: AccountKeys) {
         val root = server.rootId ?: throw LoginError("bad_response")
         // La copia de otro usuario u otra unidad no vale.
@@ -637,7 +670,7 @@ class Explorer(
             // Cerrado mientras tanto: `close` pudo no verlo.
             if (closed) return@withContext
             val t = tree ?: DriveTree(server.userId, root, null, EpochFloors(marks!!)).also { it.synced = false }
-            t.unlock(keys.mk, keys.skEnc, server.keyVersion)
+            t.unlock(keys.mk, keys.skEnc, server.keyVersion, keys.signSeed)
             tree = t
         }
         rootId = root
@@ -702,7 +735,7 @@ class Explorer(
                 } finally {
                     withContext(NonCancellable + work) { t.prune() }
                 }
-                if (keyringStale && loadKeyring(t, page.prefsVersion)) changedTree()
+                if (keyringStale && keyring.lock.withLock { !keyringStale || loadKeyring(t) }) changedTree()
                 if (!synced) {
                     withContext(work) { t.synced = true }
                     synced = true
@@ -717,6 +750,7 @@ class Explorer(
                 uploads.restore()
                 uploads.resumeAll("network")
                 changes.recheck()
+                people.synced()
             } catch (e: Exception) {
                 val error = errorOf(e)
                 when {
@@ -765,15 +799,16 @@ class Explorer(
     }
 
     /** true si los suelos pueden haber cambiado. Sin llavero, lo propio se sigue leyendo. */
-    private suspend fun loadKeyring(t: DriveTree, version: Long): Boolean {
+    private suspend fun loadKeyring(t: DriveTree): Boolean {
         try {
-            val blob = withContext(io) { api.prefs() }
+            val got = withContext(io) { api.keyring() }
             withContext(work) {
                 t.dropKeys()
-                t.loadKeyring(blob)
+                t.loadKeyring(got.enc, got.version)
             }
-            keyringVersion = version
+            keyringVersion = got.version
             keyringStale = false
+            keyringReads++
             _ui.value = _ui.value.copy(keyringError = null)
             return true
         } catch (e: KeyringError) {
@@ -788,6 +823,16 @@ class Explorer(
             // Se vuelve a pedir en la próxima sincronización.
         }
         return false
+    }
+
+    private var keyringReads = 0
+
+    private suspend fun readKeyring() {
+        val t = checkNotNull(tree)
+        val before = keyringReads
+        if (loadKeyring(t)) changedTree()
+        _ui.value.keyringError?.let { throw LoginError(it) }
+        if (keyringReads == before || !withContext(work) { t.floors.fresh }) throw IOException("keyring")
     }
 
     // --- Compartido conmigo ----------------------------------------------------------------
@@ -810,17 +855,22 @@ class Explorer(
         var wanted: List<Received>? = null
         try {
             val all = withContext(io) { api.received() }
-            val trust = withContext(work) { if (t.floors.fresh) all.map { t.floors.trust(it.owner) } else null }
+            val seen = withContext(work) { if (t.floors.fresh) all.map { t.floors.check(it.owner) } else null }
+            val trust = seen?.map { it.trust }
             if (trust == null) {
                 // Con un llavero que no es de fiar no se abre nada de otros. Si solo faltó la red, queda lo de antes.
                 if (_ui.value.keyringError == null) throw IOException("keyring")
                 if (sharedList?.isEmpty() != true) put(t, emptyList(), emptyList())
-                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, sharesDown = 0, sharesLeft = 0, sharedError = null)
+                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, strangers = emptyList(), sharesDown = 0, sharesLeft = 0, sharedError = null)
                 return
             }
             val trusted = all.filterIndexed { i, _ -> trust[i] == Trust.PINNED }.associateBy { it.node }.values.toList()
             wanted = trusted
-            _ui.value = _ui.value.copy(sharesPending = trust.count { it == Trust.NEW }, sharesBlocked = trust.count { it == Trust.CHANGED })
+            _ui.value = _ui.value.copy(
+                sharesPending = trust.count { it == Trust.NEW },
+                sharesBlocked = trust.count { it == Trust.CHANGED },
+                strangers = all.zip(seen).filter { it.second.trust != Trust.PINNED }.map { (g, i) -> Stranger(g.owner, i) }.distinctBy { it.owner.id to it.fingerprint },
+            )
             val before = sharedList
             val same = before != null && before.size == trusted.size && before.zip(trusted).all { (a, b) -> a.same(b) }
             if (same && !sharedDue && System.nanoTime() - sharedAt < SHARED_NANOS) return
@@ -1038,10 +1088,24 @@ class Explorer(
     }
 
     /** Las marcas siguen pendientes, para el próximo guardado, hasta que se confirma su escritura. */
-    private suspend fun saveFloors(t: DriveTree) {
-        val pending = withContext(work) { t.floors.pendingSave() } ?: return
-        if (host.saveFloors(pending.text)) withContext(work) { t.floors.saved(pending) }
+    private suspend fun saveFloors(t: DriveTree): Boolean {
+        val pending = withContext(work) { t.floors.pendingSave() } ?: return true
+        val ok = host.saveFloors(pending.text)
+        withContext(work) { if (ok) t.floors.saved(pending) else t.floors.notSaved() }
+        if (_ui.value.floorsUnsaved == ok) _ui.value = _ui.value.copy(floorsUnsaved = !ok)
+        if (ok || savingFloors?.isActive == true) return ok
+        savingFloors = scope.launch {
+            var wait = FLOORS_MS
+            while (_ui.value.floorsUnsaved) {
+                delay(wait)
+                wait = minOf(wait * 2, FLOORS_MAX_MS)
+                saveFloors(t)
+            }
+        }
+        return false
     }
+
+    private var savingFloors: Job? = null
 
     private fun nodesOf(t: DriveTree, place: Place): List<DriveNode> = when (place) {
         is Place.Folder -> t.childrenOf(place.id)
@@ -1113,6 +1177,8 @@ class Explorer(
                 version = n.version,
                 sortKey = text?.let(host::sortKey),
                 path = t.pathOf(n),
+                canShare = !n.foreign && n.parent != null && !n.trashed && n.wrapKind == WrapKind.PARENT,
+                received = !n.foreign && n.wrapKind == WrapKind.SEALED_REQUEST,
                 trashedAt = n.trashedAt.takeIf { n.trashed && it > 0 },
             )
         }
@@ -1520,6 +1586,7 @@ class Explorer(
         closed = true
         closeDetails()
         closeViewer()
+        people.close()
         uploads.close(forget)
         _selection.value = emptySet()
         _shared.value = null
@@ -1561,6 +1628,8 @@ class Explorer(
 
         /** Las menores acaban enseguida: no arrancan el servicio. */
         const val BIG_DOWNLOAD = 8L shl 20
+        private const val FLOORS_MS = 5_000L
+        private const val FLOORS_MAX_MS = 5 * 60_000L
         private const val FRESH_NANOS = 10_000_000_000L
         private const val MAX_METAS = 2000
 

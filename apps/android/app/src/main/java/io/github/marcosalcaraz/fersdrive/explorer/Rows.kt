@@ -78,6 +78,10 @@ class Row(
     internal val sortKey: Comparable<Any>?,
     /** Ver `DriveTree.pathOf`. */
     internal val path: Any?,
+    /** Se puede compartir: es mío y está aceptado. */
+    val canShare: Boolean = false,
+    /** Llegó por una solicitud y aún no se ha aceptado. */
+    val received: Boolean = false,
     /** Cuándo se tiró, si se sabe. */
     val trashedAt: Long? = null,
 ) {
@@ -87,8 +91,11 @@ class Row(
     /** La misma fila para otra versión del archivo. */
     internal fun of(v: DriveVersion) = Row(
         id, folder, name, kind, DriveApi.estimatePlainSize(v.cipherSize), updatedAt, starred, shared, parent, foreign, owner, canWrite,
-        canStructure, trashed, where, bucket, v.id, sortKey, path, trashedAt,
+        canStructure, trashed, where, bucket, v.id, sortKey, path, canShare, received, trashedAt,
     )
+
+    /** Importado desde el servidor y sin aceptar: solo la web tiene cómo aceptarlo y abrirlo. */
+    val inWeb get() = name == NodeName.Sealed && !received && !trashed
 
     /** De qué son sus metadatos exactos: nodo, camino de claves y versión. */
     val metaKey: MetaKey? = if (path != null && version != null) MetaKey(path, version) else null

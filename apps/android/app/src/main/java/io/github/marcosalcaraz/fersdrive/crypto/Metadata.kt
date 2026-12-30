@@ -83,6 +83,15 @@ fun encryptNodeMeta(nk: ByteArray, nodeId: Id, meta: NodeMeta): ByteArray =
 fun decryptNodeMeta(nk: ByteArray, nodeId: Id, encMeta: ByteArray): NodeMeta =
     withSubkey(nk, Labels.META) { NodeMeta(openObject(it, encMeta, Aad.meta(nodeId))) }
 
+/** Lo que se pueda rescatar de unos metadatos sin nombre válido, como el remitente declarado; si el sobre no abre, nada. */
+fun salvageNodeMeta(nk: ByteArray, nodeId: Id, encMeta: ByteArray): Map<String, Any?> = try {
+    withSubkey(nk, Labels.META) { openObject(it, encMeta, Aad.meta(nodeId)) }
+} catch (_: CryptoError) {
+    emptyMap()
+} catch (_: IllegalArgumentException) {
+    emptyMap()
+}
+
 fun encryptVersionMeta(cvk: ByteArray, blobId: Id, meta: VersionMeta): ByteArray =
     withSubkey(cvk, Labels.VMETA) { sealJson(it, meta.fields, Aad.vmeta(blobId)) }
 

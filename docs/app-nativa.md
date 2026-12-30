@@ -19,7 +19,7 @@ Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual
 | **1. Cifrado, inicio de sesión y desbloqueo** | 1a, 1b y 1c (abajo) | Todo lo demás |
 | **2. Explorador** | 2a, 2b y 2c (abajo): carpetas, subidas, descargas y búsqueda, el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
 | **3. Vista previa** | Fotos, vídeo, PDF y texto (hecha; falta probarla en teléfonos) | Compartir, papelera, versiones, ajustes, administración |
-| **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera y versiones (4a, hecha; falta probarla en teléfonos) y ajustes (con el cambio de contraseña) | Administración |
+| **4. Compartir y gestión** | Papelera, versiones y detalles (4a), compartir con usuarios, enlaces y solicitudes de archivos (4b) y ajustes con el cambio de contraseña (4c). Hecha; falta probarla en teléfonos | Administración |
 | **5. Administración** | Panel de administración | Solo la comprobación de Turnstile |
 | **6. Extras** | Sin conexión y copia automática de fotos | Solo la comprobación de Turnstile |
 
@@ -43,22 +43,36 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 - Usan la misma entrega única de claves que el inicio de sesión. La página web correspondiente queda de reserva.
 - La regla de contraseñas es la de la web, con su mismo código dentro de la APK.
 - El enlace de invitación se pega en «Añadir servidor».
-- **El cambio de contraseña pasa a la fase 4**, con los ajustes: ocurre con la cuenta ya abierta en la web, que tiene las claves, y una pantalla nativa suelta exigiría otro intercambio de claves que se tiraría al hacer los ajustes nativos. Mientras tanto sigue en los ajustes de la web.
+- **El cambio de contraseña pasa a la fase 4**, con los ajustes: ocurre con la cuenta ya abierta en la web, que tiene las claves, y una pantalla nativa suelta exigiría otro intercambio de claves que se tiraría al hacer los ajustes nativos. Es nativo desde 4c.
 
 ### 2. Explorador, en tres entregas
 
 | Entrega | Contenido |
 | --- | --- |
 | **2a** (hecha; falta probarla en teléfonos) | Desbloqueo nativo, sincronización del árbol propio, nombres descifrados, recorrer «Mi unidad», descargar, abrir con y enviar a otra app |
-| **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves (p. ej. mover algo fuera de una carpeta compartida) se hace en la web |
+| **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves llegó con la 4b |
 | **2c** (hecha; falta probarla en teléfonos) | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
 
-Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
+Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes de la app → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador. Cómo funciona: [android.md](android.md#explorador-nativo).
 
 ### 3. Vista previa (hecha; falta probarla en teléfonos)
 
 - Fotos, vídeo, audio, PDF y texto en un visor propio, con paso de uno a otro y las acciones del explorador. Lo demás enseña una ficha con «Abrir con…» y «Ver en la web».
 - Las imágenes y los PDF se decodifican en un proceso aislado; el vídeo, con Media3 y los códecs del teléfono. Cómo funciona: [android.md](android.md#visor-nativo).
+
+### 4a. Papelera, versiones y detalles (hecho; falta probarlo en teléfonos)
+
+- Papelera con restaurar, eliminar y vaciar; panel de detalles con las versiones de un archivo. Cómo funciona: [android.md](android.md#explorador-nativo).
+
+### 4b. Compartir y rotar claves (hecho; falta probarlo en teléfonos)
+
+- Compartir con personas, enlaces públicos y solicitudes de archivos en un diálogo propio; aceptar a quien comparte y lo recibido.
+- Rotación de claves nativa, que se retoma tras un corte y convive con la web. Cómo funciona: [android.md](android.md#compartir-y-rotar-claves).
+- Las importaciones desde USB siguen en la web hasta la fase 5.
+
+### 4c. Ajustes de la cuenta (hecho; falta probarlo en teléfonos)
+
+- Contraseña, verificación en dos pasos, clave de recuperación, sesiones, avisos de seguridad y datos del dispositivo, en pantallas propias y separados de los ajustes de la app. Un cambio de contraseña con la conexión cortada se comprueba y nunca deja la cuenta sin acceso. Cómo funciona: [android.md](android.md#ajustes-de-la-cuenta).
 
 ## Decisiones
 
@@ -87,4 +101,4 @@ La comprobación contra robots de Cloudflare solo funciona dentro de una página
 
 ## Pendiente del cifrado para fases posteriores
 
-Se añade cuando lo necesite su pantalla: contenido de miniaturas y vistas previas (fase 2 o 3; la derivación de su clave ya está), aceptar archivos recibidos y rotación de claves (fase 4), y aceptar importaciones desde USB (fase 5; abrir su clave sellada ya está).
+Se añade cuando lo necesite su pantalla: contenido de miniaturas y vistas previas (fase 2 o 3; la derivación de su clave ya está), y aceptar importaciones desde USB (fase 5; abrir su clave sellada ya está).

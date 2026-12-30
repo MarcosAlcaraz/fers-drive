@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +89,10 @@ fun LoginScreen(controller: AppController, accountId: String, ui: LoginUi) {
             Text(stringResource(R.string.login_maintenance_admin))
         }
         if (ui.expired) Text(stringResource(R.string.login_expired))
+        val doubts by controller.panels.doubts.collectAsState()
+        if (doubts[accountId]?.password != null) Text(stringResource(R.string.password_maybe_login))
+        if (doubts[accountId]?.totp == true) Text(stringResource(R.string.totp_maybe_login))
+        if (doubts[accountId]?.unreadable == true) Text(stringResource(R.string.doubt_unreadable_notice))
         ui.notice?.let { Text(noticeText(it), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         when (ui.step) {
             LoginUi.Step.CREDENTIALS -> Credentials(

@@ -58,6 +58,7 @@ open class CookieJar(initial: String?) {
 
     companion object {
         const val SESSION_COOKIE = "__Host-fd_session"
+        const val DEVICE_COOKIE = "__Host-fd_device"
 
         /** Valor de la cookie de sesión en una cabecera `Cookie`, o null. */
         fun sessionOf(header: String?): String? = header?.split(';')?.map(String::trim)
@@ -73,12 +74,21 @@ class FixedCookies(private val cookies: String) : CookieJar(null) {
     override fun header(): String = cookies
 }
 
+/** Como [FixedCookies], pero guarda la de dispositivo conocido, que cambia con la contraseña. */
+class SettingsCookies(private val cookies: String) : CookieJar(null) {
+    override fun accept(setCookie: String) {
+        if (setCookie.substringBefore('=').trim() == DEVICE_COOKIE) super.accept(setCookie)
+    }
+    override fun header(): String = cookies
+}
+
 /** HTTPS sin redirecciones, sin caché y con respuestas acotadas. */
 class LoginHttp(
     private val origin: String,
     private val userAgent: String,
     override val jar: CookieJar,
     private val maxBody: Int = MAX_BODY,
+    private val readMs: Int = 30_000,
 ) : LoginTransport {
     override fun send(method: String, path: String, json: String?): LoginResponse {
         require(origin.startsWith("https://"))
@@ -87,7 +97,7 @@ class LoginHttp(
             conn.requestMethod = method
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
+            conn.readTimeout = readMs
             conn.useCaches = false
             conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("User-Agent", userAgent)
@@ -164,7 +174,29 @@ class LinkInfo(
 )
 
 /** Secreto TOTP propuesto por el servidor. No es un `data class`: su `toString` no lo enseña. */
-class TotpSecret(val secret: String, val uri: String)
+class TotpSecret private constructor(val secret: String, val uri: String) {
+    companion object {
+        private val SECRET = Regex("^[A-Z2-7]{26,128}$")
+
+        /**
+         * La dirección se construye aquí, con los parámetros de `totp.ts` del servidor, y no se usa la suya:
+         * otra podría dar códigos que no valen o abrir otra cosa en la app de códigos.
+         */
+        fun of(secret: String, issuer: String, username: String): TotpSecret {
+            if (!SECRET.matches(secret)) throw LoginError("bad_response")
+            val name = encode(issuer)
+            return TotpSecret(
+                secret,
+                "otpauth://totp/$name:${encode(username)}?issuer=$name&secret=$secret&algorithm=SHA1&digits=6&period=30",
+            )
+        }
+
+        private fun encode(text: String) = text.toByteArray().joinToString("") {
+            val c = (it.toInt() and 0xff).toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-_.~") c.toString() else "%%%02X".format(c.code)
+        }
+    }
+}
 
 class RecoveryStart(val token: String, val userId: Id, val wrappedMk: ByteArray)
 
@@ -246,9 +278,8 @@ class LoginApi(private val transport: LoginTransport) {
         ).also { if (it.kind == "setup" && (it.userId == null || it.username == null)) throw LoginError("bad_response") }
     }
 
-    fun setupTotp(token: String): TotpSecret = call("POST", "/api/auth/setup/totp", JSONObject().put("token", token)) { o ->
-        TotpSecret(o.getString("secret"), o.getString("uri"))
-    }
+    /** El secreto propuesto, sin comprobar: ver [TotpSecret.of]. */
+    fun setupTotp(token: String): String = call("POST", "/api/auth/setup/totp", JSONObject().put("token", token)) { it.getString("secret") }
 
     fun recoverStart(username: String, recAuth: ByteArray, code: String?, turnstile: String?): RecoveryStart {
         val body = JSONObject().put("username", username).put("recAuth", encodeB64Url(recAuth))
@@ -272,6 +303,8 @@ class LoginApi(private val transport: LoginTransport) {
         } catch (_: IOException) {
         }
     }
+
+    internal fun send(method: String, path: String): LoginResponse = transport.send(method, path, null)
 
     internal fun <T> call(method: String, path: String, body: JSONObject? = null, read: (JSONObject) -> T): T =
         read(transport.send(method, path, body?.toString())) { read(JSONObject(it)) }

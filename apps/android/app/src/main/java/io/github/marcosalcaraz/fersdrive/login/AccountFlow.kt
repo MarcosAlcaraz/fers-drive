@@ -29,6 +29,9 @@ enum class LoginMode(val turnstile: String, val link: String) {
     RECOVER("recover", "recover"),
 }
 
+/** Respuestas que no dicen si el servidor aplicó lo enviado. */
+internal val UNKNOWN_OUTCOME = setOf("http_error", "internal", "bad_response", "redirected")
+
 /** Lo que hace falta saber del servidor antes de empezar. */
 class AccountStart(val config: LoginConfig, val brand: String, val link: LinkInfo?)
 
@@ -57,6 +60,8 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
     @Volatile var uncertain = false
         private set
 
+    private var brand = ""
+
     fun load(): AccountStart {
         val info = if (mode == LoginMode.RECOVER) {
             null
@@ -66,7 +71,8 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
             }
         }
         link = info
-        return AccountStart(api.config(), api.brandName(), info)
+        brand = api.brandName()
+        return AccountStart(api.config(), brand, info)
     }
 
     /** Comprueba la clave en el teléfono, la canjea y abre la MK. */
@@ -117,7 +123,7 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
         recovery = null
     }
 
-    fun beginTotp(): TotpSecret = api.setupTotp(checkNotNull(token))
+    fun beginTotp(): TotpSecret = TotpSecret.of(api.setupTotp(checkNotNull(token)), brand, username)
 
     /** Envía todo en una petición y abre la cuenta con lo que guardó el servidor. */
     fun submit(code: String?, turnstile: String?): SignedIn {
@@ -218,7 +224,6 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
 
     private companion object {
         const val KEY_VERSION = 1L
-        val UNKNOWN_OUTCOME = setOf("http_error", "internal", "bad_response", "redirected")
         fun b(x: ByteArray) = encodeB64Url(x)
     }
 }

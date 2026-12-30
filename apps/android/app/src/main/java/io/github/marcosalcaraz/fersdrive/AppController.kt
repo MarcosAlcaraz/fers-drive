@@ -16,9 +16,14 @@ import androidx.core.net.toUri
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.github.marcosalcaraz.fersdrive.account.Account
+import io.github.marcosalcaraz.fersdrive.account.AccountPanels
+import io.github.marcosalcaraz.fersdrive.account.Page
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol
 import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
+import io.github.marcosalcaraz.fersdrive.core.PhoneClip
+import io.github.marcosalcaraz.fersdrive.core.SecretClipboard
+import io.github.marcosalcaraz.fersdrive.core.SecretScreens
 import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
 import io.github.marcosalcaraz.fersdrive.explorer.Activity
@@ -77,11 +82,14 @@ interface ActivityHost {
     suspend fun requestPermission(permission: String): Boolean
     fun startActivitySafely(intent: Intent): Boolean
 
+    /** Impide las capturas de la ventana desde ya. */
+    fun protectWindow()
+
     /** Selector del sistema para subir; responde en [AppController.onUploadsPicked]. */
     fun pickUploads(folder: Boolean, multiple: Boolean): Boolean
 }
 
-enum class Screen { WEB, ADD_SERVER, SETTINGS }
+enum class Screen { WEB, ADD_SERVER, SETTINGS, ACCOUNT }
 
 /**
  * Estado de la app durante la vida del proceso: cuentas, cuenta activa, WebViews vivos, lotes
@@ -141,6 +149,13 @@ class AppController(val app: Application) {
     /** Explorador nativo de cada cuenta (vacío con el ajuste apagado). */
     val explorers = Explorers(this, vault, vaultIo)
 
+    /** Ajustes de cada cuenta con el explorador abierto. */
+    val panels = AccountPanels(this, vault, vaultIo)
+
+    /** Pantallas con claves a la vista, y lo que se copia en ellas. */
+    val secrets = SecretScreens { host?.get()?.protectWindow() }
+    val clipboard = SecretClipboard(PhoneClip(app), scope)
+
     private var host: WeakReference<ActivityHost>? = null
     private val transfers = Transfers()
     private var shareTimeout: Job? = null
@@ -178,17 +193,23 @@ class AppController(val app: Application) {
         // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
         scope.launch {
             lock.locked.collect {
-                if (it) explorers.closeViewers()
+                if (it) {
+                    explorers.closeViewers()
+                    panels.hide()
+                }
                 holdMedia()
             }
         }
         scope.launch {
             activeId.collect {
                 explorers.closeViewers(except = it)
+                panels.hide(except = it)
                 fullscreen.exit()
                 holdMedia()
             }
         }
+        // Se salga como se salga, en los ajustes de la cuenta no queda nada a medias.
+        scope.launch { screen.collect { if (it != Screen.ACCOUNT) panels.hide() } }
     }
 
     fun attachHost(h: ActivityHost?) {
@@ -294,6 +315,7 @@ class AppController(val app: Application) {
     fun removeAccount(id: String) = scope.launch {
         val acc = account(id) ?: return@launch
         explorers.remove(id)
+        panels.remove(id)
         pendingOpens.cancel(id)
         incoming.releaseAccount(id)
         onUploadActivity(id, false, 0, 0)
@@ -432,7 +454,11 @@ class AppController(val app: Application) {
 
     fun showLogin(id: String, ui: LoginUi?) {
         _logins.value = if (ui == null) _logins.value - id else _logins.value + (id to ui)
-        // Sin ninguna pantalla que lo use, el medidor (y lo que hubiera en su memoria) se cierra.
+        closeMeter()
+    }
+
+    /** Sin ninguna pantalla que lo use, el medidor (y lo que hubiera en su memoria) se cierra. */
+    fun closeMeter() {
         if (_logins.value.values.none { it.mode != LoginMode.LOGIN }) scope.launch { strength.close() }
     }
 
@@ -477,14 +503,47 @@ class AppController(val app: Application) {
         }
     }
 
-    /** Copia un secreto marcado como tal: Android 13+ no lo enseña en la vista previa. */
+    /** Copia un secreto, que se borra solo (ver [SecretClipboard]). */
     fun copySecret(text: String) {
-        val clip = android.content.ClipData.newPlainText("", text)
-        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-        app.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
-        // Desde Android 13 lo confirma el sistema.
-        if (android.os.Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
+        clipboard.copy(text)
+        copied()
     }
+
+    fun copyLink(url: String) {
+        clipboard.copyLink(url)
+        copied()
+    }
+
+    /** Desde Android 13 lo confirma el sistema. */
+    private fun copied() {
+        if (Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
+    }
+
+    /** Ajustes de la cuenta activa; sin su explorador abierto, los de la web. */
+    fun showAccountSettings(page: Page = Page.INDEX) {
+        val id = _activeId.value ?: return
+        val panel = panels.open.value[id]
+        if (panel == null) {
+            show(Screen.WEB)
+            return explorers.openInWeb(id, "/settings")
+        }
+        panel.open(page)
+        show(Screen.ACCOUNT)
+    }
+
+    /** Abre el alta de TOTP en la app de códigos; [uri] ya se comprobó (`TotpSecret.of`). */
+    fun openAuthenticator(uri: String) {
+        val intent = Intent(Intent.ACTION_VIEW, uri.toUri())
+        val ok = try {
+            host?.get()?.startActivitySafely(intent) ?: false
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!ok) toast(app.getString(R.string.totp_no_app))
+    }
+
+    /** Un enlace, a la app que se elija. */
+    fun sendText(text: String) = launchChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), R.string.share_with)
 
     suspend fun sealKeys(account: Account, user: SignedIn): ByteArray? =
         withContext(vaultIo) { vault.seal(account.id, account.origin, user) }
@@ -505,9 +564,37 @@ class AppController(val app: Application) {
     fun onExplorerSessionLost(account: Account) {
         val dead = explorers.open.value[account.id]?.session
         if (CookieJar.sessionOf(cookies(account).getCookie(account.origin)) != dead) return explorers.ensure()
+        dropSession(account)
+    }
+
+    /** La sesión de la cuenta ya no vale: fuera las claves de la app y las que guardó su web, que pide entrar. */
+    fun dropSession(account: Account) {
+        // Antes de que se cierre el explorador, que es quien lo sabe.
+        val user = explorers.open.value[account.id]?.userId
         forgetKeys(account.id)
-        // La web comprueba la sesión al cargar y pide iniciarla de nuevo.
-        pool.get(account.id)?.openPage("/")
+        // Si su WebView se había descartado, hace falta uno para borrar solo eso.
+        val web = pool.obtain(account)
+        scope.launch { web.endSession(user) }
+    }
+
+    /** Quita la sesión del perfil de la cuenta. */
+    fun clearCookie(account: Account) {
+        val manager = cookies(account)
+        manager.setCookie(account.origin, CookieJar.CLEAR_SESSION)
+        scope.launch(Dispatchers.IO) { manager.flush() }
+    }
+
+    /** Sin perfiles, otra cuenta del mismo origen guarda lo de su web en el mismo sitio. */
+    fun sharesWebStorage(account: Account) =
+        !multiProfile && accounts.value.any { it.id != account.id && it.origin == account.origin }
+
+    /** Todo lo que guardan las páginas del origen de una cuenta. Compartido con otra, nada: perdería sus datos. */
+    fun clearWebStorage(account: Account) {
+        when {
+            sharesWebStorage(account) -> Unit
+            multiProfile -> ProfileStore.getInstance().getProfile(account.profileName)?.webStorage?.deleteOrigin(account.origin)
+            else -> WebStorage.getInstance().deleteOrigin(account.origin)
+        }
     }
 
     /** Cookie de sesión del perfil de una cuenta, o null. */
@@ -556,6 +643,7 @@ class AppController(val app: Application) {
             _switcher.value = false
             return true
         }
+        if (_screen.value == Screen.ACCOUNT && panels.open.value[_activeId.value]?.back() == true) return true
         if (_screen.value != Screen.WEB && accounts.value.isNotEmpty()) {
             _screen.value = Screen.WEB
             return true

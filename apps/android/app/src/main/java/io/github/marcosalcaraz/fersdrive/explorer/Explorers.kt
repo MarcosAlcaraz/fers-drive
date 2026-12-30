@@ -203,7 +203,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     }
 
     /** Cierra lo que se esté viendo, con sus claves; en la cuenta [except], no. */
-    fun closeViewers(except: String? = null) = live.forEach { (id, e) -> if (id != except) e.explorer.closeViewers() }
+    fun closeViewers(except: String? = null) = live.forEach { (id, e) -> if (id != except) e.explorer.hide() }
 
     /** Para lo que está en marcha en todas las cuentas; se puede seguir después. */
     fun halt(reason: String) = live.values.forEach { it.explorer.halt(reason) }
@@ -232,11 +232,17 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
         withContext(Dispatchers.Main) { releaseUnused() }
     }
 
-    /** Tras restaurar un respaldo del servidor: olvida suelos y contadores de todas las cuentas. */
-    fun forgetFloors() {
-        live.keys.toList().forEach { close(it, keepFloors = false) }
+    /** Borra las copias de una cuenta. El explorador abierto no las rehace: vuelven al abrirlo otra vez. */
+    suspend fun clearCopies(id: String) {
+        copies.forget(id)
+        withContext(vaultIo) { copies.purge(id) }
+    }
+
+    /** Tras restaurar un respaldo del servidor: olvida los suelos y contadores de una cuenta. */
+    fun forgetFloors(id: String) {
+        close(id, keepFloors = false)
         controller.scope.launch {
-            withContext(vaultIo) { floors.retain(emptySet()) }
+            withContext(vaultIo) { floors.delete(id) }
             controller.toast(controller.app.getString(R.string.explorer_forgotten))
             ensure()
         }
@@ -345,6 +351,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
             controller.onSaved(account.id, session, s.mode, s.uri ?: return, s.target.displayName, s.mime, s.target::abort)
         }
 
+        override val origin get() = account.origin
         override fun sessionLost() = controller.onExplorerSessionLost(account)
 
         override fun copyName(name: String) = controller.app.getString(R.string.explorer_copy_name, name)

@@ -88,6 +88,7 @@ internal class EditState {
     var creatingIn by mutableStateOf<Id?>(null)
     var renaming by mutableStateOf<FileRow?>(null)
     var moving by mutableStateOf<List<FileRow>?>(null)
+    var leaving by mutableStateOf<FileRow?>(null)
     var purging by mutableStateOf<Purge?>(null)
     var version by mutableStateOf<VersionQuestion?>(null)
 }
@@ -207,6 +208,8 @@ internal fun New(actions: Actions, ui: ExplorerUi, edit: EditState, modifier: Mo
 @Composable
 internal fun EditDialogs(actions: Actions, ui: ExplorerUi, edit: EditState) {
     val explorer = actions.explorer
+    ShareScreen(actions)
+    LeaveDialog(actions, edit)
     edit.creatingIn?.let { parent ->
         val untitled = stringResource(R.string.explorer_untitled)
         NameDialog(R.string.explorer_new_folder, R.string.explorer_folder_name, R.string.explorer_create, untitled, untitled.length, { edit.creatingIn = null }) {
@@ -401,7 +404,10 @@ private fun DuplicateDialog(q: Duplicate, onAnswer: (Boolean?, Boolean) -> Unit)
 // --- Aviso de cambios ----------------------------------------------------------------------
 
 /** Lo que solo la web puede terminar. */
-private val IN_WEB = setOf("access_lost", "rotation_pending", "rotation_pending_owner", "rotation_required", "contact_unknown", "request_pending", "import_pending", "server_outdated")
+private val IN_WEB = setOf("import_pending", "server_outdated")
+
+/** Lo que el dueño resuelve en «Compartir». */
+private val IN_SHARE = setOf("rotation_pending", "rotation_pending_owner", "rotation_required", "rotation_blocked", "rotation_unverified", "contact_unknown")
 
 @Composable
 internal fun ChangeBar(actions: Actions) {
@@ -430,9 +436,9 @@ internal fun ChangeBar(actions: Actions) {
                 when {
                     c.running -> if (c.total > 1 || c.kind == ChangeKind.COPY) button(R.string.explorer_change_stop) { changes.stop(c.id) }
                     else -> {
-                        if (c.rotation == Rotation.YES || c.error in IN_WEB) {
-                            button(R.string.explorer_open_web) { actions.webChange(item.takeIf { c.kind != ChangeKind.CREATE }, c.inTrash) }
-                        }
+                        val at = item.takeIf { c.kind != ChangeKind.CREATE }
+                        if (c.error in IN_WEB) button(R.string.explorer_open_web) { actions.webChange(at, c.inTrash) }
+                        else if (c.rotation == Rotation.YES || c.error in IN_SHARE) button(R.string.sharing_action) { actions.fixKeys(at) }
                         if (c.error != null && c.error !in IN_WEB) button(R.string.retry) { changes.retry(c.id) }
                     }
                 }
@@ -454,7 +460,7 @@ private fun changeText(c: ChangeUi): String {
         Rotation.UNKNOWN -> stringResource(R.string.explorer_change_rotation_unknown)
     }
     if (c.error != null) {
-        val why = if (c.inTrash && c.error == "access_lost") stringResource(R.string.explorer_error_restore_access) else workError(c.error)
+        val why = workError(c.error)
         val text = if (c.total > 1) stringResource(R.string.explorer_change_partial, c.done, c.total, why) else why
         return listOfNotNull(text, rotation).joinToString(" ")
     }
@@ -505,7 +511,7 @@ private fun changeText(c: ChangeUi): String {
 
 /** Textos de la web para los errores de cambios y subidas. */
 @Composable
-private fun workError(code: String): String = stringResource(
+internal fun workError(code: String): String = stringResource(
     when (code) {
         "stopped" -> R.string.explorer_error_stopped
         "time_limit" -> R.string.explorer_error_time_limit
@@ -520,7 +526,6 @@ private fun workError(code: String): String = stringResource(
         "other_share" -> R.string.explorer_error_other_share
         "too_many_shared" -> R.string.explorer_error_too_many_shared
         "share_unavailable" -> R.string.explorer_unavailable_text
-        "access_lost" -> R.string.explorer_error_access_lost
         "rotation_pending" -> R.string.explorer_error_rotation_pending
         "no_key_path" -> R.string.explorer_error_no_key_path
         "key_rollback" -> R.string.explorer_rollback
@@ -551,6 +556,23 @@ private fun workError(code: String): String = stringResource(
         "contact_unknown" -> R.string.explorer_error_contact_unknown
         "request_pending" -> R.string.explorer_error_request_pending
         "import_pending" -> R.string.explorer_error_import_pending
+        "user_not_found" -> R.string.sharing_error_user_not_found
+        "already_shared" -> R.string.sharing_error_already_shared
+        "contact_key_changed" -> R.string.sharing_error_contact_key_changed
+        "rotation_stale" -> R.string.sharing_error_rotation_stale
+        "rotation_blocked" -> R.string.sharing_error_rotation_blocked
+        "rotation_unverified" -> R.string.sharing_error_rotation_unverified
+        "adopt_unverified" -> R.string.sharing_error_adopt_unverified
+        "grant_unverified" -> R.string.sharing_error_grant_unverified
+        "link_limit" -> R.string.sharing_error_link_limit
+        "link_too_large" -> R.string.sharing_error_link_too_large
+        "invalid_request" -> R.string.sharing_error_invalid_request
+        "too_large" -> R.string.sharing_error_too_large
+        "keyring_full" -> R.string.sharing_error_keyring_full
+        "damaged" -> R.string.sharing_error_damaged
+        "gone_full" -> R.string.sharing_error_gone_full
+        "purge_unsaved" -> R.string.explorer_error_purge_unsaved
+        "floors_unsaved" -> R.string.explorer_floors_unsaved
         else -> return errorText(LoginError(code))
     },
 )
@@ -604,6 +626,7 @@ internal fun UploadsPanel(actions: Actions) {
                 Row(Modifier.padding(horizontal = 4.dp)) {
                     TextButton(onClick = uploads::retryPrepare) { Text(stringResource(R.string.retry)) }
                     TextButton(onClick = uploads::dropPrepare) { Text(stringResource(R.string.explorer_dup_cancel)) }
+                    if (it in IN_SHARE) TextButton(onClick = { actions.fixKeys(null) }) { Text(stringResource(R.string.sharing_action)) }
                     if (it in IN_WEB) TextButton(onClick = { actions.webFolder() }) { Text(stringResource(R.string.explorer_open_web)) }
                 }
             }

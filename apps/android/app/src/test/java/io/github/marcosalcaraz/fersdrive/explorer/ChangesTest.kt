@@ -108,21 +108,21 @@ class ChangesTest : WriteTestBase() {
         assertEquals(0, drive.writes.size)
     }
 
-    @Test fun `mover fuera de algo compartido se deja a la web, aunque el servidor lo oculte`() = runTest {
+    @Test fun `mover fuera de algo compartido rota, aunque el servidor lo oculte`() = runTest {
         val a = drive.folder(Ids.root, "A")
         val f = drive.file(a, "f.txt")
         val free = drive.file(Ids.root, "g.txt")
         drive.keyring(1, emptyMap(), grants = mapOf(a to "alguien"))
         val e = opened()
-        e.changes.move(listOf(free, f), Ids.root, null, null)
+        e.changes.move(listOf(f), Ids.root, null, null)
         pass(1)
-        assertEquals("access_lost", e.changeError())
-        assertEquals(f, e.change.value!!.item)
-        assertEquals(0, drive.writes.size)
+        assertNull(e.changeError())
+        assertEquals(1L, drive.epochOf(f))
         // Hacia dentro nadie pierde nada.
         e.changes.move(listOf(free), a, "g.txt", "A")
         pass(1)
         assertNull(e.changeError())
+        assertEquals(0L, drive.epochOf(free))
     }
 
     @Test fun `nada se cifra hacia una carpeta revertida`() = runTest {
@@ -138,15 +138,10 @@ class ChangesTest : WriteTestBase() {
         assertEquals(0, drive.writes.size)
     }
 
-    @Test fun `con una rotacion pendiente no se escribe`() = runTest {
-        val a = drive.folder(Ids.root, "A")
+    @Test fun `con una rotacion que solo marca el servidor no se escribe`() = runTest {
         val b = drive.folder(Ids.root, "B")
-        drive.keyring(1, emptyMap(), rotations = setOf(a))
         drive.pending = setOf(b)
         val e = opened()
-        e.changes.createFolder(a, "x")
-        pass(1)
-        assertEquals("rotation_pending", e.changeError())
         e.changes.createFolder(b, "x")
         pass(1)
         assertEquals("rotation_pending_owner", e.changeError())
@@ -412,13 +407,8 @@ class ChangesTest : WriteTestBase() {
         }
         e.changes.move(files, b, null, "B")
         settle()
-        assertEquals("access_lost", e.changeError())
-        assertEquals(1, e.change.value!!.done)
-        assertEquals(1, writes("PATCH"))
-        e.changes.move(listOf(files[1]), b, "1.txt", "B")
-        settle()
-        assertEquals("access_lost", e.changeError())
-        assertEquals(1, writes("PATCH"))
+        assertNull(e.changeError())
+        assertEquals(listOf(0L, 1L), files.map(drive::epochOf))
     }
 
     @Test fun `la rotacion de lo ya movido se avisa aunque el lote falle`() = runTest {
@@ -476,8 +466,9 @@ class ChangesTest : WriteTestBase() {
         drive.touch(a)
         e.changes.undo(e.change.value!!.id)
         settle()
-        assertEquals("access_lost", e.changeError())
-        assertFalse(drive.nodes.getValue(f).isNull("trashedAt"))
+        assertNull(e.changeError())
+        assertTrue(drive.nodes.getValue(f).isNull("trashedAt"))
+        assertEquals(1L, drive.epochOf(f))
     }
 
     @Test fun `deshacer devuelve a la carpeta de la que salio, aunque otro dispositivo lo moviera antes`() = runTest {

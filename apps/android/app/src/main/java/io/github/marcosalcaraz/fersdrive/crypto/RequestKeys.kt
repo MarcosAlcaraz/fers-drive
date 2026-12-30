@@ -5,7 +5,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.CryptoError.Code
 /*
  * Claves de una solicitud de archivos (docs/criptografia.md §2.9). El dueño guarda `sk_req` envuelta
  * con la MK; el fragmento del enlace lleva `pk_req ‖ reqSecret` y con él se leen el título y se
- * prueba la posesión. Aceptar un archivo recibido (rotar sus claves) aún lo hace la web.
+ * prueba la posesión..
  */
 const val REQUEST_TITLE_MAX = 200
 

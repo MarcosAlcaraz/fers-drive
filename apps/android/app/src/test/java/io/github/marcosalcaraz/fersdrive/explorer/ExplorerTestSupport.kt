@@ -20,6 +20,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.encryptNodeMeta
 import io.github.marcosalcaraz.fersdrive.crypto.encryptPrefs
 import io.github.marcosalcaraz.fersdrive.crypto.encryptStream
 import io.github.marcosalcaraz.fersdrive.crypto.encryptVersionMeta
+import io.github.marcosalcaraz.fersdrive.crypto.identityFingerprint
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.crypto.sealNodeKeyForUser
 import io.github.marcosalcaraz.fersdrive.crypto.signEncryptionKey
@@ -66,7 +67,10 @@ class FakeDrive : DriveTransport {
     /** Nodos de otros: van por sus listas, no por `sync`. */
     val theirs = HashSet<Id>()
     val tombstones = ArrayList<JSONObject>()
-    private val versions = HashMap<Id, JSONObject>()
+    internal val versions = HashMap<Id, JSONObject>()
+
+    /** Rotación, permisos, enlaces, solicitudes y llavero. */
+    internal val sharing = FakeSharing(this)
 
     /** Las que ya no son la vigente, la más reciente primero. */
     val older = HashMap<Id, ArrayList<JSONObject>>()
@@ -118,6 +122,10 @@ class FakeDrive : DriveTransport {
 
     fun purge(id: Id) {
         nodes.remove(id)
+        purgeNote(id)
+    }
+
+    fun purgeNote(id: Id) {
         tombstones += JSONObject().put("id", id.toString()).put("changeSeq", ++seq)
     }
 
@@ -169,7 +177,7 @@ class FakeDrive : DriveTransport {
             theirs += root
         }
         fun contact() = id.toString() to mapOf(
-            "username" to username, "pkSign" to encodeB64Url(identity.signPublicKey), "pkEnc" to encodeB64Url(identity.enc.publicKey), "epoch" to 1L,
+            "username" to username, "fingerprint" to identityFingerprint(identity.signPublicKey, identity.enc.publicKey), "pkSign" to encodeB64Url(identity.signPublicKey), "pkEnc" to encodeB64Url(identity.enc.publicKey), "epoch" to 1L,
         )
     }
 
@@ -272,7 +280,7 @@ class FakeDrive : DriveTransport {
             "epochs" to epochs.mapKeys { it.key.toString() },
             "contacts" to contacts,
             "grantEpochs" to grantEpochs.mapKeys { it.key.toString() },
-            "rotations" to rotations.associate { it.toString() to 1L },
+            "rotations" to rotations.associate { it.toString() to mapOf("revoked" to emptyList<String>(), "reason" to "revoke", "at" to "") },
             "grants" to grants.entries.associate { (node, who) -> Id.random().toString() to mapOf("nodeId" to node.toString(), "granteeId" to who) },
         )
         encPrefs = encryptPrefs(server.mk, Ids.user, Prefs(counter, value))
@@ -299,7 +307,7 @@ class FakeDrive : DriveTransport {
         val call = "$method $path"
         if (!offline && !revoked) before(call)?.let { return it }
         val res = handle(method, path, json)
-        if (method != "GET" && listOf("nodes", "files", "uploads").any { path.startsWith("/api/$it") }) writes += call
+        if (method != "GET" && listOf("nodes", "files", "uploads", "shares", "links", "requests").any { path.startsWith("/api/$it") }) writes += call
         if (lose(call)) throw IOException("lost")
         return res
     }
@@ -309,6 +317,11 @@ class FakeDrive : DriveTransport {
         if (offline) throw IOException("offline")
         if (revoked) return FakeServer.error(401, "unauthorized")
         onCall(path)?.let { return it }
+        try {
+            sharing.handle(method, path, JSONObject(json ?: "{}"))?.let { return it }
+        } catch (e: LoginError) {
+            return FakeServer.error(e.status, e.code)
+        }
         return when {
             path.startsWith("/api/sync") -> FakeServer.ok(sync(Regex("since=(\\d+)").find(path)!!.groupValues[1].toLong()))
             path == "/api/me/prefs" -> FakeServer.ok(
@@ -347,8 +360,8 @@ class FakeDrive : DriveTransport {
     var completed = 0
 
     private fun fail(code: String, status: Int = 409): Nothing = throw LoginError(code, status = status)
-    private fun JSONObject.id(key: String) = Id.parse(getString(key))
-    private fun JSONObject.bytes(key: String) = Base64.getUrlDecoder().decode(getString(key))
+    internal fun JSONObject.id(key: String) = Id.parse(getString(key))
+    internal fun JSONObject.bytes(key: String) = Base64.getUrlDecoder().decode(getString(key))
     internal fun epochOf(id: Id) = nodes.getValue(id).getLong("keyEpoch")
 
     private fun parentFor(o: JSONObject): Id {
@@ -684,6 +697,7 @@ class FakeSink(val mode: SaveMode, val name: String, val mime: String) : FileSin
 
 class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     override var locked = false
+    override val origin = "https://drive.test"
     var stored: AccountKeys? = null
     var sealed: Triple<ByteArray, ByteArray, ByteArray>? = null
     var storedBytes: ByteArray? = null

@@ -112,11 +112,15 @@ El repositorio MUST NOT contener claves de firma ni sus contraseñas. El release
 - **THEN** obtiene una APK sin firmar y ningún archivo de clave
 
 ### Requirement: Ajustes y licencia
-Los ajustes SHALL permitir el tiempo de bloqueo, impedir capturas (`FLAG_SECURE`, desactivado por defecto) y el idioma (sistema, español, inglés), y MUST mostrar la licencia AGPLv3, la atribución «Fer's Drive, por Fernando Alcaraz» enlazada a <https://github.com/MarcosAlcaraz> y el enlace al código fuente.
+Los ajustes de la app SHALL ser distintos de los de la cuenta, valer para todas las cuentas del teléfono y enlazar estos. SHALL permitir el tiempo de bloqueo, impedir capturas (`FLAG_SECURE`, desactivado por defecto), el idioma (sistema, español, inglés) y el tema (sistema, claro, oscuro), y MUST mostrar la licencia AGPLv3, la atribución «Fer's Drive, por Fernando Alcaraz» enlazada a <https://github.com/MarcosAlcaraz> y el enlace al código fuente.
 
 #### Scenario: Atribución
-- **WHEN** el usuario abre los ajustes
+- **WHEN** el usuario abre los ajustes de la app
 - **THEN** ve la licencia, la atribución y el enlace al código fuente
+
+#### Scenario: Tema propio
+- **WHEN** el usuario elige el tema oscuro con el sistema en claro
+- **THEN** las pantallas nativas pasan a oscuro y la web conserva el suyo
 
 ### Requirement: Aviso de versión nueva
 La app SHALL buscar al abrirse y al volver a primer plano, como mucho cada 15 minutos, la última release `android-v*` con una APK adjunta del repositorio de referencia y, si es más nueva, anunciarla a la web y ofrecer abrir su página. La búsqueda SHALL poder desactivarse en Ajustes y sus fallos MUST ser silenciosos, conservando el último resultado; MUST NOT descargar ni instalar nada sin el usuario.
@@ -323,7 +327,7 @@ El explorador SHALL sincronizar el árbol propio con el cursor de `/api/sync` y 
 - **THEN** la sincronización termina con un error y no se repite sin fin
 
 ### Requirement: Suelos de epoch en la app
-La app MUST rechazar un nodo cuya epoch, o la de cualquiera de sus carpetas, o la del grant que lo abre, sea menor que la del llavero o la mayor abierta en este teléfono, también si su clave está en caché. Las marcas del teléfono SHALL conservarse al cerrar la sesión y SHALL poder olvidarse desde Ajustes, con confirmación. Si el llavero falta tras haberlo visto, retrocede o no coincide, SHALL avisar.
+La app MUST rechazar un nodo cuya epoch, o la de cualquiera de sus carpetas, o la del grant que lo abre, sea menor que la del llavero o la mayor abierta en este teléfono, también si su clave está en caché. Las marcas del teléfono SHALL conservarse al cerrar la sesión y SHALL poder olvidarse, cuenta por cuenta, desde los ajustes de la cuenta, con confirmación. Si el llavero falta tras haberlo visto, retrocede o no coincide, SHALL avisar.
 
 #### Scenario: Epoch anterior
 - **WHEN** el servidor vuelve a servir una carpeta con el sobre de antes de una rotación ya vista
@@ -360,7 +364,7 @@ La app SHALL descargar, abrir con otra app y enviar un archivo propio o recibido
 - **THEN** la descarga falla con un aviso y se puede reintentar
 
 ### Requirement: Paso a la web desde el explorador
-Lo que no es nativo (compartir, aceptar lo recibido, ajustes de la cuenta y lo que exige cambiar claves) SHALL abrirse en la web, en el elemento o la vista correspondiente, sin recargar una página ya cargada. Atrás SHALL volver al explorador, o al visor si se fue desde él. Lo compartido hacia la app desde otras apps SHALL subirse en nativo si el explorador de esa cuenta está encendido y abierto; si no, SHALL mostrar la web.
+Lo que no es nativo (la administración, las importaciones desde USB, la vista previa web, copiar con un servidor antiguo y lo recibido que no cabe) SHALL abrirse en la web, en el elemento o la vista correspondiente, sin recargar una página ya cargada. Atrás SHALL volver al explorador, o al visor si se fue desde él. Lo compartido hacia la app desde otras apps SHALL subirse en nativo si el explorador de esa cuenta está encendido y abierto; si no, SHALL mostrar la web.
 
 #### Scenario: Vista previa
 - **WHEN** el usuario elige «Ver en la web» en el visor
@@ -375,7 +379,7 @@ Lo que no es nativo (compartir, aceptar lo recibido, ajustes de la cuenta y lo q
 - **THEN** lo sube la web, como antes
 
 ### Requirement: Escritura comprobada en la app
-Antes de cada petición que escriba con la clave de una carpeta o un archivo, y en cada reintento, la app MUST comprobar su camino de claves hasta la raíz propia o hasta el grant recibido, que todo está aceptado, el permiso de editor, los suelos de epoch con el llavero al día y que no hay una rotación pendiente. Si algo falla MUST NOT cifrar nada. Las claves y los nonces MUST ser nuevos en cada creación. Lo que exija rotar claves SHALL rechazarse antes de cambiar nada y ofrecerse en la web.
+Antes de cada petición que escriba con la clave de una carpeta o un archivo, y en cada reintento, la app MUST comprobar su camino de claves hasta la raíz propia o hasta el grant recibido, que todo está aceptado, el permiso de editor, los suelos de epoch con el llavero al día y que no hay una rotación pendiente; la que conste en el llavero SHALL completarse antes. Si algo falla MUST NOT cifrar nada. Las claves y los nonces MUST ser nuevos en cada creación.
 
 #### Scenario: Carpeta revertida
 - **WHEN** el servidor vuelve a servir la carpeta destino con una epoch anterior a su suelo
@@ -383,7 +387,7 @@ Antes de cada petición que escriba con la clave de una carpeta o un archivo, y 
 
 #### Scenario: Mover quita acceso
 - **WHEN** el usuario mueve un archivo fuera de una carpeta que compartió con alguien
-- **THEN** no se mueve nada y la app ofrece hacerlo en la web, que actualiza las claves
+- **THEN** el archivo se mueve y la app le pone claves nuevas, que esa persona no recibe
 
 #### Scenario: Compatibilidad con la web
 - **WHEN** la app crea, renombra, mueve o sube algo
@@ -431,7 +435,7 @@ La app SHALL reanudar las subidas nativas sin terminar cuando se vuelva a abrir 
 - **THEN** la subida aparece interrumpida y pide elegir el archivo de nuevo
 
 ### Requirement: Copias y movimientos con lo vigente
-Justo antes de cada movimiento la app MUST sincronizar el árbol, el llavero y las rotaciones pendientes. Tras cada uno SHALL mirar si el servidor marcó una rotación y avisar, también si el lote falla; si no puede, SHALL decirlo y repetirlo. Al copiar MUST indicar la versión cuya clave envolvió, y MUST NOT dar por buena una copia que esa clave no abre. Lo que ya no existe MUST NOT contarse como enviado a la papelera ni ofrecer «Deshacer». Una carpeta MUST NOT copiarse dentro de sí misma.
+Justo antes de cada movimiento la app MUST sincronizar el árbol, el llavero y las rotaciones pendientes. Tras cada uno SHALL mirar si el servidor marcó una rotación, también si el lote falla; si no puede, SHALL decirlo y repetirlo. Al copiar MUST indicar la versión cuya clave envolvió, y MUST NOT dar por buena una copia que esa clave no abre. Lo que ya no existe MUST NOT contarse como enviado a la papelera ni ofrecer «Deshacer». Una carpeta MUST NOT copiarse dentro de sí misma.
 
 #### Scenario: El original cambia al copiar
 - **WHEN** otro dispositivo sube una versión nueva justo antes de la copia
@@ -443,7 +447,11 @@ Justo antes de cada movimiento la app MUST sincronizar el árbol, el llavero y l
 
 #### Scenario: Compartido durante un lote
 - **WHEN** la carpeta de origen se comparte después de mover el primero de dos archivos
-- **THEN** el segundo no se mueve
+- **THEN** el segundo se mueve y se le ponen claves nuevas
+
+#### Scenario: Rotación que solo pide el servidor
+- **WHEN** tras un movimiento el servidor marca una rotación que no consta en el llavero
+- **THEN** la app avisa y la inicia el dueño, no la app sola
 
 #### Scenario: Copiar dentro de sí misma
 - **WHEN** el destino de la copia es la propia carpeta o algo que contiene
@@ -468,15 +476,15 @@ Leer un archivo de otra app SHALL poder cortarse en cualquier momento y MUST fal
 - **THEN** la subida continúa hasta terminar
 
 ### Requirement: Compartido conmigo en la app
-El explorador SHALL mostrar lo recibido de los dueños cuyas claves coinciden con las fijadas en el llavero, y MUST NOT pedir ni abrir nada de un dueño sin aceptar o con claves cambiadas: SHALL avisar y ofrecer la web. La clave MUST salir del grant firmado más cercano. Un nodo recibido MUST NOT sustituir a uno propio ni colgar de otro grant. Lo recibido SHALL acotarse sin afectar a lo propio ni a lo demás recibido. Un grant que cambia MUST dejar de valer en el acto.
+El explorador SHALL mostrar lo recibido de los dueños cuyas claves coinciden con las fijadas en el llavero, y MUST NOT pedir ni abrir nada de un dueño sin aceptar o con claves cambiadas: SHALL avisar con su nombre y su huella y ofrecer aceptarlo. La clave MUST salir del grant firmado más cercano. Un nodo recibido MUST NOT sustituir a uno propio ni colgar de otro grant. Lo recibido SHALL acotarse sin afectar a lo propio ni a lo demás recibido. Un grant que cambia MUST dejar de valer en el acto.
 
 #### Scenario: Dueño sin aceptar
 - **WHEN** alguien nuevo comparte una carpeta
-- **THEN** la app avisa de que hay algo por aceptar en la web y no pide ni abre su contenido
+- **THEN** la app enseña su huella con el botón de aceptar, y hasta entonces no pide ni abre su contenido
 
 #### Scenario: Claves del dueño cambiadas
 - **WHEN** el servidor sirve otras claves para un dueño ya fijado
-- **THEN** lo suyo deja de verse y la app lo dice
+- **THEN** lo suyo deja de verse y la app enseña la huella nueva; si las claves no llevan una firma válida, no se pueden aceptar
 
 #### Scenario: Llavero que no es de fiar
 - **WHEN** el llavero retrocede o no se puede descifrar
@@ -659,8 +667,100 @@ El visor SHALL mostrar texto y código de hasta 1 MiB, con selección y copia, r
 - **WHEN** el usuario abre un `.html` con un `<script>`
 - **THEN** ve su código como texto
 
+### Requirement: Rotación de claves en la app
+La app SHALL cambiar las claves de un elemento y de todo lo que contiene cuando se quita el acceso a alguien, se revoca un enlace o algo sale de una carpeta compartida. MUST anotarlo en el llavero cifrado antes de quitar el acceso, y borrar la nota solo cuando conste que se hizo.
+
+#### Scenario: Corte a mitad
+- **WHEN** la app se cierra o pierde la red en cualquier paso de la rotación
+- **THEN** la siguiente sincronización la retoma, todo sigue siendo legible para quien tiene acceso y el excluido no recibe la clave nueva
+
+#### Scenario: Dos dispositivos a la vez
+- **WHEN** otro dispositivo rota la misma carpeta entre medias
+- **THEN** el plan atrasado se rechaza, la app sincroniza y no se pierde ninguna de las dos exclusiones
+
+### Requirement: Plan de rotación comprobado
+Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene alguna de sus dos claves públicas cambiada o está revocado. Cada acceso que no se mantenga SHALL avisarse con su motivo, también al mover, restaurar o escribir.
+
+#### Scenario: Destinatario añadido por el servidor
+- **WHEN** el plan trae un permiso que el dueño no firmó, o con una clave pública distinta de la fijada
+- **THEN** ese permiso no recibe la clave nueva y la app dice a quién se le quitó
+
+#### Scenario: Elemento que falta en el plan
+- **WHEN** el plan del servidor omite un archivo que el teléfono conoce
+- **THEN** no se envía nada y la app avisa
+
+### Requirement: Rotación confirmada
+La app MUST dar por hecha una rotación solo si, al releer del servidor, nodos, nombres, versiones, permisos, enlaces, solicitudes y lo apartado están como se mandaron. MUST releer el llavero justo antes de enviar y después; si entretanto se revocó a alguien incluido, MUST rotar sin él. Un fallo pasajero SHALL reintentarse solo, cada vez más espaciado; los demás SHALL ofrecer «Reintentar».
+
+#### Scenario: El servidor guarda otra cosa
+- **WHEN** el servidor acepta la rotación pero un permiso, un nombre o una versión no quedan como se mandaron
+- **THEN** la nota sigue en el llavero y no se escribe en esa carpeta
+
+#### Scenario: Revocación desde otro dispositivo
+- **WHEN** otro dispositivo quita a otra persona mientras se rota
+- **THEN** esa persona tampoco conserva el acceso
+
+### Requirement: Lo ilegible al rotar
+Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional y lo demás que aún se lea. La aceptación MUST valer solo para esa lista, tal como se enseñó.
+
+#### Scenario: Aparece otro elemento ilegible
+- **WHEN** entre la confirmación y el envío cambia lo que no se puede leer
+- **THEN** no se rota y se enseña la lista nueva
+
+### Requirement: Compartir con personas en la app
+El dueño SHALL poder buscar a un usuario por su nombre exacto, ver su huella, darle acceso de lector o editor, cambiar su papel y quitarlo, con rotación. La primera clave vista SHALL fijarse al compartir. Una clave cambiada MUST exigir aceptar justo la que se enseñó, y una con la firma mala MUST NOT aceptarse. La app MUST NOT volver a firmar un permiso cuyo contenido no firmó ella antes. Quitar el acceso MUST pedir confirmación.
+
+#### Scenario: Clave de un contacto cambiada
+- **WHEN** el servidor da otra clave para una persona ya fijada
+- **THEN** se ven la huella anterior y la nueva, y no se comparte hasta marcar que se acepta
+
+#### Scenario: Cambia entre el aviso y la aceptación
+- **WHEN** el usuario acepta una clave y el servidor o el llavero traen ya otra
+- **THEN** no se comparte nada
+
+#### Scenario: Salir de algo compartido
+- **WHEN** el usuario elige «Quitar de compartido conmigo» y confirma
+- **THEN** desaparece de su lista y el dueño conserva su archivo
+
+### Requirement: Marcas que sobreviven
+Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de ese permiso. Si las marcas no se pueden guardar en disco, la app SHALL avisar y reintentarlo, y MUST NOT escribir en lo afectado hasta guardarlas; leer SHALL seguir funcionando. Con la lista de revocados llena, MUST olvidarse solo lo que tenga claves posteriores comprobadas en su carpeta, o cuya carpeta eliminó el usuario desde el teléfono; si no, SHALL rechazarse sin cambiar nada.
+
+#### Scenario: Permiso que vuelve atrás
+- **WHEN** el usuario sale de algo compartido y el servidor lo devuelve con una epoch menor
+- **THEN** no se abre, y si el dueño lo comparte de nuevo sí
+
+#### Scenario: Teléfono sin espacio
+- **WHEN** no se puede guardar la marca de una carpeta
+- **THEN** se puede abrir, pero no subir ni cambiar nada en ella, y la app lo dice
+
+#### Scenario: Carpeta de una revocación
+- **WHEN** el servidor deja de enseñar la carpeta de un enlace revocado, o dice que era de otra
+- **THEN** esa revocación no se olvida
+
+### Requirement: Enlaces públicos en la app
+El dueño SHALL poder crear, enseñar, copiar, enviar, editar y revocar enlaces, con contraseña, caducidad y límite de descargas. El fragmento y la contraseña MUST NOT enviarse al servidor, guardarse en disco ni aparecer en registros, y SHALL olvidarse al cerrar el diálogo o bloquear la app. La dirección MUST usar el servidor que añadió el usuario. Revocar SHALL rotar las claves y pedir confirmación.
+
+#### Scenario: Enlace con contraseña
+- **WHEN** se crea o se cambia un enlace con contraseña
+- **THEN** al servidor solo llegan la prueba derivada, los parámetros y las claves envueltas, y la web lo abre con el fragmento y la contraseña
+
+#### Scenario: Respuesta perdida
+- **WHEN** se corta la red al crear un enlace
+- **THEN** la app mira si existe antes de repetir, y no quedan dos
+
+### Requirement: Solicitudes de archivos en la app
+En sus carpetas, el dueño SHALL poder crear una solicitud con título, caducidad, máximo de archivos y de tamaño, copiar o enviar su enlace, cerrarla y borrarla. Lo recibido SHALL aceptarse al sincronizar, o al tocarlo, solo si la solicitud es de la cuenta y su clave lo abre, y con claves nuevas. Borrarla MUST anotarse antes de tocarla, y retirarse solo si consta que no se borró. MUST NOT darse por borrada con archivos suyos sin aceptar.
+
+#### Scenario: Archivo recibido
+- **WHEN** alguien sube un archivo por una solicitud y la app sincroniza
+- **THEN** el archivo aparece en la carpeta con su nombre y la web lo abre
+
+#### Scenario: Archivo que no abre
+- **WHEN** el servidor sirve como recibido algo que la clave de la solicitud no abre
+- **THEN** no se acepta y sigue marcado como sin aceptar
+
 ### Requirement: Papelera en el explorador
-El explorador SHALL mostrar los elementos propios de la papelera con su fecha de borrado y los días que quedan según el servidor, ordenarlos y restaurarlos, de uno en uno o varios. Abrir algo de la papelera SHALL avisar de que hay que restaurarlo. Lo que exija cambiar claves SHALL rechazarse antes de cambiar nada y ofrecerse en la web.
+El explorador SHALL mostrar los elementos propios de la papelera con su fecha de borrado y los días que quedan según el servidor, ordenarlos y restaurarlos, de uno en uno o varios. Abrir algo de la papelera SHALL avisar de que hay que restaurarlo. Si alguien pierde el acceso con ello, la app MUST anotarlo antes, cambiar las claves después y retomarlo si se corta.
 
 #### Scenario: Restaurar en su sitio
 - **WHEN** el usuario restaura un archivo y su carpeta existe
@@ -672,10 +772,10 @@ El explorador SHALL mostrar los elementos propios de la papelera con su fecha de
 
 #### Scenario: Restaurar quitaría acceso
 - **WHEN** ese archivo era de una carpeta compartida con alguien
-- **THEN** no cambia nada y la app ofrece hacerlo en la web
+- **THEN** vuelve a «Mi unidad» con claves nuevas y esa persona ya no lo abre
 
 ### Requirement: Eliminar para siempre en el explorador
-El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Antes de cada lote MUST pedir el llavero vigente; una carpeta con un cambio de claves sin terminar, o uno que no se sabe dónde está, SHALL dejarlo para la web.
+El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Una rotación anotada, dentro o en paradero desconocido, MUST NOT impedirlo.
 
 #### Scenario: Restaurado en otro dispositivo
 - **WHEN** el usuario vacía la papelera y otro dispositivo acaba de restaurar uno de los elementos
@@ -685,8 +785,19 @@ El explorador SHALL eliminar para siempre uno o varios elementos de la papelera,
 - **WHEN** la conexión se corta a mitad y el usuario pulsa «Reintentar»
 - **THEN** la app sincroniza y elimina solo lo que falta de lo confirmado
 
+### Requirement: Llavero tras eliminar
+Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST anotarlo en el teléfono antes de pedirlo, o no eliminar, hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte, sin repetir la petición. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
+
+#### Scenario: Corte al limpiar
+- **WHEN** se elimina una carpeta compartida y la app se cierra antes de guardar el llavero
+- **THEN** al volver a sincronizar se quita lo suyo y nada más
+
+#### Scenario: El servidor deja de enseñar una carpeta
+- **WHEN** desaparece algo que el usuario no eliminó desde el teléfono
+- **THEN** el llavero conserva sus permisos, suelos y rotaciones
+
 ### Requirement: Detalles en el explorador
-El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación, el dueño, el acceso y las fechas de un elemento, desde su menú, la carpeta actual y el visor; con varios elegidos, cuántos son y lo que ocupan. SHALL seguir los cambios del árbol, conservarse al girar y, sin conexión, mostrar lo que haya en el teléfono. El remitente de una solicitud MUST mostrarse como declarado por él.
+El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación, el dueño, el acceso y las fechas de un elemento, desde su menú, la carpeta actual y el visor; con varios elegidos, cuántos son y lo que ocupan. De lo propio SHALL enseñar personas, enlaces y solicitudes, y abrir «Compartir». SHALL seguir los cambios del árbol, conservarse al girar y, sin conexión, mostrar lo que haya en el teléfono. El remitente de una solicitud MUST mostrarse como declarado por él.
 
 #### Scenario: Desde el visor
 - **WHEN** el usuario abre los detalles de un vídeo que está viendo
@@ -718,3 +829,102 @@ Los detalles de un archivo SHALL listar sus versiones y permitir verlas, descarg
 #### Scenario: Bloqueo con una versión abierta
 - **WHEN** la app se bloquea mientras se ve una versión antigua
 - **THEN** se cierra y se borran sus claves
+
+### Requirement: Ajustes de la cuenta nativos
+Con el explorador de una cuenta abierto, la app SHALL ofrecer en pantallas propias lo que la web tiene en sus ajustes: contraseña, verificación en dos pasos, clave de recuperación, sesiones, datos del dispositivo e información del servidor. MUST comprobar la contraseña actual en el teléfono, abriendo con ella la clave maestra y la identidad, antes de enviar nada derivado de ella.
+
+#### Scenario: Contraseña actual equivocada
+- **WHEN** el usuario escribe mal su contraseña actual
+- **THEN** la app lo dice sin enviar nada al servidor
+
+#### Scenario: Teléfono sin medidor
+- **WHEN** el WebView no admite el medidor de contraseñas
+- **THEN** cambiar la contraseña abre los ajustes de la web
+
+### Requirement: Secretos en los ajustes de la cuenta
+Las contraseñas MUST NOT llegar a la web ni al servidor. Lo que esté a medias MUST borrarse al salir, bloquear la app, cambiar de cuenta o perder la sesión, y la pantalla MUST impedir capturas desde antes de dibujarse. Un secreto copiado SHALL borrarse del portapapeles al minuto o al salir, o al volver a la app si está en segundo plano, solo si sigue siendo lo que puso la app.
+
+#### Scenario: Bloqueo durante la preparación
+- **WHEN** la app se bloquea mientras prepara un cambio que aún no se envió
+- **THEN** no se envía ni se enseña nada, y al volver la app lo dice
+
+### Requirement: Cambio de contraseña sin pérdida de acceso
+La app SHALL envolver la misma clave maestra con la contraseña nueva y MUST comprobar antes de enviarla que la abre. Tras enviarla MUST leer de la cuenta qué contraseña quedó. Mientras no se sepa MUST NOT dar el cambio por hecho ni por fallido, SHALL repetir solo el mismo envío y SHALL avisar de conservar las dos contraseñas. La sesión de este teléfono, sus claves y la web de la cuenta SHALL seguir valiendo.
+
+#### Scenario: Respuesta perdida
+- **WHEN** el cambio llega al servidor y se corta la conexión antes de la respuesta
+- **THEN** la app comprueba la cuenta y dice que la contraseña cambió
+
+#### Scenario: App cerrada a mitad
+- **WHEN** la app muere después de enviar el cambio
+- **THEN** al volver a abrirla dice qué contraseña quedó, o que aún no se sabe
+
+#### Scenario: Vale la anterior tras un envío sin respuesta
+- **WHEN** la cuenta sigue con la contraseña anterior, pase el tiempo que pase
+- **THEN** la app dice que ahora vale la anterior y que se conserve la nueva, hasta comprobar la nueva o un cambio posterior, o hasta que el usuario lo dé por resuelto
+
+#### Scenario: Otro dispositivo se adelanta
+- **WHEN** la contraseña se cambia desde otro sitio a la vez
+- **THEN** la app dice que su cambio no se hizo
+
+### Requirement: Nota de los cambios en duda
+Antes de enviar un cambio de contraseña, de clave de recuperación o de dos pasos, la app MUST dejar escrito en el teléfono, sin secretos, que está en duda; si no puede, MUST NOT enviarlo. Una nota ilegible MUST tratarse como un resultado desconocido.
+
+#### Scenario: Teléfono sin espacio
+- **WHEN** la nota no se puede escribir
+- **THEN** no se envía nada y la app lo dice
+
+#### Scenario: Aviso resuelto que no se puede quitar del disco
+- **WHEN** no se puede borrar la nota ni escribir encima
+- **THEN** la app lo dice y conserva el aviso
+
+### Requirement: Clave de recuperación nueva
+La app SHALL mostrar la clave nueva y MUST NOT enviarla hasta que el usuario confirme que la guardó. Si no llega una respuesta clara, SHALL permitir repetir el mismo envío y SHALL avisar de conservar las dos claves. Mientras un envío anterior pueda llegar, MUST NOT dar por definitiva otra clave ni generarla sin avisar.
+
+#### Scenario: Otra clave con una en duda
+- **WHEN** el usuario genera otra con un envío anterior sin confirmar
+- **THEN** la app pide confirmación, dice que se guarden todas y explica cómo resolverlo
+
+#### Scenario: Bloqueo con la clave a la vista
+- **WHEN** la app se bloquea antes de confirmar la clave
+- **THEN** la clave se descarta, la app lo dice y la anterior sigue valiendo
+
+### Requirement: Verificación en dos pasos desde la app
+La app SHALL activar y desactivar la verificación en dos pasos, con el QR, la clave manual y la apertura en la app de códigos. MUST construir la dirección de alta con el secreto recibido y sus propios parámetros, sin usar la del servidor. Sin respuesta afirmativa a la activación MUST NOT decir que se activó con esa clave ni que no, ni pedir que se borre. El administrador MUST NOT poder desactivarla.
+
+#### Scenario: Enlace manipulado
+- **WHEN** el servidor devuelve un enlace con otros parámetros u otro secreto
+- **THEN** la app no lo usa: muestra y abre el suyo
+
+#### Scenario: Activación sin respuesta
+- **WHEN** se envía el código y no llega respuesta
+- **THEN** la app pide conservar la clave y comprobar que su código funciona
+
+### Requirement: Sesiones desde la app
+La app SHALL enseñar las sesiones de la cuenta, con la actual marcada, y cerrar una, las demás o todas; todas, con confirmación. MUST dar por cerradas solo las que el servidor deje de listar o de aceptar. Al cerrar todas, SHALL borrar la cookie y las claves de esta sesión, también las que guardó la web, sin depender de que el servidor responda, y MUST distinguir si solo quedó limpio este teléfono.
+
+#### Scenario: Cerrar todas sin red
+- **WHEN** no se sabe si la petición llegó y la sesión sigue valiendo
+- **THEN** la app dice que no consta, conserva la sesión y ofrece cerrarla solo en este teléfono
+
+#### Scenario: Dos cuentas con el mismo almacén web
+- **WHEN** termina la sesión de una cuenta y otra del mismo servidor comparte el almacén del WebView
+- **THEN** no se borran las claves web de la otra
+
+### Requirement: Avisos de la cuenta en la app
+La app SHALL avisar en el explorador y en los ajustes de la cuenta de los intentos fallidos de entrar, hasta que el usuario los dé por leídos, y de los cambios de resultado desconocido.
+
+#### Scenario: Intentos fallidos
+- **WHEN** hubo intentos fallidos y el usuario pulsa «Entendido»
+- **THEN** el aviso desaparece y no vuelve en otros dispositivos
+
+### Requirement: Datos locales de una cuenta
+La app SHALL permitir borrar la copia del árbol, los recientes, las miniaturas y los datos equivalentes de la web de una cuenta, sin tocar sus archivos, sus claves, las subidas pendientes ni los datos de otras cuentas. MUST esperar al resultado.
+
+#### Scenario: Borrado que falla
+- **WHEN** los datos de la web no se pueden borrar
+- **THEN** la app lo avisa y no lo da por hecho
+
+#### Scenario: Borrar datos locales
+- **WHEN** el usuario los borra con una subida en marcha
+- **THEN** la subida sigue y los datos vuelven a crearse la próxima vez que se abra la unidad

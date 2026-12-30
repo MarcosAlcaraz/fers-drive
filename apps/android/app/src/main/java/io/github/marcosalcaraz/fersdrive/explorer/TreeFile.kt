@@ -56,6 +56,7 @@ class Snapshot(
             short(n.encMeta)
             short(n.wrappedKey)
             out.writeByte(n.wrapKind.ordinal)
+            optional(n.wrapRef)
             out.writeLong(n.epoch)
             optional(n.version)
             out.writeLong(n.cipherBytes)
@@ -83,7 +84,8 @@ class Snapshot(
     }
 
     companion object {
-        private const val VERSION = 2
+        /** La 2 no llegó a publicarse y hubo dos distintas: se descarta. */
+        private const val VERSION = 3
 
         /** null si no es de esta versión de la app o no está entera. */
         fun decode(data: ByteArray): Snapshot? = try {
@@ -93,20 +95,24 @@ class Snapshot(
             fun short() = ByteArray(input.readUnsignedShort()).also(input::readFully)
             fun count(max: Int) = input.readInt().also { require(it in 0..max) }
             val version = input.readByte().toInt()
-            require(version in 1..VERSION)
+            require(version == 1 || version == VERSION)
             val user = id()
             val root = id()
-            // La 1 no llevaba fechas: se enseña igual, y se pide todo otra vez para tenerlas.
+            // La 1 no llevaba fechas ni a qué solicitud va sellado cada recibido: se enseña igual, y se pide todo otra vez para tenerlo.
             val since = input.readLong().let { if (version == 1) 0 else it }
             fun date() = if (version == 1) 0 else input.readLong()
             val nodes = List(count(DriveTree.MAX_NODES)) {
                 val nodeId = id()
                 val parent = optional()
                 val flags = input.readByte().toInt()
+                val meta = short()
+                val key = short()
+                val kind = WrapKind.entries[input.readByte().toInt()]
+                val ref = if (version == 1) null else optional()
                 val node = DriveNode(
-                    nodeId, parent, flags and 1 != 0, short(), short(), WrapKind.entries[input.readByte().toInt()], input.readLong(),
+                    nodeId, parent, flags and 1 != 0, meta, key, kind, input.readLong(),
                     optional(), input.readLong(), flags and 2 != 0, flags and 4 != 0, flags and 8 != 0, input.readLong(), input.readLong(),
-                    flags and 16 != 0, date(), date(),
+                    flags and 16 != 0, ref, date(), date(),
                 )
                 node to if (flags and 32 != 0) String(short(), Charsets.UTF_8) else null
             }

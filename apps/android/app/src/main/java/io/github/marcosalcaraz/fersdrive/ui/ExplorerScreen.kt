@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -156,11 +155,19 @@ internal class Actions(val controller: AppController, val accountId: String, val
     fun open(row: FileRow) = when {
         // Como la web: también las carpetas.
         row.trashed -> controller.toast(controller.app.getString(R.string.explorer_in_trash))
-        // Recibido sin aceptar: solo la web tiene cómo abrirlo.
+        row.received -> explorer.people.accept(row.id)
+        // Importado sin aceptar: solo la web tiene cómo abrirlo.
         row.name == NodeName.Sealed -> webItem(row, select = true)
         row.folder -> explorer.openFolder(row.id)
         else -> explorer.view(row)
     }
+
+    fun share(row: FileRow) {
+        (row.name as? NodeName.Known)?.let { explorer.people.open(row.id, it.name, row.folder) }
+    }
+
+    /** «Compartir» de lo que tiene las claves por actualizar; null, la carpeta que se ve. */
+    fun fixKeys(item: Id?) = (item ?: explorer.ui.value.folder)?.let(explorer.people::openPending)
 
     fun trash(rows: List<FileRow>) = explorer.changes.trash(rows.map { it.id }, (rows.singleOrNull()?.name as? NodeName.Known)?.name)
 
@@ -275,6 +282,8 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     val viewer by actions.explorer.viewer.collectAsState()
     val details by actions.explorer.details.collectAsState()
     val covered = viewer != null || details != null
+    val panels by actions.controller.panels.open.collectAsState()
+    val admin = panels[actions.accountId]?.ui?.collectAsState()?.value?.admin == true
     fun go(section: Section) {
         close()
         actions.explorer.openSection(section)
@@ -298,9 +307,13 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     DrawerItem(R.drawable.ic_clock, R.string.explorer_recent, ui.place == Section.RECENT) { go(Section.RECENT) }
                     DrawerItem(R.drawable.ic_star, R.string.explorer_starred, ui.place == Section.STARRED) { go(Section.STARRED) }
                     DrawerItem(R.drawable.ic_trash_2, R.string.explorer_trash, ui.place == Section.TRASH) { go(Section.TRASH) }
-                    DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings, web = true) {
+                    DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings) {
                         close()
-                        actions.web("/settings")
+                        actions.controller.showAccountSettings()
+                    }
+                    if (admin) DrawerItem(R.drawable.ic_shield, R.string.explorer_admin, web = true) {
+                        close()
+                        actions.web("/admin")
                     }
                     StorageMeter(actions) { go(Section.TRASH) }
                 }
@@ -321,6 +334,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     if (selected.isEmpty() && ui.synced && ui.canAdd && ui.state == FolderState.READY) New(actions, ui, edit, Modifier.align(Alignment.BottomEnd).padding(16.dp))
                 }
                 ChangeBar(actions)
+                SharingBar(actions)
                 UploadsPanel(actions)
                 Transfers(actions)
             }
@@ -331,7 +345,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     }
     details?.let {
         // Sobre el visor, oscuro como él.
-        if (viewer != null) FersDriveTheme(dark = true) { DetailsScreen(actions, it, edit) } else DetailsScreen(actions, it, edit)
+        if (viewer != null) FersDriveColors(dark = true) { DetailsScreen(actions, it, edit) } else DetailsScreen(actions, it, edit)
     }
     EditDialogs(actions, ui, edit)
     TrashDialogs(actions, edit)
@@ -504,8 +518,10 @@ private fun Banners(actions: Actions, ui: ExplorerUi) {
         "keyring_fork" -> R.string.explorer_keyring_fork
         else -> R.string.explorer_keyring_unreadable
     }
+    AccountNotices(actions.controller, actions.accountId)
     keyring?.let { Banner(stringResource(it)) }
     if (ui.state == FolderState.READY && ui.rows.any { it.name == NodeName.Rollback }) Banner(stringResource(R.string.explorer_rollback))
+    if (ui.floorsUnsaved) Banner(stringResource(R.string.explorer_floors_unsaved))
     if (!ui.synced && ui.state != FolderState.LOADING) {
         Notice(stringResource(if (ui.error != null) R.string.explorer_offline else R.string.explorer_syncing_copy))
     }
@@ -528,17 +544,11 @@ internal fun Notice(text: String, action: Int? = null, run: () -> Unit = {}) = R
     if (action != null) TextButton(onClick = run) { Text(stringResource(action)) } else Spacer(Modifier.width(12.dp))
 }
 
-/** Aceptar a alguien, o a quien cambió de claves, se hace en la web. */
 @Composable
 private fun SharedNotices(actions: Actions, ui: ExplorerUi) {
     val web = { actions.web("/shared") }
     if (ui.keyringError != null) Notice(stringResource(R.string.explorer_keyring_shared))
-    if (ui.sharesPending > 0) {
-        Notice(pluralStringResource(R.plurals.explorer_shares_pending, ui.sharesPending, ui.sharesPending), R.string.explorer_open_web, web)
-    }
-    if (ui.sharesBlocked > 0) {
-        Notice(pluralStringResource(R.plurals.explorer_shares_blocked, ui.sharesBlocked, ui.sharesBlocked), R.string.explorer_open_web, web)
-    }
+    Strangers(actions, ui.strangers)
     if (ui.sharedError == "too_many_shared") Notice(stringResource(R.string.explorer_shared_too_many), R.string.explorer_open_web, web)
     else if (ui.sharesLeft > 0) Notice(stringResource(R.string.explorer_shares_left), R.string.explorer_open_web, web)
     if (ui.sharesDown > 0) {
@@ -869,16 +879,19 @@ internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean
                 }
                 if (row.foreign) item(R.drawable.ic_copy, R.string.explorer_copy_to_mine) { actions.copyToMine(listOf(row)) }
             }
+            if (readable && synced && row.canShare) item(R.drawable.ic_share_2, R.string.sharing_action) { actions.share(row) }
+            if (synced && row.received) item(R.drawable.ic_inbox, R.string.requests_accept) { actions.explorer.people.accept(row.id) }
             if (!synced) Unit
             else if (row.starred) item(R.drawable.ic_star_off, R.string.explorer_unstar) { actions.explorer.changes.star(listOf(row.id), false) }
             else item(R.drawable.ic_star, R.string.explorer_star) { actions.explorer.changes.star(listOf(row.id), true) }
             if (synced && row.canStructure) item(R.drawable.ic_trash_2, R.string.explorer_to_trash) { actions.trash(listOf(row)) }
+            if (synced && row.foreign && row.parent == null) item(R.drawable.ic_x, R.string.sharing_leave) { edit.leaving = row }
             if (row.trashed && !row.foreign && state.synced) {
                 item(R.drawable.ic_rotate_ccw, R.string.explorer_restore) { actions.explorer.changes.restore(listOf(row.id)) }
                 item(R.drawable.ic_trash_2, R.string.explorer_purge) { edit.purging = Purge(listOf(row)) }
             }
             item(R.drawable.ic_info, R.string.details_title) { actions.details(listOf(row.id)) }
-            if (!row.trashed) item(R.drawable.ic_share_2, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
+            if (row.inWeb) item(R.drawable.ic_external_link, R.string.explorer_open_web, web = true) { actions.webItem(row, select = true) }
         }
     }
 }
@@ -953,7 +966,7 @@ internal fun kindOf(row: FileRow, meta: FileMeta?): FileKind =
     if (row.kind != FileKind.GENERIC || meta?.mime == null) row.kind else FileKind.of(false, null, meta.mime)
 
 @Composable
-internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = isSystemInDarkTheme()) {
+internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = LocalDark.current) {
     val style = STYLES.getValue(kind)
     Icon(painterResource(style.icon), null, Modifier.size(size.dp), tint = if (dark) style.dark else style.light)
 }

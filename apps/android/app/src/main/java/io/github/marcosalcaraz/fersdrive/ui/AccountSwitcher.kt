@@ -142,7 +142,7 @@ fun AccountSwitcher(controller: AppController) {
                 )
             }
             ListItem(
-                headlineContent = { Text(stringResource(R.string.settings)) },
+                headlineContent = { Text(stringResource(R.string.app_settings)) },
                 modifier = Modifier.clickable { controller.show(Screen.SETTINGS) },
             )
         }
