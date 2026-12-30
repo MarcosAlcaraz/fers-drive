@@ -67,6 +67,13 @@ class FakeDrive : DriveTransport {
     val theirs = HashSet<Id>()
     val tombstones = ArrayList<JSONObject>()
     private val versions = HashMap<Id, JSONObject>()
+
+    /** Las que ya no son la vigente, la más reciente primero. */
+    val older = HashMap<Id, ArrayList<JSONObject>>()
+
+    /** Lo que responde `/versions`, para que las pruebas mientan. */
+    var listed: (List<JSONObject>) -> List<JSONObject> = { it }
+    var trashedAt = "2026-01-02T03:04:05.678Z"
     val blobs = HashMap<Id, ByteArray>()
     private var seq = 0L
     var encPrefs: ByteArray? = null
@@ -137,6 +144,7 @@ class FakeDrive : DriveTransport {
         val before = versions.getValue(file)
         val temp = file(Ids.root, "tmp", content)
         val now = JSONObject(versions.getValue(temp).toString())
+        older.getOrPut(file) { ArrayList() }.add(0, JSONObject(before.toString()).put("current", false))
         val version = Id.parse(now.getString("id"))
         val cvk = unwrapContentKey(nk.getValue(temp), Base64.getUrlDecoder().decode(now.getString("wrappedCvk")), version, temp, 0)
         versions[file] = now.put("wrappedCvk", encodeB64Url(wrapContentKey(nk.getValue(file), cvk, version, file, 0)))
@@ -144,6 +152,8 @@ class FakeDrive : DriveTransport {
         touch(file).put("currentVersionId", version.toString())
         return before
     }
+
+    fun olderOf(file: Id): List<Id> = older[file].orEmpty().map { it.id("id") }
 
     fun versionOf(file: Id): Id = Id.parse(versions.getValue(file).getString("id"))
 
@@ -215,6 +225,8 @@ class FakeDrive : DriveTransport {
         val page = all.take(minOf(pageSize, limit.toInt()))
         return FakeServer.ok(JSONObject().put("nodes", JSONArray(page)).put("hasMore", all.size > page.size).toString())
     }
+
+    var usage = """{"usedBytes":95,"quotaBytes":100,"breakdown":{"files":20,"oldVersions":30,"trash":45},"trashRetentionDays":30,"versionKeepCount":10,"versionKeepDays":30}"""
 
     /** Derivados cifrados, por versión. */
     val derivatives = HashMap<Pair<Id, String>, ByteArray>()
@@ -311,7 +323,12 @@ class FakeDrive : DriveTransport {
                 }
             path == "/api/shares/received" -> FakeServer.ok(received())
             path.startsWith("/api/shares/received/") -> receivedTree(path).also { if ("limit=1000" in path) after(path) }
-            path.endsWith("/versions") -> FakeServer.ok(JSONArray().put(wire(versions.getValue(Id.parse(path.split('/')[3])))).toString())
+            path == "/api/me/usage" -> FakeServer.ok(usage)
+            path.endsWith("/versions") -> {
+                val id = Id.parse(path.split('/')[3])
+                if (id !in nodes) return FakeServer.error(404, "not_found")
+                FakeServer.ok(JSONArray(listed((listOf(versions.getValue(id)) + older[id].orEmpty()).map(::wire))).toString())
+            }
             else -> account.send(method, path, json)
         }
     }
@@ -414,8 +431,17 @@ class FakeDrive : DriveTransport {
         if (path.size == 1) return insert(o, folder = true).toString()
         val id = Id.parse(path[1])
         val n = nodes[id] ?: fail("not_found", 404)
+        if (id in theirs && (method == "DELETE" && path.size != 3 || path.getOrNull(2) == "restore")) fail("forbidden", 403)
         when (path.getOrNull(2)) {
-            null -> {
+            null -> if (method == "DELETE") {
+                if (n.isNull("trashedAt")) fail("not_trashed")
+                fun drop(at: Id) {
+                    nodes.values.filter { it.optString("parentId") == at.toString() }.map { it.id("id") }.forEach(::drop)
+                    purge(at)
+                }
+                drop(id)
+                return ""
+            } else {
                 if (o.has("parentId")) {
                     if (n.getString("parentId") != o.getString("expectedParentId")) fail("conflict")
                     return rehang(id, o).toString()
@@ -424,14 +450,31 @@ class FakeDrive : DriveTransport {
                 n.put("encMeta", o.getString("encMeta"))
             }
             "star" -> n.put("starred", method == "PUT")
-            "trash" -> n.put("trashedAt", "2026-01-02T03:04:05.678Z")
+            "trash" -> n.put("trashedAt", trashedAt)
             "restore" -> {
                 if (n.isNull("trashedAt")) fail("not_trashed")
                 if (o.has("parentId")) rehang(id, o)
                 else if (nodes[n.id("parentId")]?.isNull("trashedAt") != true) fail("parent_unavailable")
                 n.put("trashedAt", JSONObject.NULL)
             }
-            "versions" -> return JSONObject().put("upload", begin(id, o)).toString()
+            "versions" -> if (path.size > 3) {
+                val v = Id.parse(path[3])
+                val now = versions.getValue(id)
+                val list = older[id] ?: ArrayList()
+                if (method == "DELETE") {
+                    if (now.id("id") == v) fail("version_current")
+                    if (!list.removeIf { it.id("id") == v }) fail("not_found", 404)
+                } else {
+                    if (!n.isNull("trashedAt")) fail("trashed")
+                    if (now.id("id") != v) {
+                        val chosen = list.firstOrNull { it.id("id") == v } ?: fail("not_found", 404)
+                        list.remove(chosen)
+                        list.add(0, now.put("current", false))
+                        versions[id] = chosen.put("current", true)
+                        n.put("currentVersionId", v.toString())
+                    }
+                }
+            } else return JSONObject().put("upload", begin(id, o)).toString()
             "copy" -> {
                 if (strictCopy) fail("invalid_request", 400)
                 val from = o.getString("sourceVersionId")

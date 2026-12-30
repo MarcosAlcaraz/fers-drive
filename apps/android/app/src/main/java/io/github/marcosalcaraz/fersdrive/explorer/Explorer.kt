@@ -143,7 +143,7 @@ sealed interface Place {
     data class Folder(val id: Id) : Place
 }
 
-enum class Section : Place { SHARED, RECENT, STARRED, SEARCH }
+enum class Section : Place { SHARED, RECENT, STARRED, TRASH, SEARCH }
 
 data class ExplorerUi(
     val step: Step = Step.OPENING,
@@ -193,7 +193,7 @@ data class Activity(val uploading: Boolean, val downloading: Boolean, val done: 
 
 class FileMeta(val size: Long, val mime: String?)
 
-/** La versión vigente de un archivo, ya comprobada, con sus claves de contenido: quien la recibe la cierra. */
+/** Una versión de un archivo, la vigente o la elegida, ya comprobada, con sus claves de contenido: quien la recibe la cierra. */
 class Opened(
     val node: Id,
     val version: DriveVersion,
@@ -211,6 +211,8 @@ data class Transfer(
     val size: Long? = null,
     val done: Long = 0,
     val error: String? = null,
+    /** La versión elegida; null, la vigente. */
+    val version: Id? = null,
 )
 
 /**
@@ -277,7 +279,12 @@ class Explorer(
         override suspend fun freshen(force: Boolean, shared: Boolean) = self.freshen(force, shared)
         override suspend fun current(node: Id, force: Boolean) = self.current(tree, node, force)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
-        override suspend fun openContent(node: Id) = self.openContent(tree, node)
+        override suspend fun openContent(node: Id, chosen: Id?) = self.openContent(tree, node, chosen)
+        override suspend fun versions(node: Id) = self.versions(tree, node)
+        override fun freed() {
+            self.measure()
+            _details.value?.reload()
+        }
         override fun changed() = self.changed()
         override fun uploaded(node: Id) = self.record(node, Recents.Kind.UPLOAD)
         override fun errorOf(e: Exception) = self.errorOf(e)
@@ -303,6 +310,33 @@ class Explorer(
     fun closeViewer() {
         _viewer.value?.dispose()
         _viewer.value = null
+    }
+
+    private val _details = MutableStateFlow<Details?>(null)
+
+    /** El panel de detalles, encima de la lista o del visor, o null. */
+    val details = _details.asStateFlow()
+
+    fun openDetails(ids: List<Id>) {
+        val t = tree ?: return
+        if (closed || host.locked || _ui.value.step != Step.READY || ids.isEmpty()) return
+        closeDetails()
+        val d = Details(link, host, scope, outer, { _ui.value.synced }, { tree, nodes -> rows(tree, nodes) }, ids, ::closeDetails)
+        _details.value = d
+        scope.launch { d.refresh(t) }
+        // Cuántas versiones se conservan.
+        if (_storage.value == null) measure()
+    }
+
+    fun closeDetails() {
+        _details.value?.dispose()
+        _details.value = null
+    }
+
+    /** Todo lo descifrado que se esté viendo; los detalles, que son nombres como los de la lista, se quedan. */
+    fun closeViewers() {
+        _details.value?.closeViewer()
+        closeViewer()
     }
 
     val change get() = changes.ui
@@ -980,7 +1014,11 @@ class Explorer(
 
     /** Lo que pasa a los archivos del visor mientras está abierto: otro nombre, destacado, o que ya no están. */
     private suspend fun refreshViewer(t: DriveTree) {
-        val v = _viewer.value ?: return
+        for (v in listOfNotNull(_viewer.value, _details.value?.viewer?.value)) refreshViewer(t, v)
+        _details.value?.refresh(t)
+    }
+
+    private suspend fun refreshViewer(t: DriveTree, v: Viewer) {
         val ids = v.ids
         val fresh = withContext(work) {
             val trashed = HashMap<Id, Boolean>()
@@ -988,7 +1026,7 @@ class Explorer(
             t.decryptNames(nodes)
             rows(t, nodes)
         }
-        if (!closed && _viewer.value === v) v.refresh(fresh)
+        if (!closed && (_viewer.value === v || _details.value?.viewer?.value === v)) v.refresh(fresh)
     }
 
     /** Las marcas siguen pendientes, para el próximo guardado, hasta que se confirma su escritura. */
@@ -1002,6 +1040,7 @@ class Explorer(
         Section.SHARED -> t.sharedRoots()
         Section.RECENT -> recents.list(t)
         Section.STARRED -> t.starred()
+        Section.TRASH -> t.trashed()
         else -> emptyList()
     }
 
@@ -1066,6 +1105,7 @@ class Explorer(
                 version = n.version,
                 sortKey = text?.let(host::sortKey),
                 path = t.pathOf(n),
+                trashedAt = n.trashedAt.takeIf { n.trashed && it > 0 },
             )
         }
     }
@@ -1109,14 +1149,21 @@ class Explorer(
         go(section)
         // Al entrar, lo que haya ahora.
         if (section == Section.SHARED) pull()
+        // Los días que quedan salen de la política del servidor.
+        if (section == Section.TRASH) measure()
     }
 
     val isRoot get() = stack.size <= 1
 
     /** Atrás dentro del explorador; false en «Mi unidad». */
     fun back(): Boolean {
-        _viewer.value?.let {
-            if (!it.leaveFullscreen()) closeViewer()
+        val panel = _details.value
+        (if (panel != null) panel.viewer.value else _viewer.value)?.let {
+            if (!it.leaveFullscreen()) it.close()
+            return true
+        }
+        if (panel != null) {
+            closeDetails()
             return true
         }
         if (_ui.value.step != Step.READY || isRoot) return false
@@ -1269,20 +1316,22 @@ class Explorer(
     private var nextTransfer = 1
     private val downloadSlots = Semaphore(2)
 
-    fun save(node: Id, name: String, mode: SaveMode) {
+    /** [version]: una concreta, en vez de la vigente. */
+    fun save(node: Id, name: String, mode: SaveMode, version: Id? = null) {
         val t = tree ?: return
-        if (closed || !synced || host.locked || _transfers.value.any { it.node == node && it.mode == mode && it.error == null }) return
+        if (closed || !synced || host.locked) return
+        if (_transfers.value.any { it.node == node && it.version == version && it.mode == mode && it.error == null }) return
         if (!host.canSave(mode)) return
-        record(node, Recents.Kind.OPEN)
+        if (version == null) record(node, Recents.Kind.OPEN)
         val id = nextTransfer++
-        _transfers.update { it + Transfer(id, node, name, mode) }
+        _transfers.update { it + Transfer(id, node, name, mode, version = version) }
         lateinit var me: Running
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var opened: Opened? = null
             var target: FileSink? = null
             try {
                 val sink = downloadSlots.withPermit {
-                    val o = openContent(t, node).also { opened = it }
+                    val o = openContent(t, node, version).also { opened = it }
                     val v = o.version
                     val meta = o.meta
                     change(id) { it.copy(size = meta.size) }
@@ -1330,13 +1379,29 @@ class Explorer(
         throw LoginError("version_mismatch")
     }
 
-    /** La versión vigente, abierta por el camino de claves de ahora. */
-    private suspend fun openContent(t: DriveTree, node: Id): Opened {
-        val v = freshVersion(t, node)
+    /**
+     * Las versiones según el servidor, si entre ellas está la que el árbol da por vigente. Si no, puede ser
+     * una edición de otro dispositivo: como en [freshVersion].
+     */
+    private suspend fun versions(t: DriveTree, node: Id): List<DriveVersion> {
+        suspend fun ask(): List<DriveVersion>? {
+            val all = withContext(io) { api.versions(node) }
+            val current = withContext(work) { (t.node(node) ?: throw LoginError("not_found")).version }
+            return all.takeIf { l -> l.any { it.id == current } }
+        }
+        ask()?.let { return it }
+        resync(withContext(work) { t.node(node)?.foreign == true })
+        return ask() ?: throw LoginError("version_mismatch")
+    }
+
+    /** La versión vigente, o la elegida, abierta por el camino de claves de ahora. */
+    private suspend fun openContent(t: DriveTree, node: Id, chosen: Id? = null): Opened {
+        val v = if (chosen == null) freshVersion(t, node)
+        else versions(t, node).firstOrNull { it.id == chosen } ?: throw LoginError("version_gone")
         var opened: Opened? = null
         try {
             return withContext(work) {
-                t.openVersion(node, v) { cvk, m ->
+                t.openVersion(node, v, chosen) { cvk, m ->
                     Opened(node, v, ContentKeys(cvk, v.blobId, v.chunkLog2), metaOf(m.size, m.fields["mime"])).also { opened = it }
                 }
             }
@@ -1380,7 +1445,7 @@ class Explorer(
     fun retry(id: Int) {
         val t = _transfers.value.firstOrNull { it.id == id && it.error != null } ?: return
         cancel(id)
-        save(t.node, t.name, t.mode)
+        save(t.node, t.name, t.mode, t.version)
     }
 
     // --- Almacenamiento --------------------------------------------------------------------
@@ -1390,27 +1455,38 @@ class Explorer(
     /** Lo último que dijo el servidor, o null si aún no se sabe. */
     val storage = _storage.asStateFlow()
     private var measuring: Job? = null
+    private var measureAgain = false
 
-    /** Al abrir el menú. Si falla, queda lo de antes. */
+    /** Al abrir el menú y tras liberar espacio. Si falla, queda lo de antes. */
     fun measure() {
-        if (closed || !_ui.value.open || measuring?.isActive == true) return
+        if (closed || !_ui.value.open) return
+        // Lo que esté en camino pudo contarse antes del cambio.
+        measureAgain = true
+        if (measuring?.isActive == true) return
         measuring = scope.launch {
-            try {
-                val mine = withContext(io) { api.storage() }
-                // Sin cuota, el límite es el del servidor, que solo conoce un administrador.
-                val left = if (mine.quota != null) mine.left else try {
-                    withContext(io) { api.serverLeft() }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                _storage.value = mine.copy(left = left)
+            while (measureAgain) {
+                measureAgain = false
+                measureNow()
+            }
+        }
+    }
+
+    private suspend fun measureNow() {
+        try {
+            val mine = withContext(io) { api.storage() }
+            // Sin cuota, el límite es el del servidor, que solo conoce un administrador.
+            val left = if (mine.quota != null) mine.left else try {
+                withContext(io) { api.serverLeft() }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                if (errorOf(e).status == 401) lost()
+            } catch (_: Exception) {
+                null
             }
+            _storage.value = mine.copy(left = left)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (errorOf(e).status == 401) lost()
         }
     }
 
@@ -1434,6 +1510,7 @@ class Explorer(
 
     private fun dispose(keepFloors: Boolean = true, forget: Boolean = false) {
         closed = true
+        closeDetails()
         closeViewer()
         uploads.close(forget)
         _selection.value = emptySet()
@@ -1489,6 +1566,6 @@ class Explorer(
 
         /** Elementos por trozo de búsqueda, antes de ceder el hilo. */
         private const val SCAN = 5000
-        private val MIME = Regex("^[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}$")
+        val MIME = Regex("^[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}$")
     }
 }

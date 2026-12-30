@@ -61,6 +61,8 @@ class Snapshot(
             out.writeLong(n.cipherBytes)
             out.writeLong(n.updatedAt)
             out.writeLong(n.changeSeq)
+            out.writeLong(n.trashedAt)
+            out.writeLong(n.createdAt)
             name?.let { short(utf8(it)) }
         }
         out.writeInt(grants.size)
@@ -81,7 +83,7 @@ class Snapshot(
     }
 
     companion object {
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         /** null si no es de esta versión de la app o no está entera. */
         fun decode(data: ByteArray): Snapshot? = try {
@@ -101,7 +103,7 @@ class Snapshot(
                 val node = DriveNode(
                     nodeId, parent, flags and 1 != 0, short(), short(), WrapKind.entries[input.readByte().toInt()], input.readLong(),
                     optional(), input.readLong(), flags and 2 != 0, flags and 4 != 0, flags and 8 != 0, input.readLong(), input.readLong(),
-                    flags and 16 != 0,
+                    flags and 16 != 0, input.readLong(), input.readLong(),
                 )
                 node to if (flags and 32 != 0) String(short(), Charsets.UTF_8) else null
             }

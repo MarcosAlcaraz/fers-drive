@@ -379,6 +379,10 @@ class DriveTreeTest : CryptoTestBase() {
         tree.openVersion(f, api.currentVersion(f)) { _, m -> assertEquals(200L, m.size) }
         drive.onCall = { if (it.endsWith("/versions")) FakeServer.ok("[$old]") else null }
         assertEquals("version_mismatch", code { tree.openVersion(f, api.currentVersion(f)) { _, _ -> } })
+        // Si se eligió esa, sí; si se eligió otra, tampoco.
+        val v = api.currentVersion(f)
+        tree.openVersion(f, v, v.id) { _, m -> assertEquals(100L, m.size) }
+        assertEquals("version_mismatch", code { tree.openVersion(f, v, Id.random()) { _, _ -> } })
     }
 
     @Test fun `una marca sigue pendiente hasta confirmar su escritura`() {

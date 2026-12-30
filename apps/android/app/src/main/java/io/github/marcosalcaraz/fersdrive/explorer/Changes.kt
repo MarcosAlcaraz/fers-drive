@@ -44,8 +44,17 @@ internal interface DriveLink {
     /** Versión vigente de un archivo, que es la del árbol. */
     suspend fun freshVersion(node: Id): DriveVersion
 
-    /** Abre la versión vigente de un archivo: el único camino hasta su contenido, para guardarlo o para verlo. */
-    suspend fun openContent(node: Id): Opened
+    /**
+     * Abre la versión vigente de un archivo, o la que eligió el usuario ([chosen]): el único camino hasta su
+     * contenido, para guardarlo o para verlo.
+     */
+    suspend fun openContent(node: Id, chosen: Id? = null): Opened
+
+    /** Versiones de un archivo, la más reciente primero; la vigente del árbol es una de ellas. */
+    suspend fun versions(node: Id): List<DriveVersion>
+
+    /** Se eliminó algo para siempre: el uso es otro. */
+    fun freed()
 
     /** El árbol cambió sin sincronizar: hay que volver a pintar la carpeta. */
     fun changed()
@@ -69,7 +78,7 @@ enum class Rotation {
     UNKNOWN,
 }
 
-enum class ChangeKind { CREATE, RENAME, MOVE, COPY, TRASH, STAR, UNSTAR, UNDO }
+enum class ChangeKind { CREATE, RENAME, MOVE, COPY, TRASH, STAR, UNSTAR, UNDO, RESTORE, PURGE, RESTORE_VERSION, DELETE_VERSION }
 
 /** Un cambio para la barra de avisos. */
 data class ChangeUi(
@@ -89,8 +98,12 @@ data class ChangeUi(
     /** Al deshacer, algo volvió a «Mi unidad» porque su carpeta ya no está. */
     val toRoot: Boolean = false,
     val rotation: Rotation = Rotation.NO,
-    /** Al tirar: los que ya se habían eliminado del todo en otro sitio. */
+    /** Al tirar o restaurar: los que ya se habían eliminado del todo en otro sitio. */
     val gone: Int = 0,
+    /** Al eliminar: los que alguien sacó antes de la papelera, y se quedan. */
+    val kept: Int = 0,
+    /** [item] sigue en la papelera. */
+    val inTrash: Boolean = false,
 )
 
 /**
@@ -107,6 +120,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         val target: Id? = null,
         val targetName: String? = null,
         val undoes: Change? = null,
+        val version: Id? = null,
     ) {
         val id = ++last
 
@@ -132,6 +146,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
         /** Los que ya no existen: no se pueden sacar de la papelera. */
         val gone = HashSet<Id>()
+        val kept = HashSet<Id>()
         var toRoot = false
 
         /** Uno de los movidos que tiene una rotación pendiente. */
@@ -146,6 +161,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             toRoot,
             if (rotated != null) Rotation.YES else if (moved.values.any { it.by === this }) Rotation.UNKNOWN else Rotation.NO,
             gone.size,
+            kept.size,
+            inTrash = failed != null && (kind == ChangeKind.RESTORE || kind == ChangeKind.PURGE || undoes?.kind == ChangeKind.TRASH),
         )
     }
 
@@ -173,6 +190,16 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     fun trash(ids: List<Id>, name: String?) = start(Change(ChangeKind.TRASH, ids, name))
 
     fun star(ids: List<Id>, on: Boolean) = start(Change(if (on) ChangeKind.STAR else ChangeKind.UNSTAR, ids))
+
+    /** Cada uno a su carpeta o, si ya no está, a «Mi unidad». */
+    fun restore(ids: List<Id>) = start(Change(ChangeKind.RESTORE, ids))
+
+    /** Elimina para siempre [ids], y solo eso: lo que haya llegado después a la papelera se queda. */
+    fun purge(ids: List<Id>) = start(Change(ChangeKind.PURGE, ids))
+
+    fun restoreVersion(id: Id, version: Id) = start(Change(ChangeKind.RESTORE_VERSION, listOf(id), version = version))
+
+    fun deleteVersion(id: Id, version: Id) = start(Change(ChangeKind.DELETE_VERSION, listOf(id), version = version))
 
     /** Deshace el aviso [id], si sigue siendo el que se ve. */
     fun undo(id: Int) {
@@ -221,6 +248,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                     if (link.errorOf(e).status == 401) return@launch link.lost()
                 }
                 _ui.value = c.ui(running = false, error?.code)
+                // También si se quedó a medias.
+                if (c.kind == ChangeKind.PURGE || c.kind == ChangeKind.DELETE_VERSION) link.freed()
             }
         }
     }
@@ -231,8 +260,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         val here = work { ((if (c.kind == ChangeKind.CREATE) emptyList() else c.items) + listOfNotNull(c.target)).map(::node) }
         if (c.shared && null in here) link.resync(shared = true)
         c.shared = c.shared || here.any { it?.foreign == true }
-        // Destacar, tirar y sacar de la papelera no usan ninguna clave.
-        if (c.kind !in setOf(ChangeKind.STAR, ChangeKind.UNSTAR, ChangeKind.TRASH) && c.undoes?.kind != ChangeKind.TRASH) link.freshen()
+        // Esto no cifra nada; sacar algo a «Mi unidad», sí, y lo pone al día por su cuenta.
+        if (c.kind !in KEYLESS && c.undoes?.kind != ChangeKind.TRASH) link.freshen()
         precheck(c)
         for (id in c.items) {
             if (id in c.done) continue
@@ -256,6 +285,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             ChangeKind.MOVE -> each { assertMovable(it, c.target!!) }
             ChangeKind.COPY -> each { assertCopyable(it, c.target) }
             ChangeKind.TRASH -> each { assertTrashable(it) }
+            ChangeKind.RESTORE -> each { assertInMyTrash(it) }
+            ChangeKind.PURGE -> each { assertPurgeable(it) }
             ChangeKind.UNDO -> if (c.undoes!!.kind == ChangeKind.MOVE) each { assertMovable(it, c.undoes.from.getValue(it)) }
             else -> Unit
         }
@@ -321,6 +352,10 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
                 copyAll(c, id, parent, name)
             }
             ChangeKind.TRASH -> trash(c, id)
+            ChangeKind.RESTORE -> bringBack(c, id)
+            ChangeKind.PURGE -> purge(c, id)
+            ChangeKind.RESTORE_VERSION -> restoreVersion(c, id, c.version!!)
+            ChangeKind.DELETE_VERSION -> deleteVersion(c, id, c.version!!)
             ChangeKind.STAR, ChangeKind.UNSTAR -> {
                 val on = c.kind == ChangeKind.STAR
                 settle(c, id, { t -> t.node(id)?.starred == on }) {
@@ -370,14 +405,77 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     private suspend fun restore(c: Change, id: Id) = settle(c, id, { t -> t.node(id)?.trashed == false }) {
         val n = work { node(id) } ?: throw LoginError("not_found")
         try {
-            put(id, io { link.api.restore(id, n.epoch) })
+            put(id, restored(io { link.api.restore(id, n.epoch) }))
         } catch (e: LoginError) {
             if (e.code != "parent_unavailable") throw e
+            // `withAccessCheck` de la web. Si alguien pierde el acceso, `rewrap` lanza `access_lost` antes de
+            // pedir nada y se ofrece la web. La rotación nativa (4b) se engancha aquí: anotar la intención en
+            // el llavero, restaurar y rotar.
             link.freshen(force = true)
             val keys = work { rewrap(id, rootId) }
             moved[id] = Moved(c)
-            put(id, io { link.api.restore(id, keys) })
+            put(id, restored(io { link.api.restore(id, keys) }), keys.to)
             c.toRoot = true
+        }
+    }
+
+    private fun restored(n: DriveNode): DriveNode = if (n.trashed) throw LoginError("bad_response") else n
+
+    /** Restaurar desde la papelera: lo que ya no existe o ya se sacó en otro sitio no para el lote. */
+    private suspend fun bringBack(c: Change, id: Id) {
+        if (work { node(id) }?.trashed == true) try {
+            return restore(c, id)
+        } catch (e: LoginError) {
+            if (e.code != "not_found" && e.code != "not_trashed") throw e
+            link.resync()
+            if (work { node(id) }?.trashed == true) throw e
+        }
+        if (work { node(id) } == null) c.gone += id
+    }
+
+    /** Irreversible: solo se pide si aquí también consta en la papelera, justo antes de cada petición. */
+    private suspend fun purge(c: Change, id: Id) {
+        try {
+            settle(c, id, { t -> t.node(id)?.trashed != true }) {
+                if (work { node(id) }?.trashed != true) return@settle
+                work { assertPurgeable(id) }
+                io { link.api.purge(id) }
+                // Enganche de 4b: aquí se quitan del llavero los grants y suelos de lo eliminado (`purge` de la web).
+                work { purged(id) }
+                link.changed()
+            }
+        } catch (e: LoginError) {
+            // Se fue con su carpeta, o alguien lo eliminó o lo restauró antes.
+            if (e.code != "not_found" && e.code != "not_trashed") throw e
+            link.resync()
+            if (work { node(id) }?.trashed == true) throw e
+        }
+        if (work { node(id) }?.trashed == false) c.kept += id
+    }
+
+    private suspend fun restoreVersion(c: Change, id: Id, v: Id) = settle(c, id, { t -> t.node(id)?.version == v }) {
+        current(c, id)
+        work { assertVersionChange(id, v, delete = false) }
+        if (work { node(id)?.version } == v) return@settle
+        val chosen = io { link.api.versions(id) }.firstOrNull { it.id == v } ?: throw LoginError("version_gone")
+        // Una que no se abre dejaría el archivo ilegible.
+        work { openVersion(id, chosen, v) { _, _ -> } }
+        val n = io { link.api.restoreVersion(id, v) }
+        if (n.version != v) throw LoginError("bad_response")
+        put(id, n)
+    }
+
+    private suspend fun deleteVersion(c: Change, id: Id, v: Id) {
+        try {
+            settle(c, id, { false }) {
+                work { assertVersionChange(id, v, delete = true) }
+                put(id, io { link.api.deleteVersion(id, v) })
+            }
+        } catch (e: LoginError) {
+            // El árbol no dice qué versiones hay: un «no existe» puede ser que ya se borró.
+            if (e.code != "not_found") throw e
+            link.resync()
+            if (work { node(id) } == null || v in io { link.api.versionIds(id) }) throw e
         }
     }
 
@@ -558,5 +656,9 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     private companion object {
         const val MAX_CUTS = 3
         const val MAX_WAITS = 120
+        val KEYLESS = setOf(
+            ChangeKind.STAR, ChangeKind.UNSTAR, ChangeKind.TRASH, ChangeKind.RESTORE, ChangeKind.PURGE,
+            ChangeKind.RESTORE_VERSION, ChangeKind.DELETE_VERSION,
+        )
     }
 }

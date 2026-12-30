@@ -11,6 +11,7 @@ class FileDates(private val locale: Locale) {
     private val time = DateFormat.getInstanceForSkeleton("jjmm", locale)
     private val day = DateFormat.getInstanceForSkeleton("dMMM", locale)
     private val full = DateFormat.getInstanceForSkeleton("dMMMy", locale)
+    private val exact = DateFormat.getInstanceForSkeleton("dMMMyjjmm", locale)
 
     /** Hora si es de hoy, día y mes si es de este año y, si no, la fecha completa. */
     fun format(at: Long): String {
@@ -25,6 +26,9 @@ class FileDates(private val locale: Locale) {
         }
         return format.format(Date(at))
     }
+
+    /** `formatDateLong`: siempre con día y hora. */
+    fun long(at: Long): String = if (at <= 0) "—" else exact.format(Date(at))
 
     fun bytes(n: Long): String = formatBytes(n, locale)
 }

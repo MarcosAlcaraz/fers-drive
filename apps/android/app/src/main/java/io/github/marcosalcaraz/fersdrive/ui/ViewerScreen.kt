@@ -138,7 +138,7 @@ internal fun ViewerScreen(actions: Actions, viewer: Viewer, edit: EditState) = F
     SystemBars(ui.fullscreen)
     Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
         Column(if (ui.fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (!ui.fullscreen) TopBar(actions, ui.row, edit)
+            if (!ui.fullscreen) TopBar(actions, viewer, ui.row, edit)
             HorizontalPager(
                 pager,
                 Modifier.weight(1f).fillMaxWidth(),
@@ -160,13 +160,14 @@ internal fun ViewerScreen(actions: Actions, viewer: Viewer, edit: EditState) = F
 }
 
 @Composable
-private fun TopBar(actions: Actions, row: FileRow, edit: EditState) {
+private fun TopBar(actions: Actions, viewer: Viewer, row: FileRow, edit: EditState) {
     var menu by remember(row.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconAction(R.drawable.ic_arrow_left, R.string.viewer_back) { actions.explorer.closeViewer() }
+        IconAction(R.drawable.ic_arrow_left, R.string.viewer_back, viewer::close)
         // Al pasar a otro, el lector de pantalla dice cuál es.
+        val version = viewer.version
         Text(
-            nameText(row.name),
+            if (version == null) nameText(row.name) else stringResource(R.string.viewer_version_title, nameText(row.name), rememberDates().long(version.at)),
             Modifier.weight(1f).padding(horizontal = 4.dp).semantics {
                 heading()
                 liveRegion = LiveRegionMode.Polite
@@ -175,7 +176,12 @@ private fun TopBar(actions: Actions, row: FileRow, edit: EditState) {
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium,
         )
-        More(actions, row, edit, menu, viewing = true) { menu = it }
+        // De una versión concreta, solo lo que es suyo.
+        if (version == null) More(actions, row, edit, menu, viewing = true) { menu = it }
+        else {
+            IconAction(R.drawable.ic_download, R.string.details_version_download) { actions.save(row, SaveMode.DOWNLOAD, version.id) }
+            if (restorable(row, version)) IconAction(R.drawable.ic_history, R.string.details_version_restore) { edit.version = VersionQuestion(row.id, version, delete = false) }
+        }
     }
 }
 
@@ -269,9 +275,9 @@ private fun None(actions: Actions, viewer: Viewer, ui: ViewerUi, none: Shown.Non
         )
         if (none.retry) Button(viewer::retry) { Text(stringResource(R.string.retry)) }
         if (none.code != "network") {
-            TextButton({ actions.save(row, SaveMode.DOWNLOAD) }) { Text(stringResource(R.string.explorer_action_download)) }
-            TextButton({ actions.save(row, SaveMode.OPEN) }) { Text(stringResource(R.string.explorer_action_open_with)) }
-            TextButton({ actions.webItem(row, select = false) }) { Text(stringResource(R.string.viewer_web)) }
+            TextButton({ actions.save(row, SaveMode.DOWNLOAD, viewer.version?.id) }) { Text(stringResource(R.string.explorer_action_download)) }
+            TextButton({ actions.save(row, SaveMode.OPEN, viewer.version?.id) }) { Text(stringResource(R.string.explorer_action_open_with)) }
+            if (viewer.version == null) TextButton({ actions.webItem(row, select = false) }) { Text(stringResource(R.string.viewer_web)) }
         }
     }
 }
@@ -500,6 +506,9 @@ private fun Player(actions: Actions, viewer: Viewer, playback: MediaPlayback, vi
             if (activity?.isChangingConfigurations != true) playback.pause()
         }
     }
+    val details by actions.explorer.details.collectAsState()
+    // Tapado por los detalles no sigue sonando.
+    if (viewer.version == null) LaunchedEffect(details) { if (details != null) playback.pause() }
     if (media.playing && video) KeepScreenOn()
     val picture = video && !media.soundOnly
     if (ui.fullscreen && picture && media.ratio > 1.2f && activity != null) Landscape(activity)

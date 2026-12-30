@@ -502,4 +502,91 @@
     <string name="viewer_page">Page %1$d of %2$d</string>
     <string name="viewer_empty">This file is empty.</string>
     <string name="viewer_copy_all">Copy all</string>
+    <string name="explorer_restore">Restore</string>
+    <string name="explorer_purge">Delete forever</string>
+    <string name="explorer_in_trash">This item is in the trash: restore it to open it.</string>
+    <string name="explorer_trash_note_short">Items in the trash still use space.</string>
+    <string name="explorer_empty_trash">Empty trash</string>
+    <string name="explorer_empty_trash_title">Empty the trash?</string>
+    <string name="explorer_empty_trash_state">Trash is empty</string>
+    <string name="explorer_empty_trash_text">Items you move to the trash will show up here.</string>
+    <string name="explorer_purge_title">Delete forever?</string>
+    <string name="explorer_purge_one">“%1$s” will be deleted forever. This can\'t be undone.</string>
+    <string name="explorer_sort_trashed">Deleted</string>
+    <string name="explorer_storage_free">Free up space by emptying the trash (%1$s) or deleting old versions (%2$s) from Details.</string>
+    <string name="explorer_open_trash">Go to trash</string>
+    <string name="explorer_more_actions">More actions</string>
+    <string name="explorer_folder_details">Details of this folder</string>
+    <string name="explorer_error_restore_access">Its folder no longer exists and, if it is restored to My Drive, someone would lose access and the keys must be changed. Do it on the web.</string>
+    <string name="explorer_error_version_current">The current version cannot be deleted.</string>
+    <string name="explorer_error_version_gone">That version no longer exists.</string>
+    <string name="explorer_version_restored">Version restored</string>
+    <string name="explorer_version_deleted">Version deleted</string>
+    <string name="explorer_version_restore_title">Restore this version?</string>
+    <string name="explorer_version_restore_text">The version from %1$s will become the current one. The current version is kept as an old version.</string>
+    <string name="explorer_version_delete_title">Delete this version?</string>
+    <string name="explorer_version_delete_text">The version from %1$s will be deleted forever and its space freed. This cannot be undone.</string>
+    <string name="details_title">Details</string>
+    <string name="details_close">Close details</string>
+    <string name="details_type">Type</string>
+    <string name="details_size">Size</string>
+    <string name="details_storage">Storage used (encrypted)</string>
+    <string name="details_mime">MIME type</string>
+    <string name="details_location">Location</string>
+    <string name="details_sender">Sender</string>
+    <string name="details_sender_value">%1$s (declared by the sender)</string>
+    <string name="details_owner">Owner</string>
+    <string name="details_me">me</string>
+    <string name="details_access">Access</string>
+    <string name="details_shared">Shared with other people</string>
+    <string name="details_not_shared">Only you</string>
+    <string name="details_reader">Reader</string>
+    <string name="details_editor">Editor</string>
+    <string name="details_original">Original file date</string>
+    <string name="details_created">Created</string>
+    <string name="details_yes">Yes</string>
+    <string name="details_no">No</string>
+    <string name="details_versions">Versions</string>
+    <string name="details_version">Version %1$d</string>
+    <string name="details_current">current</string>
+    <string name="details_other_user">Another user</string>
+    <string name="details_version_view">View this version</string>
+    <string name="details_version_download">Download this version</string>
+    <string name="details_version_restore">Restore this version</string>
+    <string name="details_version_delete">Delete this version</string>
+    <string name="details_retention">The latest %1$d versions and any version from the last %2$d days are always kept; old versions use your quota.</string>
+    <string name="details_e2e">Name and content are end-to-end encrypted: they are only decrypted on this phone.</string>
+    <string name="viewer_version_title">%1$s, version from %2$s</string>
+    <plurals name="explorer_days_left">
+        <item quantity="one">%1$d day left</item>
+        <item quantity="other">%1$d days left</item>
+    </plurals>
+    <plurals name="explorer_trash_note">
+        <item quantity="one">Items in the trash still use space and are deleted forever %1$d day after being trashed.</item>
+        <item quantity="other">Items in the trash still use space and are deleted forever %1$d days after being trashed.</item>
+    </plurals>
+    <plurals name="explorer_purge_many">
+        <item quantity="one">Delete %1$d item forever?</item>
+        <item quantity="other">Delete %1$d items forever?</item>
+    </plurals>
+    <plurals name="explorer_purge_text">
+        <item quantity="one">%1$d item will be deleted forever. This can\'t be undone.</item>
+        <item quantity="other">%1$d items will be deleted forever. This can\'t be undone.</item>
+    </plurals>
+    <plurals name="explorer_restored_many">
+        <item quantity="one">Item restored</item>
+        <item quantity="other">%1$d items restored</item>
+    </plurals>
+    <plurals name="explorer_restored_some_root">
+        <item quantity="one">%1$d item restored to My Drive</item>
+        <item quantity="other">%1$d items restored (some to My Drive)</item>
+    </plurals>
+    <plurals name="explorer_purged_many">
+        <item quantity="one">Deleted forever</item>
+        <item quantity="other">%1$d items deleted forever</item>
+    </plurals>
+    <plurals name="explorer_purge_kept">
+        <item quantity="one">%1$d item was no longer in the trash and is kept</item>
+        <item quantity="other">%1$d items were no longer in the trash and are kept</item>
+    </plurals>
 </resources>

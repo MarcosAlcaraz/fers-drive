@@ -516,4 +516,99 @@
     <string name="viewer_page">Página %1$d de %2$d</string>
     <string name="viewer_empty">El archivo está vacío.</string>
     <string name="viewer_copy_all">Copiar todo</string>
+    <string name="explorer_restore">Restaurar</string>
+    <string name="explorer_purge">Eliminar definitivamente</string>
+    <string name="explorer_in_trash">Está en la papelera: restáuralo para abrirlo.</string>
+    <string name="explorer_trash_note_short">Los elementos de la papelera siguen ocupando espacio.</string>
+    <string name="explorer_empty_trash">Vaciar papelera</string>
+    <string name="explorer_empty_trash_title">¿Vaciar la papelera?</string>
+    <string name="explorer_empty_trash_state">La papelera está vacía</string>
+    <string name="explorer_empty_trash_text">Lo que muevas a la papelera aparecerá aquí.</string>
+    <string name="explorer_purge_title">¿Eliminar para siempre?</string>
+    <string name="explorer_purge_one">«%1$s» se eliminará para siempre. No se puede deshacer.</string>
+    <string name="explorer_sort_trashed">Eliminado</string>
+    <string name="explorer_storage_free">Puedes liberar espacio vaciando la papelera (%1$s) o eliminando versiones antiguas (%2$s) desde Detalles.</string>
+    <string name="explorer_open_trash">Ir a la papelera</string>
+    <string name="explorer_more_actions">Más acciones</string>
+    <string name="explorer_folder_details">Detalles de esta carpeta</string>
+    <string name="explorer_error_restore_access">Su carpeta ya no existe y, al restaurarlo en Mi unidad, alguien perdería el acceso y hay que cambiar las claves. Hazlo en la web.</string>
+    <string name="explorer_error_version_current">La versión actual no se puede eliminar.</string>
+    <string name="explorer_error_version_gone">Esa versión ya no existe.</string>
+    <string name="explorer_version_restored">Versión restaurada</string>
+    <string name="explorer_version_deleted">Versión eliminada</string>
+    <string name="explorer_version_restore_title">¿Restaurar esta versión?</string>
+    <string name="explorer_version_restore_text">La versión del %1$s pasará a ser la actual. La versión actual se conserva como versión antigua.</string>
+    <string name="explorer_version_delete_title">¿Eliminar esta versión?</string>
+    <string name="explorer_version_delete_text">La versión del %1$s se eliminará para siempre y liberará su espacio. No se puede deshacer.</string>
+    <string name="details_title">Detalles</string>
+    <string name="details_close">Cerrar detalles</string>
+    <string name="details_type">Tipo</string>
+    <string name="details_size">Tamaño</string>
+    <string name="details_storage">Espacio usado (cifrado)</string>
+    <string name="details_mime">Tipo MIME</string>
+    <string name="details_location">Ubicación</string>
+    <string name="details_sender">Remitente</string>
+    <string name="details_sender_value">%1$s (declarado por el remitente)</string>
+    <string name="details_owner">Propietario</string>
+    <string name="details_me">yo</string>
+    <string name="details_access">Acceso</string>
+    <string name="details_shared">Compartido con otras personas</string>
+    <string name="details_not_shared">Solo tú</string>
+    <string name="details_reader">Lector</string>
+    <string name="details_editor">Editor</string>
+    <string name="details_original">Fecha del archivo original</string>
+    <string name="details_created">Creado</string>
+    <string name="details_yes">Sí</string>
+    <string name="details_no">No</string>
+    <string name="details_versions">Versiones</string>
+    <string name="details_version">Versión %1$d</string>
+    <string name="details_current">actual</string>
+    <string name="details_other_user">Otro usuario</string>
+    <string name="details_version_view">Ver esta versión</string>
+    <string name="details_version_download">Descargar esta versión</string>
+    <string name="details_version_restore">Restaurar esta versión</string>
+    <string name="details_version_delete">Eliminar esta versión</string>
+    <string name="details_retention">Se conservan siempre las últimas %1$d versiones y cualquier versión de los últimos %2$d días; las versiones antiguas ocupan espacio de tu cuota.</string>
+    <string name="details_e2e">Nombre y contenido cifrados de extremo a extremo: solo se descifran en este teléfono.</string>
+    <string name="viewer_version_title">%1$s, versión del %2$s</string>
+    <plurals name="explorer_days_left">
+        <item quantity="one">queda %1$d día</item>
+        <item quantity="many">quedan %1$d días</item>
+        <item quantity="other">quedan %1$d días</item>
+    </plurals>
+    <plurals name="explorer_trash_note">
+        <item quantity="one">Los elementos de la papelera siguen ocupando espacio y se eliminan para siempre %1$d día después de borrarlos.</item>
+        <item quantity="many">Los elementos de la papelera siguen ocupando espacio y se eliminan para siempre %1$d días después de borrarlos.</item>
+        <item quantity="other">Los elementos de la papelera siguen ocupando espacio y se eliminan para siempre %1$d días después de borrarlos.</item>
+    </plurals>
+    <plurals name="explorer_purge_many">
+        <item quantity="one">¿Eliminar %1$d elemento para siempre?</item>
+        <item quantity="many">¿Eliminar %1$d elementos para siempre?</item>
+        <item quantity="other">¿Eliminar %1$d elementos para siempre?</item>
+    </plurals>
+    <plurals name="explorer_purge_text">
+        <item quantity="one">Se eliminará para siempre %1$d elemento. No se puede deshacer.</item>
+        <item quantity="many">Se eliminarán para siempre %1$d elementos. No se puede deshacer.</item>
+        <item quantity="other">Se eliminarán para siempre %1$d elementos. No se puede deshacer.</item>
+    </plurals>
+    <plurals name="explorer_restored_many">
+        <item quantity="one">Elemento restaurado</item>
+        <item quantity="many">%1$d elementos restaurados</item>
+        <item quantity="other">%1$d elementos restaurados</item>
+    </plurals>
+    <plurals name="explorer_restored_some_root">
+        <item quantity="one">%1$d elemento restaurado en Mi unidad</item>
+        <item quantity="many">%1$d elementos restaurados (algunos en Mi unidad)</item>
+        <item quantity="other">%1$d elementos restaurados (algunos en Mi unidad)</item>
+    </plurals>
+    <plurals name="explorer_purged_many">
+        <item quantity="one">Eliminado para siempre</item>
+        <item quantity="many">%1$d elementos eliminados para siempre</item>
+        <item quantity="other">%1$d elementos eliminados para siempre</item>
+    </plurals>
+    <plurals name="explorer_purge_kept">
+        <item quantity="one">%1$d elemento ya no estaba en la papelera y se conserva</item>
+        <item quantity="many">%1$d elementos ya no estaban en la papelera y se conservan</item>
+        <item quantity="other">%1$d elementos ya no estaban en la papelera y se conservan</item>
+    </plurals>
 </resources>

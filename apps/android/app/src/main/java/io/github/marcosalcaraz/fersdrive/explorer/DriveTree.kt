@@ -390,6 +390,12 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         return all().filter { it.starred && (it.parent != null || it.foreign) && (it.folder || it.version != null) && !isTrashed(it, memo) }
     }
 
+    /** Lo que tiré yo o alguien en lo mío, no su contenido: `trashed` de la web. */
+    fun trashed(): List<DriveNode> = own.nodes.values.filter { it.trashed && it.id != rootId }
+
+    /** Carpetas en las que está, desde la raíz, también en la papelera; vacío si no llega a ella. */
+    fun ancestors(id: Id): List<DriveNode> = chain(id)?.drop(1)?.asReversed() ?: emptyList()
+
     /** Lo que mi rol permite en [n]. [memo] vale para una pasada. */
     fun access(n: DriveNode, memo: HashMap<Id, Access> = HashMap()): Access {
         if (!n.foreign) return Access.OWN
@@ -587,11 +593,27 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         lowered.clear()
     }
 
-    /** Metadatos de la versión vigente ([TreeError] `version_mismatch` si [v] es otra); con [cvk], también su clave, que borra quien la recibe. */
-    fun <T> openVersion(node: Id, v: DriveVersion, block: (cvk: ByteArray, meta: VersionMeta) -> T): T {
+    /** Remitente que declaró quien subió un archivo por una solicitud; nadie lo ha comprobado. */
+    fun senderOf(n: DriveNode): String? {
+        if (n.foreign || peekName(n) !is NodeName.Known) return null
+        return try {
+            withKey(n) { decryptNodeMeta(it, n.id, n.encMeta).fields["sender"] as? String }?.trim()?.take(MAX_SENDER)?.ifEmpty { null }
+        } catch (_: CryptoError) {
+            null
+        } catch (_: TreeError) {
+            null
+        }
+    }
+
+    /**
+     * Metadatos de la versión vigente ([TreeError] `version_mismatch` si [v] es otra) o de la que eligió el
+     * usuario, [chosen]; con [cvk], también su clave, que borra quien la recibe.
+     */
+    fun <T> openVersion(node: Id, v: DriveVersion, chosen: Id? = null, block: (cvk: ByteArray, meta: VersionMeta) -> T): T {
         val n = node(node)?.takeIf { !it.folder } ?: throw LoginError("not_found")
-        // Una versión anterior del archivo es auténtica: solo el árbol dice cuál es la de ahora.
-        if (v.id != n.version) throw TreeError("version_mismatch")
+        // Una versión anterior del archivo es auténtica: solo el árbol dice cuál es la de ahora, y una
+        // antigua solo se abre si es justo la que se pidió.
+        if (v.id != (chosen ?: n.version)) throw TreeError("version_mismatch")
         return withKey(n) { nk ->
             val cvk = unwrapContentKey(nk, v.wrappedCvk, v.id, n.id, n.epoch)
             try {
@@ -680,6 +702,51 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         val n = node(id) ?: return
         if (!synced) throw TreeError("keyring_stale")
         if (!access(n).structure) throw TreeError("forbidden")
+    }
+
+    /** Restaurar o eliminar de la papelera: solo lo mío. */
+    fun assertInMyTrash(id: Id) {
+        if (!synced) throw TreeError("keyring_stale")
+        if (node(id)?.foreign == true) throw TreeError("forbidden")
+    }
+
+    /**
+     * Eliminar algo con una rotación comprometida en el llavero también la quita de él, y eso lo hace la web:
+     * si no, avisaría de que el servidor esconde una carpeta.
+     */
+    fun assertPurgeable(id: Id) {
+        assertInMyTrash(id)
+        if (floors.intents.any { i -> chain(i)?.any { it.id == id } == true }) throw TreeError("rotation_pending")
+    }
+
+    /** Lo que el servidor acaba de confirmar que eliminó: [id] y lo que contenía. Las marcas se quedan. */
+    fun purged(id: Id): Set<Id> {
+        val pending = ArrayDeque(listOf(id))
+        val gone = LinkedHashSet<Id>()
+        while (pending.isNotEmpty()) {
+            val at = pending.removeLast()
+            if (at in own.nodes && gone.add(at)) own.children[at]?.keys?.let(pending::addAll)
+        }
+        gone.forEach {
+            own.remove(it)
+            forget(it)
+        }
+        lowered.clear()
+        stale = true
+        return gone
+    }
+
+    /** Antes de hacer vigente la versión [v] o, con [delete], de borrarla para siempre. */
+    fun assertVersionChange(id: Id, v: Id, delete: Boolean) {
+        val n = node(id)?.takeIf { !it.folder } ?: throw LoginError("not_found")
+        if (!synced) throw TreeError("keyring_stale")
+        if (delete) {
+            if (n.foreign) throw TreeError("forbidden")
+            if (n.version == v) throw TreeError("version_current")
+            return
+        }
+        if (!access(n).write) throw TreeError("forbidden")
+        if (isTrashed(n, HashMap())) throw TreeError("trashed")
     }
 
     fun rewrap(id: Id, to: Id): Rewrapped {
@@ -828,6 +895,9 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
          * la siguiente, porque el cursor no se pierde.
          */
         const val MAX_PAGES = 1000
+
+        /** Como la web. */
+        private const val MAX_SENDER = 200
 
         /** Como `MAX_WALK` de la web. */
         const val MAX_DEPTH = 4096
