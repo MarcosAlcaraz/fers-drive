@@ -274,7 +274,10 @@ class TrashTest : WriteTestBase() {
         val e = trash()
         pass(1)
         var dead = false
+        var noted = false
         drive.before = {
+            // Un cierre a la fuerza no guarda nada: tiene que constar en disco antes de pedirlo.
+            if (!dead && it.startsWith("DELETE")) noted = host.floors?.let { f -> FloorMarks.parse(Ids.user.toString(), f).purging.isNotEmpty() } == true
             if (dead || !arrived && it.startsWith(step)) throw IOException("cut").also { dead = true }
             else t.stuck(it)
         }
@@ -282,6 +285,7 @@ class TrashTest : WriteTestBase() {
         e.changes.purge(listOf(t.a))
         pass(60)
         assertTrue(dead)
+        assertTrue("anotado antes de eliminar", noted)
         e.close()
         settle()
         drive.lose = { false }
