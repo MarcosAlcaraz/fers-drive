@@ -249,7 +249,11 @@ export async function buildRotationOutput(input: RotationVectorInput) {
     rotation: {
       ...encode({ ...out, shares: [], undecryptable: undefined }),
       shares: out.shares.map((s) => s.id),
-      undecryptable: out.undecryptable,
+      // El vector (compartido con la app Android) solo fija los ids; el nombre provisional ya va en encMeta.
+      undecryptable: {
+        ...out.undecryptable,
+        names: out.undecryptable.names.map((n) => n.id),
+      },
     },
     adopt: encode({
       keyEpoch: adopted.keyEpoch,
