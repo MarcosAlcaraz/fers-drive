@@ -12,7 +12,7 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useErrorMessage } from '../components/Form';
 import { formatBytes } from './fileTypes';
-import type { DriveStore, DroppedGrant } from './store';
+import type { DriveStore, DroppedGrant, UnreadableItem } from './store';
 
 const DAY = 86400_000;
 
@@ -61,7 +61,7 @@ export function LinkSection({
   nodeId: string;
   onDone: (message: string) => void;
   onDropped: (dropped: DroppedGrant[]) => void;
-  onRotationBlocked: (info: { count: number }) => void;
+  onRotationBlocked: (items: UnreadableItem[]) => void;
 }) {
   const { t, i18n } = useTranslation();
   const errorMessage = useErrorMessage();
@@ -87,9 +87,9 @@ export function LinkSection({
     try {
       await fn();
     } catch (e) {
-      const err = e as { code?: string; undecryptable?: { count: number } };
-      if (err.code === 'rotation_blocked' && err.undecryptable) {
-        onRotationBlocked(err.undecryptable);
+      const err = e as { code?: string; unreadable?: UnreadableItem[] };
+      if (err.code === 'rotation_blocked' && err.unreadable) {
+        onRotationBlocked(err.unreadable);
       } else setError(errorMessage(e));
     } finally {
       await reload().catch(() => undefined);

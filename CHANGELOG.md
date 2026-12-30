@@ -26,6 +26,11 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 
 - Security, web app: changing someone's role now checks your own signature on the existing grant before signing the new one. A malicious server could have had you sign a folder key of its own and read what that person uploaded afterwards. Key rotation also rejects older keys served for folders inside the one being rotated.
+- Security, web app: when updating keys, a person whose signing key changed no longer receives the new key, even if their encryption key is the same. The update finishes without them and says why.
+- Web app: updating keys no longer renames items with an unreadable name without asking. The confirmation now lists each unreadable item with its name and location, and what would happen to it, and is valid only for that list.
+- Security, web app: revoked links and deleted requests are no longer forgotten when the list is full (5000). Only those that can no longer open anything are dropped; if there are none, the operation is refused.
+- Web app: deleting a file request while a new file arrives no longer leaves that file impossible to accept.
+- Web app: moving, restoring or writing to a shared item now tells you who lost access when its keys are updated, and why.
 - The service worker could not be installed when Turnstile runs on a dedicated origin (`FD_TURNSTILE_ORIGIN`), so videos were downloaded in full before playing, and those over 256 MB did not play. Closing the viewer now also stops that download.
 - Copying a file while another device uploads a new version of it could create a copy that cannot be decrypted. The copy request now names the source version and is repeated with the new key if it changed.
 - Web app: the current version of a file must match the synchronised tree, so a server cannot pass off an older version as the current one.
