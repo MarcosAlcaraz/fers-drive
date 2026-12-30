@@ -282,11 +282,11 @@ Una NK, CVK o `enc_meta` basura MUST NOT bloquear la rotación para siempre. La 
 - **THEN** no se envía nada hasta que lo confirma; después, el archivo sigue en su sitio con un nombre provisional
 
 #### Scenario: La lista cambia
-- **WHEN** entre la confirmación y el envío deja de poder leerse otro elemento
+- **WHEN** entre la confirmación y el envío deja de poder leerse otro elemento, o cambia el nombre o la ruta de uno
 - **THEN** no se rota y se enseña la lista nueva
 
 ### Requirement: Grants descartados visibles
-Cuando una rotación descarta un grant (claves cambiadas, firma, epoch antigua, revocado, ilegible o en cuarentena), la web MUST mostrarlo con el destinatario y el motivo. Se acepta que el servidor pueda provocar descartes: es una denegación de servicio, no una fuga.
+Cuando una rotación descarta un grant (claves cambiadas, firma, epoch antigua, revocado, ilegible o en cuarentena), la web MUST mostrarlo con el destinatario y el motivo, también si la rotación viene de mover, restaurar o escribir. Se acepta que el servidor pueda provocar descartes: es una denegación de servicio, no una fuga.
 
 #### Scenario: Grant descartado
 - **WHEN** la rotación descarta el grant de beto porque no lleva la firma de la dueña

@@ -26,6 +26,8 @@ interface Stored {
 interface GoneMark {
   node: string;
   epoch: number;
+  /** El usuario eliminó esa carpeta para siempre desde este navegador. */
+  purged?: true;
 }
 
 function storage(): Storage | null {
@@ -60,9 +62,9 @@ function readGone(ns: string): Map<string, GoneMark> {
   try {
     const v = JSON.parse(storage()?.getItem(GONE_PREFIX + ns) ?? '{}') as Record<string, unknown>;
     for (const [id, m] of Object.entries(v ?? {})) {
-      const { node, epoch } = (m ?? {}) as Partial<GoneMark>;
+      const { node, epoch, purged } = (m ?? {}) as Partial<GoneMark>;
       if (typeof node === 'string' && Number.isSafeInteger(epoch) && epoch! >= 0) {
-        out.set(id, { node, epoch: epoch! });
+        out.set(id, { node, epoch: epoch!, ...(purged === true ? { purged } : {}) });
       }
     }
   } catch {
@@ -134,15 +136,31 @@ export class EpochMarks {
 
   /** Lo quitado desde este navegador (también en otras pestañas), por id. */
   goneMarks(): Map<string, GoneMark> {
-    return new Map([...(this.ns ? readGone(this.ns) : []), ...this.gone]);
+    const out = this.ns ? readGone(this.ns) : new Map<string, GoneMark>();
+    for (const [id, m] of this.gone) {
+      out.set(id, m.purged || !out.get(id)?.purged ? m : { ...m, purged: true });
+    }
+    return out;
   }
 
   /** Olvida las de nodos purgados y grants abandonados por decisión del usuario. */
   forget(nodeIds: readonly string[], grantIds: readonly string[]): void {
     for (const id of nodeIds) this.nodes.delete(id);
     for (const id of grantIds) this.grants.delete(id);
+    const purged = new Set(nodeIds);
+    const all = this.goneMarks();
+    for (const [id, m] of all) {
+      if (purged.has(m.node)) this.gone.set(id, { ...m, purged: true });
+    }
     const s = storage();
     if (!this.ns || !s) return;
+    if (purged.size > 0 && all.size > 0) {
+      try {
+        s.setItem(GONE_PREFIX + this.ns, JSON.stringify(Object.fromEntries(this.goneMarks())));
+      } catch {
+        // Sin sitio: en memoria durante la sesión.
+      }
+    }
     const stored = read(this.ns);
     for (const id of nodeIds) delete stored.n[id];
     for (const id of grantIds) delete stored.g[id];

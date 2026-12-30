@@ -332,8 +332,9 @@ export function ShareDialog({
               void act('purge-leftover', async () => {
                 await store.purgeLeftoverImports({ underId: nodeId });
                 setLeftover(null);
-                await store.rotate(nodeId);
+                const r = await store.rotate(nodeId);
                 onDone(t('share.toast.rotated'));
+                setDropped(r.dropped);
               });
             }}
           >

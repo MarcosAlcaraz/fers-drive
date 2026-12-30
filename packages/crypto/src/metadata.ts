@@ -105,6 +105,27 @@ export async function decryptNodeMeta(
   }
 }
 
+/**
+ * Lo que se pueda rescatar de un `enc_meta` sin nombre válido (p. ej. el remitente declarado): los
+ * demás campos si el sobre abre; si no, nada.
+ */
+export async function salvageNodeMeta(
+  nk: Uint8Array,
+  nodeId: Id,
+  encMeta: Uint8Array,
+): Promise<Record<string, unknown>> {
+  const k = await deriveSubkey(nk, LABELS.meta);
+  try {
+    const value = await openJson(k, encMeta, AAD.meta(nodeId));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return { ...value };
+  } catch {
+    return {};
+  } finally {
+    memzero(k);
+  }
+}
+
 /** `enc_vmeta` con K_vmeta = HKDF(CVK, "fd/v1/vmeta"), AAD `fd/v1/vmeta ‖ 0 ‖ blobId`. */
 export async function encryptVersionMeta(
   cvk: Uint8Array,

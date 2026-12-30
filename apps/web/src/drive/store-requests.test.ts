@@ -12,6 +12,7 @@ import {
 } from '@fers-drive/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as apiModule from '../api';
+import { ApiError } from '../api';
 
 const routes = new Map<string, unknown>();
 const bodies = new Map<string, unknown>();
@@ -19,7 +20,7 @@ const calls: string[] = [];
 const prefs = { version: 0, encPrefs: null as string | null };
 const ops: { op: string; args: Record<string, unknown> }[] = [];
 /** Servidor malicioso: hace fallar `adopt` siempre (y acepta cualquier escritura). */
-const evil = { failAdopt: false };
+const evil = { failAdopt: false, onDelete: null as (() => void) | null };
 
 vi.mock('../api', async (orig) => {
   const real = await orig<typeof apiModule>();
@@ -39,6 +40,7 @@ vi.mock('../api', async (orig) => {
         prefs.encPrefs = body.encPrefs;
         return { version: prefs.version };
       }
+      if (method === 'DELETE' && path.startsWith('/api/requests/')) evil.onDelete?.();
       return {};
     }),
     post: vi.fn(async (path: string, body?: unknown) => {
@@ -57,6 +59,7 @@ vi.mock('../api', async (orig) => {
         };
       }
       if (path.endsWith('/rotation')) return { quarantined: 0, dropped: 0 };
+      if (path.endsWith('/close')) return { ...request('R1'), closedAt: 'x' };
       return {};
     }),
   };
@@ -185,6 +188,7 @@ function setup(nodes: SyncNode[], requests: OwnerFileRequest[] = [request('R1')]
   calls.length = 0;
   ops.length = 0;
   evil.failAdopt = false;
+  evil.onDelete = null;
   prefs.version = 0;
   prefs.encPrefs = null;
   localStorage.clear();
@@ -386,15 +390,21 @@ describe('DriveStore: solicitudes y enlaces frente a un servidor malicioso', () 
       expect(calls.filter((c) => !c.startsWith('GET '))).toEqual([]);
     });
 
-    it('sale antes lo que ya no abre nada: su carpeta tiene otras claves o no existe', async () => {
-      const store = setup([]);
+    it('sale antes lo que ya no abre nada: otras claves o carpeta que eliminé yo', async () => {
+      const store = setup([folderNode('vieja', 'r'), folderNode('oculta', 'r')]);
       seedPrefs(full);
       await store.sync();
       // «mia» consta con la epoch 3: una copia de la 3 aún abriría; una de la 2, no.
       store.epochMarks.raiseNode('mia', 3);
       store.epochMarks.rememberGone('x5', 'mia', 3);
       store.epochMarks.rememberGone('x7', 'mia', 2);
-      store.epochMarks.rememberGone('x9', 'borrada', 0);
+      store.epochMarks.rememberGone('x8', 'oculta', 0);
+      store.epochMarks.rememberGone('x9', 'vieja', 0);
+      await store.purge('vieja');
+      // El servidor deja de mostrar las dos, pero solo una la eliminé yo.
+      routes.set('/api/sync', { nodes: [], tombstones: [], nextSince: 2, hasMore: false });
+      store.nodes.delete('vieja');
+      store.nodes.delete('oculta');
       await store.revokeLink(link('L1')).catch(() => undefined);
       expect(gone().gone).toEqual([...full.filter((x) => x !== 'x7'), 'L1']);
       await store.revokeLink(link('L2')).catch(() => undefined);
@@ -405,13 +415,74 @@ describe('DriveStore: solicitudes y enlaces frente a un servidor malicioso', () 
     it('al borrar una solicitud queda anotado de qué carpeta y epoch era', async () => {
       const store = setup([]);
       await store.sync();
-      vi.spyOn(store, 'closeRequest').mockResolvedValue();
       await store.deleteRequest('R1');
       expect(store.epochMarks.goneMarks().get('R1')).toEqual({ node: 'mia', epoch: 0 });
       // Otra pestaña (o la siguiente visita) también lo sabe.
       const other = new DriveStore();
       await other.sync();
       expect(other.epochMarks.goneMarks().get('R1')).toEqual({ node: 'mia', epoch: 0 });
+    });
+  });
+
+  describe('borrar una solicitud', () => {
+    const inGone = async (store: InstanceType<typeof DriveStore>) =>
+      (await store.keyring.goneIds()).has('R1');
+    const refuse = (status: number, code: string) => {
+      evil.onDelete = () => {
+        throw new ApiError(status, code);
+      };
+    };
+
+    it('reserva la plaza antes de cerrarla, y aun así acepta lo recibido', async () => {
+      const store = setup([]);
+      await store.sync();
+      store.nodes.set('ok', sealed('ok', 'mia'));
+      routes.set('/api/nodes/ok/versions', [version('ok-v1')]);
+      calls.length = 0;
+      await store.deleteRequest('R1');
+      const at = (c: string) => calls.indexOf(c);
+      expect(at('PUT /api/me/prefs')).toBeGreaterThan(-1);
+      expect(at('PUT /api/me/prefs')).toBeLessThan(at('POST /api/requests/R1/close'));
+      expect(at('POST /api/nodes/ok/adopt')).toBeLessThan(at('DELETE /api/requests/R1'));
+      expect(at('POST /api/nodes/ok/adopt')).toBeGreaterThan(-1);
+      expect(await inGone(store)).toBe(true);
+    });
+
+    it('si el servidor dice que aún tiene archivos, no queda como borrada', async () => {
+      const store = setup([]);
+      await store.sync();
+      refuse(409, 'request_pending');
+      await expect(store.deleteRequest('R1')).rejects.toMatchObject({ code: 'request_pending' });
+      expect(await inGone(store)).toBe(false);
+    });
+
+    it('con un resultado incierto sigue anotada, y al reintentar decide el servidor', async () => {
+      const store = setup([]);
+      await store.sync();
+      for (const [status, code] of [
+        [0, 'network'],
+        [502, 'internal'],
+      ] as const) {
+        refuse(status, code);
+        await expect(store.deleteRequest('R1')).rejects.toMatchObject({ code });
+        expect(await inGone(store)).toBe(true);
+      }
+      refuse(404, 'not_found');
+      await store.deleteRequest('R1');
+      expect(await inGone(store)).toBe(true);
+    });
+
+    it('si falla antes de pedir el borrado, se quita solo si la solicitud sigue estando', async () => {
+      const store = setup([sealed('ok', 'mia')]);
+      evil.failAdopt = true;
+      routes.set('/api/nodes/ok/versions', [version('ok-v1')]);
+      await store.sync();
+      await expect(store.deleteRequest('R1')).rejects.toMatchObject({ code: 'request_pending' });
+      expect(calls).not.toContain('DELETE /api/requests/R1');
+      expect(await inGone(store)).toBe(false);
+      routes.set('/api/requests', []);
+      await expect(store.deleteRequest('R1')).rejects.toMatchObject({ code: 'request_pending' });
+      expect(await inGone(store)).toBe(true);
     });
   });
 

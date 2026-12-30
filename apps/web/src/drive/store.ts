@@ -111,10 +111,16 @@ export interface UnreadableItem {
   rename: string | null;
 }
 
-/** ¿Le pasa lo mismo a lo mismo? Los nombres y la ruta solo son para enseñarlo. */
+/** ¿Es la misma lista que se enseñó? Lo que pasaría y también los nombres y las rutas. */
 function sameUnreadable(a: readonly UnreadableItem[], b: readonly UnreadableItem[]): boolean {
   const key = (list: readonly UnreadableItem[]) =>
-    JSON.stringify(list.map((u) => [u.id, u.apart, [...u.inside].sort()].join()).sort());
+    JSON.stringify(
+      list
+        .map((u) =>
+          JSON.stringify([u.id, u.apart, [...u.inside].sort(), u.name, u.path, u.folder, u.rename]),
+        )
+        .sort(),
+    );
   return key(a) === key(b);
 }
 
@@ -249,6 +255,38 @@ export class DriveStore {
     Promise<{ req: KeyHandle; fragment: string; title: string | null }>
   >();
   private adopting = false;
+  /** Solicitudes que se están borrando: ya constan en `gone`, pero aún se acepta lo recibido. */
+  private readonly deleting = new Set<string>();
+  /** Último nombre enseñado de algo ilegible: la misma lista no cambia por volver a mirarla. */
+  private readonly shownNames = new Map<string, { path: string; name: string }>();
+  private droppedListener: ((dropped: DroppedGrant[]) => void) | null = null;
+  private unreported: DroppedGrant[] = [];
+
+  /**
+   * Accesos que descartó una rotación que nadie pidió por su nombre (mover, restaurar, completar una
+   * pendiente antes de escribir) o que falló después de aplicarse. Los de antes de escuchar, al
+   * empezar.
+   */
+  onDropped(fn: (dropped: DroppedGrant[]) => void): () => void {
+    this.droppedListener = fn;
+    this.reportDropped(this.unreported.splice(0));
+    return () => {
+      if (this.droppedListener === fn) this.droppedListener = null;
+    };
+  }
+
+  private reportDropped(dropped: DroppedGrant[]): void {
+    if (dropped.length === 0) return;
+    if (this.droppedListener) this.droppedListener(dropped);
+    else this.unreported.push(...dropped);
+  }
+
+  /** Enlace o solicitud que se quitó desde esta cuenta (salvo la que se está borrando ahora). */
+  private async goneIds(): Promise<Set<string>> {
+    const gone = await this.keyring.goneIds();
+    for (const id of this.deleting) gone.delete(id);
+    return gone;
+  }
 
   /** Avisos de cambios del árbol (sincronización hecha). */
   subscribe(fn: () => void): () => void {
@@ -1787,6 +1825,8 @@ export class DriveStore {
     await this.keyring.recordIntent(link.nodeId, 'revoke', link.id, {
       spent: await this.spentGone(),
     });
+    // El nodo del enlace lo dice el servidor: solo vale como prueba si es el que anoté al crearlo.
+    const mine = (await this.keyring.grants())[link.id]?.nodeId === link.nodeId;
     await api('DELETE', `/api/links/${link.id}`).catch((error: unknown) => {
       // Ya no estaba: se rota igualmente.
       if (!(error instanceof ApiError) || error.status !== 404) throw error;
@@ -1795,14 +1835,15 @@ export class DriveStore {
     const r = await this.rotate(link.nodeId);
     // Con el nodo ya rotado su copia no abre. Si se cortó antes, cuenta como que aún protege.
     const node = this.nodes.get(link.nodeId);
-    if (node) this.epochMarks.rememberGone(link.id, link.nodeId, node.keyEpoch - 1);
+    if (node && mine) this.epochMarks.rememberGone(link.id, link.nodeId, node.keyEpoch - 1);
     return { dropped: r.dropped };
   }
 
   /**
-   * De lo anotado en `gone`, lo que ya no protege nada: su nodo tiene claves posteriores, con las
-   * que su copia no abre, o ya no existe. Lo que no conste en este navegador sí protege. Solo hace
-   * falta con la lista llena.
+   * De lo anotado en `gone`, lo que ya no protege nada: su nodo tiene claves posteriores comprobadas,
+   * con las que su copia no abre, o lo eliminé yo para siempre desde este navegador. Que el servidor
+   * deje de mostrarlo no prueba nada, y lo que no conste aquí sí protege. Solo hace falta con la
+   * lista llena.
    */
   private async spentGone(): Promise<Set<string>> {
     await this.keyring.load();
@@ -1810,9 +1851,9 @@ export class DriveStore {
     await this.sync();
     await this.keyring.refresh();
     const spent = new Set<string>();
-    for (const [id, { node, epoch }] of this.epochMarks.goneMarks()) {
+    for (const [id, { node, epoch, purged }] of this.epochMarks.goneMarks()) {
       const floor = Math.max(this.keyring.epochFloor(node), this.epochMarks.node(node));
-      if (floor > epoch || !this.nodes.has(node)) spent.add(id);
+      if (floor > epoch || (purged && !this.nodes.has(node))) spent.add(id);
     }
     return spent;
   }
@@ -1839,7 +1880,7 @@ export class DriveStore {
         if (!folder || this.foreign.has(req.folderId) || folder.keyEpoch !== req.keyEpoch) {
           throw coded('stale_key');
         }
-        if ((await this.keyring.goneIds()).has(req.id)) throw coded('forbidden');
+        if ((await this.goneIds()).has(req.id)) throw coded('forbidden');
         return getCrypto().call('openRequestOwner', {
           requestId: req.id,
           folderId: req.folderId,
@@ -1896,25 +1937,59 @@ export class DriveStore {
   }
 
   /**
-   * Borra una solicitud: antes acepta lo recibido (sin sk_req ya no se podría abrir). Queda anotada
-   * en el llavero (B1): si el servidor la resucita, ni se abre ni se acepta nada con ella.
+   * Borra una solicitud: antes acepta lo recibido (sin sk_req ya no se podría abrir). Lo primero es
+   * anotarla en `gone` (B1): si no cabe, no se toca nada, y si el servidor la resucita, ni se abre ni
+   * se acepta nada con ella. Solo se quita de ahí si consta que no se borró: el servidor lo dice
+   * (`request_pending`), o el borrado no llegó a pedirse y la solicitud sigue estando.
    */
   async deleteRequest(id: string): Promise<void> {
-    // Antes de cerrarla: si no cabe en `gone`, no se toca nada.
-    const spent = await this.spentGone();
-    await this.keyring.assertGoneFits(id, spent);
-    await this.closeRequest(id);
-    await this.adoptPending(id);
-    if (this.pendingReceived(id).length > 0) throw coded('request_pending');
-    const req = this.fileRequests.get(id);
-    await this.keyring.recordGone(id, spent);
-    if (req) {
-      const epoch = Math.max(req.keyEpoch, this.nodes.get(req.folderId)?.keyEpoch ?? 0);
-      this.epochMarks.rememberGone(id, req.folderId, epoch);
+    const fresh = await this.keyring.recordGone(id, await this.spentGone());
+    if (fresh) this.deleting.add(id);
+    let sent = false;
+    try {
+      await this.closeRequest(id);
+      const req = this.fileRequests.get(id);
+      let proven = false;
+      // Si ya constaba, quizá se borró: no se acepta nada con ella y decide el servidor.
+      if (fresh) {
+        await this.adoptPending(id);
+        if (this.pendingReceived(id).length > 0) throw coded('request_pending');
+        // Su carpeta y su epoch las dice el servidor; van en el AAD de mi copia.
+        if (req) {
+          proven = await this.requestKey(req).then(
+            () => true,
+            () => false,
+          );
+        }
+      }
+      sent = true;
+      await api('DELETE', `/api/requests/${id}`).catch((error: unknown) => {
+        if (!(error instanceof ApiError) || error.status !== 404) throw error;
+      });
+      this.fileRequests.delete(id);
+      await this.afterChange();
+      if (req && proven) {
+        const epoch = Math.max(req.keyEpoch, this.nodes.get(req.folderId)?.keyEpoch ?? 0);
+        this.epochMarks.rememberGone(id, req.folderId, epoch);
+      }
+    } catch (error) {
+      const refused =
+        sent && error instanceof ApiError && error.code === 'request_pending'
+          ? true
+          : fresh && !sent && (await this.requestExists(id));
+      // Si no se puede quitar, se queda: al volver a borrarla lo dirá el servidor.
+      if (refused) await this.keyring.releaseGone(id).catch(() => undefined);
+      throw error;
+    } finally {
+      this.deleting.delete(id);
     }
-    await api('DELETE', `/api/requests/${id}`);
-    this.fileRequests.delete(id);
-    await this.afterChange();
+  }
+
+  private async requestExists(id: string): Promise<boolean> {
+    return get<OwnerFileRequest[]>('/api/requests').then(
+      (list) => list.some((r) => r.id === id),
+      () => false,
+    );
   }
 
   /** Archivos propios recibidos por solicitudes y aún sin aceptar. */
@@ -1940,7 +2015,7 @@ export class DriveStore {
     this.adopting = true;
     let done = 0;
     try {
-      const gone = await this.keyring.goneIds();
+      const gone = await this.goneIds();
       for (const node of this.pendingReceived(requestId)) {
         if (node.wrapRef && gone.has(node.wrapRef)) continue;
         try {
@@ -1961,7 +2036,7 @@ export class DriveStore {
   private async adoptOne(node: SyncNode): Promise<void> {
     const pending = () => coded('request_pending');
     if (node.type !== 'file' || !node.parentId || !node.wrapRef) throw pending();
-    if ((await this.keyring.goneIds()).has(node.wrapRef)) throw pending();
+    if ((await this.goneIds()).has(node.wrapRef)) throw pending();
     const req = this.fileRequests.get(node.wrapRef);
     if (!req || req.folderId !== node.parentId) throw pending();
     if ([...this.nodes.values()].some((n) => n.parentId === node.id)) throw pending();
@@ -2487,7 +2562,7 @@ export class DriveStore {
         if (status !== 'pinned' && status !== 'verified') changed.add(s.id);
       }
       // Enlaces revocados y solicitudes borradas aquí, para siempre (M1, B1).
-      const gone = [...(await this.keyring.goneIds())];
+      const gone = [...(await this.goneIds())];
       // Un servidor anterior al change 11 no los manda: sin enlaces ni solicitudes.
       const planLinks = plan.links ?? [];
       const planRequests = plan.requests ?? [];
@@ -2673,6 +2748,24 @@ export class DriveStore {
         }
       }
     }
+    try {
+      await this.confirmRotation(nodeId, expected, rotatedShares, droppedIds, covered);
+    } catch (error) {
+      // El servidor ya los quitó y la próxima rotación no los verá: se avisa aunque esto falle.
+      this.reportDropped(result.dropped);
+      throw error;
+    }
+    return result;
+  }
+
+  /** Comprueba que el servidor guardó la rotación enviada y la anota en el llavero. */
+  private async confirmRotation(
+    nodeId: string,
+    expected: { id: string; parentId: string; keyEpoch: number; wrappedKey: string }[],
+    rotatedShares: Record<string, GrantRecord>,
+    droppedIds: string[],
+    covered: string[],
+  ): Promise<void> {
     await this.sync();
     // Media 2 / D-032: un 200 no basta. Cada nodo rotado debe tener ahora exactamente la epoch
     // nueva, el padre y el sobre que se enviaron. Si no (también si se movió entre medias), la
@@ -2700,7 +2793,6 @@ export class DriveStore {
     await this.keyring.recordGrants(rotatedShares);
     await this.keyring.forgetGrants(droppedIds);
     await this.keyring.clearIntents(covered);
-    return result;
   }
 
   /** Lo que se sabe de algo ilegible, para que el dueño lo reconozca (`parents`: los del plan). */
@@ -2710,7 +2802,12 @@ export class DriveStore {
   ): Promise<Pick<UnreadableItem, 'name' | 'path' | 'folder'>> {
     const name = async (x: string) => {
       const last = this.lastName(x);
-      return (await this.name(x)) ?? last ?? null;
+      const at = this.keyPath(x);
+      const shown = this.shownNames.get(x);
+      const known =
+        (await this.name(x)) ?? last ?? (shown && shown.path === at ? shown.name : null);
+      if (known !== null && at !== null) this.shownNames.set(x, { path: at, name: known });
+      return known;
     };
     const path: (string | null)[] = [];
     let at = parents.get(id);
@@ -2801,7 +2898,9 @@ export class DriveStore {
     const { local, server } = await this.pendingOnChain(id);
     if (server.length > 0) throw coded('rotation_pending_owner');
     for (const root of local.reverse()) {
-      if ((await this.keyring.intents())[root]) await this.rotate(root);
+      if ((await this.keyring.intents())[root]) {
+        this.reportDropped((await this.rotate(root)).dropped);
+      }
     }
   }
 
@@ -2908,7 +3007,7 @@ export class DriveStore {
     await this.afterChange();
     if (lost || this.serverPending.has(id)) {
       if (!lost) await this.keyring.recordIntent(id, 'move');
-      await this.rotate(id);
+      this.reportDropped((await this.rotate(id)).dropped);
     }
   }
 

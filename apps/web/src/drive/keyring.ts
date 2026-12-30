@@ -462,17 +462,26 @@ export class Keyring {
     return new Set(this.prefs?.gone ?? []);
   }
 
-  /** Anota `id` en `gone`. `spent`: los que ya no protegen nada, por si hace falta sitio. */
-  async recordGone(id: string, spent: ReadonlySet<string>): Promise<void> {
+  /**
+   * Anota `id` en `gone`. `spent`: los que ya no protegen nada, por si hace falta sitio. Devuelve
+   * `false` si ya constaba (de un intento anterior o de otro dispositivo).
+   */
+  async recordGone(id: string, spent: ReadonlySet<string>): Promise<boolean> {
     await this.load();
-    if (this.prefs?.gone.includes(id)) return;
-    await this.update((prefs) => addGone(prefs, id, spent));
+    if (this.prefs?.gone.includes(id)) return false;
+    let added = false;
+    await this.update((prefs) => {
+      added = !prefs.gone.includes(id);
+      addGone(prefs, id, spent);
+    });
+    return added;
   }
 
-  /** Lanza `gone_full` si `id` no cabría en `gone` (antes de empezar algo que lo anotará). */
-  async assertGoneFits(id: string, spent: ReadonlySet<string>): Promise<void> {
-    await this.load();
-    addGone({ ...this.prefs!, gone: [...this.prefs!.gone] }, id, spent);
+  /** Quita `id` de `gone`: solo si consta que no llegó a borrarse. */
+  async releaseGone(id: string): Promise<void> {
+    await this.update((prefs) => {
+      prefs.gone = prefs.gone.filter((x) => x !== id);
+    });
   }
 
   /** Importaciones iniciadas por esta cuenta (change 17), por id. */

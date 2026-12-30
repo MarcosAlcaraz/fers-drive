@@ -10,7 +10,17 @@ import {
   wrapContentKey,
   wrapNodeKey,
 } from '../src/keys.js';
-import { decryptNodeMeta, decryptPrefs, encryptNodeMeta, encryptPrefs } from '../src/metadata.js';
+import { utf8 } from '../src/bytes.js';
+import { sealEnvelope } from '../src/envelope.js';
+import { LABELS, deriveSubkey } from '../src/hkdf.js';
+import { AAD } from '../src/keys.js';
+import {
+  decryptNodeMeta,
+  decryptPrefs,
+  encryptNodeMeta,
+  encryptPrefs,
+  pad,
+} from '../src/metadata.js';
 import { rotateSubtree } from '../src/rotation.js';
 
 /** Árbol: padre P (no rota) → R (carpeta) → { F (archivo, 3 versiones), S (carpeta) → G (archivo) }. */
@@ -59,6 +69,12 @@ async function fixture() {
   // Vigente, antigua y otra antigua de F (todas deben re-envolverse) y una de G.
   const versions = [await version('F'), await version('F'), await version('F'), await version('G')];
   return { ids, nk, epochs, nodes, versions, cvks };
+}
+
+/** `enc_meta` que abre pero sin un nombre válido. */
+async function withoutName(nk: Uint8Array, id: Id) {
+  const key = await deriveSubkey(nk, LABELS.meta);
+  return sealEnvelope(key, pad(utf8(JSON.stringify({ name: 7, sender: 'Ana' }))), AAD.meta(id));
 }
 
 type Ident = Awaited<ReturnType<typeof generateIdentity>>;
@@ -208,6 +224,27 @@ describe('rotación con un servidor malicioso', () => {
       { id: f.ids.F, name: `recuperado-${f.ids.F.slice(0, 8)}` },
     ]);
     expect(b.nodes).toHaveLength(4);
+    // Si el sobre abre pero no trae un nombre válido, lo demás se conserva.
+    const raw = await rotateSubtree({
+      ...base,
+      nodes: await Promise.all(
+        f.nodes.map(async (n) =>
+          n.id === f.ids.R ? { ...n, encMeta: await withoutName(f.nk.R, n.id) } : n,
+        ),
+      ),
+      versions: f.versions,
+    });
+    expect(raw.undecryptable.names.map((n) => n.id)).toEqual([f.ids.R]);
+    const root = raw.nodes.find((n) => n.id === f.ids.R)!;
+    const newNk = await unwrapNodeKey(f.nk.P, root.wrappedKey, {
+      childId: f.ids.R,
+      parentId: f.ids.P,
+      epoch: root.keyEpoch + 1,
+    });
+    expect(await decryptNodeMeta(newNk, f.ids.R, root.encMeta)).toEqual({
+      name: `recuperado-${f.ids.R.slice(0, 8)}`,
+      sender: 'Ana',
+    });
     // NK basura en S: S y G (con su versión) se informan y no se rotan.
     const badKey = f.nodes.map((n) =>
       n.id === f.ids.S ? { ...n, wrappedKey: f.nodes[1]!.wrappedKey } : n,

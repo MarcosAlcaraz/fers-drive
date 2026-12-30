@@ -50,6 +50,7 @@ it('enseña cada elemento ilegible, dónde está y qué le pasaría', () => {
   expect(folder).toHaveTextContent('con los 2 elementos que lleva dentro');
   expect(named).toHaveTextContent('Elemento sin nombre legible (cccccccc)');
   expect(named).toHaveTextContent('con el nombre «recuperado-cccccccc»');
+  expect(named).toHaveTextContent('puede perderse también el nombre de quien lo envió');
   fireEvent.click(screen.getByTestId('rotation-quarantine'));
   expect(onAccept).toHaveBeenCalledOnce();
 });
