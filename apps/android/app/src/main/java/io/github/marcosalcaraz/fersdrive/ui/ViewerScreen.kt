@@ -153,6 +153,7 @@ internal fun ViewerScreen(actions: Actions, viewer: Viewer, edit: EditState) = F
             }
             if (!ui.fullscreen) {
                 ChangeBar(actions)
+                SharingBar(actions)
                 Transfers(actions)
             }
         }

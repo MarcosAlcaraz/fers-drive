@@ -203,7 +203,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
     }
 
     /** Cierra lo que se esté viendo, con sus claves; en la cuenta [except], no. */
-    fun closeViewers(except: String? = null) = live.forEach { (id, e) -> if (id != except) e.explorer.closeViewer() }
+    fun closeViewers(except: String? = null) = live.forEach { (id, e) -> if (id != except) e.explorer.hide() }
 
     /** Para lo que está en marcha en todas las cuentas; se puede seguir después. */
     fun halt(reason: String) = live.values.forEach { it.explorer.halt(reason) }

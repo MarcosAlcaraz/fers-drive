@@ -158,6 +158,13 @@ internal class Actions(val controller: AppController, val accountId: String, val
         else -> explorer.view(row)
     }
 
+    fun share(row: FileRow) {
+        (row.name as? NodeName.Known)?.let { explorer.people.open(row.id, it.name, row.folder) }
+    }
+
+    /** «Compartir» de lo que tiene las claves por actualizar; null, la carpeta que se ve. */
+    fun fixKeys(item: Id?) = (item ?: explorer.ui.value.folder)?.let(explorer.people::openPending)
+
     fun trash(rows: List<FileRow>) = explorer.changes.trash(rows.map { it.id }, (rows.singleOrNull()?.name as? NodeName.Known)?.name)
 
     fun copyToMine(rows: List<FileRow>) = explorer.changes.copy(rows.map { it.id }, explorer.rootId)
@@ -317,6 +324,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     if (selected.isEmpty() && ui.synced && ui.canAdd && ui.state == FolderState.READY) New(actions, ui, edit, Modifier.align(Alignment.BottomEnd).padding(16.dp))
                 }
                 ChangeBar(actions)
+                SharingBar(actions)
                 UploadsPanel(actions)
                 Transfers(actions)
             }
@@ -506,17 +514,11 @@ private fun Notice(text: String, action: Int? = null, run: () -> Unit = {}) = Ro
     if (action != null) TextButton(onClick = run) { Text(stringResource(action)) } else Spacer(Modifier.width(12.dp))
 }
 
-/** Aceptar a alguien, o a quien cambió de claves, se hace en la web. */
 @Composable
 private fun SharedNotices(actions: Actions, ui: ExplorerUi) {
     val web = { actions.web("/shared") }
     if (ui.keyringError != null) Notice(stringResource(R.string.explorer_keyring_shared))
-    if (ui.sharesPending > 0) {
-        Notice(pluralStringResource(R.plurals.explorer_shares_pending, ui.sharesPending, ui.sharesPending), R.string.explorer_open_web, web)
-    }
-    if (ui.sharesBlocked > 0) {
-        Notice(pluralStringResource(R.plurals.explorer_shares_blocked, ui.sharesBlocked, ui.sharesBlocked), R.string.explorer_open_web, web)
-    }
+    Strangers(actions, ui.strangers)
     if (ui.sharedError == "too_many_shared") Notice(stringResource(R.string.explorer_shared_too_many), R.string.explorer_open_web, web)
     else if (ui.sharesLeft > 0) Notice(stringResource(R.string.explorer_shares_left), R.string.explorer_open_web, web)
     if (ui.sharesDown > 0) {
@@ -842,11 +844,13 @@ internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean
                 }
                 if (row.foreign) item(R.drawable.ic_copy, R.string.explorer_copy_to_mine) { actions.copyToMine(listOf(row)) }
             }
+            if (readable && synced && row.canShare) item(R.drawable.ic_share_2, R.string.sharing_action) { actions.share(row) }
             if (!synced) Unit
             else if (row.starred) item(R.drawable.ic_star_off, R.string.explorer_unstar) { actions.explorer.changes.star(listOf(row.id), false) }
             else item(R.drawable.ic_star, R.string.explorer_star) { actions.explorer.changes.star(listOf(row.id), true) }
             if (synced && row.canStructure) item(R.drawable.ic_trash_2, R.string.explorer_to_trash) { actions.trash(listOf(row)) }
-            item(R.drawable.ic_share_2, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
+            if (synced && row.foreign && row.parent == null) item(R.drawable.ic_x, R.string.sharing_leave) { edit.leaving = row }
+            item(R.drawable.ic_external_link, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
         }
     }
 }

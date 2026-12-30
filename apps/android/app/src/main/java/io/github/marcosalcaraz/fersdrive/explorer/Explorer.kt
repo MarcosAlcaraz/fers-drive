@@ -175,6 +175,8 @@ data class ExplorerUi(
     /** Grants recibidos de alguien sin aceptar y de alguien cuyas claves cambiaron. */
     val sharesPending: Int = 0,
     val sharesBlocked: Int = 0,
+    /** Los dueños de unos y otros, para aceptarlos. */
+    val strangers: List<Stranger> = emptyList(),
     val sharedError: String? = null,
     /** Grants que cambiaron y aún no se han vuelto a bajar, y los que no caben en el teléfono. */
     val sharesDown: Int = 0,
@@ -262,7 +264,7 @@ class Explorer(
     }
 
     /** Tiene transferencias que cerrarlo cortaría. */
-    val busy get() = running.isNotEmpty() || uploads.busy || changes.ui.value?.running == true
+    val busy get() = running.isNotEmpty() || uploads.busy || changes.ui.value?.running == true || people.busy
 
     // --- Cambios y subidas -----------------------------------------------------------------
 
@@ -296,6 +298,7 @@ class Explorer(
     private val keyring = Keyring(link)
     internal val rotations: Rotations = Rotations(link, keyring)
     internal val changes: Changes = Changes(link, rotations, scope, host::copyName)
+    internal val people: Sharing = Sharing(link, ShareOps(link, keyring, rotations), rotations, changes, scope)
     internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
     private val _viewer = MutableStateFlow<Viewer?>(null)
 
@@ -315,6 +318,12 @@ class Explorer(
     fun closeViewer() {
         _viewer.value?.dispose()
         _viewer.value = null
+    }
+
+    /** Deja de verse, o se bloquea: fuera lo que enseñara algo a pantalla completa. */
+    fun hide() {
+        closeViewer()
+        people.hide()
     }
 
     val change get() = changes.ui
@@ -694,6 +703,7 @@ class Explorer(
                 uploads.restore()
                 uploads.resumeAll("network")
                 changes.recheck()
+                people.synced()
             } catch (e: Exception) {
                 val error = errorOf(e)
                 when {
@@ -793,7 +803,7 @@ class Explorer(
                 // Con un llavero que no es de fiar no se abre nada de otros. Si solo faltó la red, queda lo de antes.
                 if (_ui.value.keyringError == null) throw IOException("keyring")
                 if (sharedList?.isEmpty() != true) put(t, emptyList(), emptyList())
-                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, sharesDown = 0, sharesLeft = 0, sharedError = null)
+                _ui.value = _ui.value.copy(sharesPending = 0, sharesBlocked = 0, strangers = emptyList(), sharesDown = 0, sharesLeft = 0, sharedError = null)
                 return
             }
             val trusted = all.filterIndexed { i, _ -> trust[i] == Trust.PINNED }.associateBy { it.node }.values.toList()
@@ -801,6 +811,7 @@ class Explorer(
             _ui.value = _ui.value.copy(
                 sharesPending = trust.count { it == Trust.NEW },
                 sharesBlocked = trust.count { it == Trust.CHANGED },
+                strangers = all.zip(seen).filter { it.second.trust != Trust.PINNED }.map { (g, i) -> Stranger(g.owner, i) }.distinctBy { it.owner.id to it.fingerprint },
             )
             val before = sharedList
             val same = before != null && before.size == trusted.size && before.zip(trusted).all { (a, b) -> a.same(b) }
@@ -1089,6 +1100,7 @@ class Explorer(
                 version = n.version,
                 sortKey = text?.let(host::sortKey),
                 path = t.pathOf(n),
+                canShare = !n.foreign && n.parent != null && !n.trashed && n.wrapKind == WrapKind.PARENT,
             )
         }
     }
@@ -1458,6 +1470,7 @@ class Explorer(
     private fun dispose(keepFloors: Boolean = true, forget: Boolean = false) {
         closed = true
         closeViewer()
+        people.close()
         uploads.close(forget)
         _selection.value = emptySet()
         _shared.value = null

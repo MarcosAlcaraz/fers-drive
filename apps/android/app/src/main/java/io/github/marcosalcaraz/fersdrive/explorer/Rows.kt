@@ -78,6 +78,8 @@ class Row(
     internal val sortKey: Comparable<Any>?,
     /** Ver `DriveTree.pathOf`. */
     internal val path: Any?,
+    /** Se puede compartir: es mío y está aceptado. */
+    val canShare: Boolean = false,
 ) {
     /** De qué son sus metadatos exactos: nodo, camino de claves y versión. */
     val metaKey: MetaKey? = if (path != null && version != null) MetaKey(path, version) else null

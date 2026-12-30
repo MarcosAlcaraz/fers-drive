@@ -1,0 +1,494 @@
+package io.github.marcosalcaraz.fersdrive.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.marcosalcaraz.fersdrive.R
+import io.github.marcosalcaraz.fersdrive.crypto.DropReason
+import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
+import io.github.marcosalcaraz.fersdrive.explorer.Candidate
+import io.github.marcosalcaraz.fersdrive.explorer.DroppedGrant
+import io.github.marcosalcaraz.fersdrive.explorer.Identified
+import io.github.marcosalcaraz.fersdrive.explorer.PersonUi
+import io.github.marcosalcaraz.fersdrive.explorer.ShareDone
+import io.github.marcosalcaraz.fersdrive.explorer.ShareNote
+import io.github.marcosalcaraz.fersdrive.explorer.ShareTask
+import io.github.marcosalcaraz.fersdrive.explorer.ShareUi
+import io.github.marcosalcaraz.fersdrive.explorer.Stranger
+import io.github.marcosalcaraz.fersdrive.explorer.Trust
+import kotlinx.coroutines.delay
+
+/** Como la web. */
+private const val MAX_USERNAME = 32
+private const val NOTE_MS = 10_000L
+private const val STRANGERS = 5
+
+/** El diálogo «Compartir» de la web, a pantalla completa. Hereda FLAG_SECURE de la ventana. */
+@Composable
+internal fun ShareScreen(actions: Actions) {
+    val people = actions.explorer.people
+    val state by people.ui.collectAsState()
+    val ui = state ?: return
+    var confirm by remember(ui.id) { mutableStateOf<Confirm?>(null) }
+    Dialog(onDismissRequest = people::hide, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconAction(R.drawable.ic_x, R.string.sharing_done, people::hide)
+                    Text(
+                        stringResource(R.string.sharing_title, ui.name),
+                        Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                if (ui.busy != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Status(ui)
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Alerts(actions, ui)
+                    if (ui.loaded) {
+                        Add(actions, ui)
+                        People(actions, ui) { confirm = it }
+                    } else if (ui.busy == null) TextButton(onClick = people::reload) { Text(stringResource(R.string.retry)) }
+                }
+            }
+        }
+        confirm?.let { c ->
+            AlertDialog(
+                onDismissRequest = { confirm = null },
+                title = { Text(c.title) },
+                text = { Text(c.text) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirm = null
+                        c.run()
+                    }) { Text(c.action, color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
+    }
+}
+
+private class Confirm(val title: String, val text: String, val action: String, val run: () -> Unit)
+
+/** Siempre a la vista, aunque la lista esté bajada. */
+@Composable
+private fun Status(ui: ShareUi) {
+    val error = ui.error
+    val text = when {
+        ui.busy == ShareTask.REMOVE || ui.busy == ShareTask.ROTATE -> stringResource(R.string.sharing_rotating)
+        error != null -> workError(error)
+        else -> ui.done?.let { doneText(it) }
+    } ?: return
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        color = if (error != null && ui.busy == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
+
+@Composable
+private fun doneText(d: ShareDone): String? = when (d.task) {
+    ShareTask.ADD -> stringResource(R.string.sharing_added, d.name.orEmpty())
+    ShareTask.ROLE -> stringResource(R.string.sharing_role_changed, d.name.orEmpty())
+    ShareTask.REMOVE -> stringResource(R.string.sharing_removed, d.name.orEmpty())
+    ShareTask.ROTATE ->
+        if (d.quarantined > 0) pluralStringResource(R.plurals.sharing_rotated_quarantined, d.quarantined, d.quarantined)
+        else stringResource(R.string.sharing_rotated)
+    else -> null
+}
+
+@Composable
+private fun Alert(content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        .padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    content = content,
+)
+
+@Composable
+private fun Alerts(actions: Actions, ui: ShareUi) {
+    val people = actions.explorer.people
+    if (ui.dropped.isNotEmpty()) Alert { Dropped(ui.dropped) }
+    val blocked = ui.blocked
+    if (blocked.isNotEmpty()) Alert {
+        Text(pluralStringResource(R.plurals.sharing_blocked, blocked.size, blocked.size), style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { people.rotate(blocked) }, enabled = ui.busy == null) {
+            Text(pluralStringResource(R.plurals.sharing_quarantine, blocked.size, blocked.size), color = MaterialTheme.colorScheme.error)
+        }
+    } else if (ui.rotationPending && ui.busy == null) Alert {
+        Text(stringResource(R.string.sharing_rotation_pending), style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { people.rotate() }) { Text(stringResource(R.string.sharing_rotate_now)) }
+    }
+}
+
+@Composable
+private fun Dropped(list: List<DroppedGrant>) {
+    Text(pluralStringResource(R.plurals.sharing_dropped, list.size, list.size), style = MaterialTheme.typography.bodyMedium)
+    for (d in list) Text(droppedText(d), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun droppedText(d: DroppedGrant) = stringResource(
+    R.string.sharing_dropped_one,
+    d.username,
+    stringResource(
+        when (d.reason) {
+            DropReason.SIGNATURE -> R.string.sharing_drop_signature
+            DropReason.EPOCH -> R.string.sharing_drop_epoch
+            DropReason.REVOKED -> R.string.sharing_drop_revoked
+            DropReason.UNDECRYPTABLE -> R.string.sharing_drop_undecryptable
+            DropReason.QUARANTINED -> R.string.sharing_drop_quarantined
+        },
+    ),
+)
+
+// --- Personas ------------------------------------------------------------------------------
+
+@Composable
+private fun Heading(text: Int, icon: Int) = Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Icon(painterResource(icon), null, Modifier.size(20.dp))
+    Text(stringResource(text), Modifier.padding(start = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+}
+
+@Composable
+private fun Hint(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+
+@Composable
+private fun Check(text: Int, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Checkbox(checked, onCheckedChange = null, enabled = enabled)
+    Text(stringResource(text), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun TrustBadge(t: Identified) = Text(
+    stringResource(
+        when {
+            t.trust == Trust.CHANGED -> R.string.sharing_trust_changed
+            t.trust == Trust.NEW -> R.string.sharing_trust_new
+            t.verified -> R.string.sharing_trust_verified
+            else -> R.string.sharing_trust_pinned
+        },
+    ),
+    color = if (t.trust == Trust.CHANGED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+    style = MaterialTheme.typography.labelMedium,
+)
+
+@Composable
+private fun Fingerprint(text: String) = Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+
+/** Una lista cerrada de opciones, en un botón con su menú. */
+@Composable
+private fun <T> Choice(label: String, options: List<Pair<T, String>>, value: T, enabled: Boolean = true, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val now = options.first { it.first == value }.second
+    Column {
+        OutlinedButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "$label: $now" }) {
+            Text(now)
+            Icon(painterResource(R.drawable.ic_arrow_down), null, Modifier.padding(start = 8.dp).size(16.dp))
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            for ((v, text) in options) DropdownMenuItem(
+                text = { Text(text) },
+                onClick = {
+                    open = false
+                    if (v != value) onPick(v)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Roles(label: String, value: GrantRole, enabled: Boolean, onPick: (GrantRole) -> Unit) = Choice(
+    label,
+    listOf(GrantRole.READER to stringResource(R.string.sharing_reader), GrantRole.EDITOR to stringResource(R.string.sharing_editor)),
+    value,
+    enabled,
+    onPick,
+)
+
+@Composable
+private fun Add(actions: Actions, ui: ShareUi) {
+    val people = actions.explorer.people
+    var name by remember(ui.id) { mutableStateOf("") }
+    LaunchedEffect(ui.done) { if (ui.done?.task == ShareTask.ADD) name = "" }
+    val find = { if (name.isNotBlank()) people.find(name) }
+    OutlinedTextField(
+        value = name,
+        onValueChange = {
+            name = it.take(MAX_USERNAME)
+            people.forgetCandidate()
+        },
+        label = { Text(stringResource(R.string.sharing_username_hint)) },
+        supportingText = { Text(stringResource(R.string.sharing_exact)) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { find() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedButton(onClick = find, enabled = name.isNotBlank() && ui.busy == null) { Text(stringResource(R.string.sharing_find)) }
+    ui.candidate?.let { c -> key(c) { Found(actions, ui, c) } }
+}
+
+@Composable
+private fun Found(actions: Actions, ui: ShareUi, c: Candidate) {
+    var verified by remember { mutableStateOf(false) }
+    var accept by remember { mutableStateOf(false) }
+    var role by remember { mutableStateOf(GrantRole.READER) }
+    val changed = c.trust.trust == Trust.CHANGED
+    Alert {
+        Text(c.who.username, style = MaterialTheme.typography.titleMedium)
+        TrustBadge(c.trust)
+        Fingerprint(c.fingerprint)
+        when {
+            !c.trust.valid -> Text(stringResource(R.string.sharing_invalid_keys, c.who.username), color = MaterialTheme.colorScheme.error)
+            changed -> {
+                Text(
+                    stringResource(R.string.sharing_changed_warning, c.who.username, c.trust.previous ?: "—"),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Check(R.string.sharing_accept_change, accept) { accept = it }
+            }
+            !c.trust.verified -> Check(R.string.sharing_compared, verified) { verified = it }
+        }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Roles(stringResource(R.string.sharing_role), role, true) { role = it }
+            Button(
+                onClick = { actions.explorer.people.add(c, role, verified, accept) },
+                enabled = ui.busy == null && c.trust.valid && (!changed || accept),
+            ) { Text(stringResource(R.string.sharing_action)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun People(actions: Actions, ui: ShareUi, ask: (Confirm) -> Unit) {
+    Heading(R.string.sharing_people, R.drawable.ic_users)
+    Column(Modifier.semantics(mergeDescendants = true) {}) {
+        Text(stringResource(R.string.sharing_you), style = MaterialTheme.typography.bodyLarge)
+        Hint(stringResource(R.string.sharing_owner))
+    }
+    for (p in ui.people) key(p.share.id) { PersonRow(actions, ui, p, ask) }
+    for (s in ui.inherited) Column(Modifier.semantics(mergeDescendants = true) {}) {
+        Text(s.grantee.username, style = MaterialTheme.typography.bodyLarge)
+        Hint(stringResource(R.string.sharing_inherited, stringResource(if (s.role == GrantRole.EDITOR) R.string.sharing_editor else R.string.sharing_reader)))
+    }
+    Hint(stringResource(R.string.sharing_limits))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PersonRow(actions: Actions, ui: ShareUi, p: PersonUi, ask: (Confirm) -> Unit) {
+    val people = actions.explorer.people
+    var open by remember { mutableStateOf(false) }
+    val name = p.share.grantee.username
+    val free = ui.busy == null
+    Column(Modifier.fillMaxWidth()) {
+        Text(name, style = MaterialTheme.typography.bodyLarge)
+        TrustBadge(p.trust)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Roles(stringResource(R.string.sharing_role_for, name), p.share.role, free) { people.changeRole(p, it) }
+            TextButton(onClick = { open = !open }) { Text(stringResource(R.string.sharing_fingerprint)) }
+            val remove = Confirm(
+                stringResource(R.string.sharing_confirm_remove, name),
+                stringResource(R.string.sharing_confirm_remove_text),
+                stringResource(R.string.sharing_remove_short),
+            ) { people.remove(p) }
+            IconButton({ ask(remove) }, Modifier.size(48.dp), enabled = free) {
+                Icon(painterResource(R.drawable.ic_trash_2), stringResource(R.string.sharing_remove, name))
+            }
+        }
+        if (open) {
+            Fingerprint(p.fingerprint)
+            if (p.trust.trust == Trust.PINNED) Check(R.string.sharing_compared, p.trust.verified, free) { people.setVerified(p, it) }
+        }
+    }
+}
+
+// --- Avisos fuera del diálogo --------------------------------------------------------------
+
+/** Quien comparte conmigo y está sin aceptar, con su huella: lo que se acepta es lo que se lee aquí. */
+@Composable
+internal fun Strangers(actions: Actions, all: List<Stranger>) {
+    if (all.isEmpty()) return
+    val note by actions.explorer.people.note.collectAsState()
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        Arrangement.spacedBy(8.dp),
+    ) {
+        for (s in all.take(STRANGERS)) Alert {
+            val name = s.owner.username
+            val new = s.trust.trust == Trust.NEW
+            Text(
+                when {
+                    !s.trust.valid -> stringResource(R.string.sharing_invalid_keys, name)
+                    new -> stringResource(R.string.sharing_owner_new, name, s.fingerprint)
+                    else -> stringResource(R.string.sharing_owner_changed, name, s.fingerprint)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (s.trust.valid) TextButton(onClick = { actions.explorer.people.acceptOwner(s) }, enabled = note?.running != true) {
+                Text(stringResource(if (new) R.string.sharing_accept else R.string.sharing_accept_key))
+            }
+        }
+        if (all.size > STRANGERS) Hint(stringResource(R.string.sharing_more_strangers))
+    }
+}
+
+/** Lo que se hizo sin diálogo o acabó mal con él cerrado, y las rotaciones que se retomaron. */
+@Composable
+internal fun SharingBar(actions: Actions) {
+    val people = actions.explorer.people
+    val note by people.note.collectAsState()
+    val pending by people.pending.collectAsState()
+    note?.let { n ->
+        LaunchedEffect(n) {
+            if (!n.running && n.error == null) {
+                delay(NOTE_MS)
+                people.dismissNote()
+            }
+        }
+        Bar(noteText(n), n.error != null, n.running, if (n.running) null else people::dismissNote)
+    }
+    if (pending.empty) return
+    val lines = ArrayList<String>()
+    if (pending.done > 0) lines += pluralStringResource(R.plurals.sharing_rotated_pending, pending.done, pending.done)
+    if (pending.dropped.isNotEmpty()) {
+        lines += pluralStringResource(R.plurals.sharing_dropped_pending, pending.dropped.size, pending.dropped.size, pending.dropped.map { droppedText(it) }.joinToString(" "))
+    }
+    if (pending.unconfirmed.isNotEmpty()) lines += stringResource(R.string.sharing_unconfirmed, pending.unconfirmed.map { nameText(it.name) }.joinToString())
+    if (pending.failed.isNotEmpty()) {
+        lines += stringResource(
+            R.string.sharing_failed,
+            pending.failed.map { nameText(it.first.name) }.joinToString(),
+            pending.failed.map { it.second }.distinct().map { workError(it) }.joinToString(" "),
+        )
+    }
+    if (lines.isNotEmpty()) Bar(lines.joinToString("\n"), pending.failed.isNotEmpty(), false, people::dismissPending) {
+        (pending.unconfirmed + pending.failed.map { it.first }).firstOrNull()?.let { at ->
+            TextButton(onClick = { people.openPending(at.id) }) { Text(stringResource(R.string.sharing_action)) }
+        }
+    }
+    pending.missing.firstOrNull()?.let { id ->
+        Bar(stringResource(R.string.sharing_missing, id.toString()), true, false, null) {
+            TextButton(onClick = { people.discard(id) }) { Text(stringResource(R.string.sharing_discard)) }
+        }
+    }
+}
+
+@Composable
+private fun noteText(n: ShareNote): String = when {
+    n.running -> stringResource(R.string.explorer_change_running)
+    n.error != null -> listOfNotNull(n.name, workError(n.error)).joinToString(": ")
+    n.task == ShareTask.LEAVE -> stringResource(R.string.sharing_left)
+    else -> stringResource(R.string.sharing_accepted, n.name.orEmpty())
+}
+
+@Composable
+private fun Bar(text: String, error: Boolean, running: Boolean, dismiss: (() -> Unit)?, action: @Composable () -> Unit = {}) = Surface(tonalElevation = 6.dp) {
+    Column(Modifier.fillMaxWidth()) {
+        if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text,
+                Modifier.weight(1f).heightIn(max = 200.dp).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            action()
+            if (dismiss != null) IconAction(R.drawable.ic_x, R.string.explorer_transfer_dismiss, dismiss)
+        }
+    }
+}
+
+/** «Quitar de compartido conmigo». */
+@Composable
+internal fun LeaveDialog(actions: Actions, edit: EditState) {
+    val row = edit.leaving ?: return
+    val name = nameText(row.name)
+    val close = { edit.leaving = null }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(R.string.sharing_leave_title)) },
+        text = { Text(stringResource(R.string.sharing_leave_body, name)) },
+        confirmButton = {
+            TextButton(onClick = {
+                close()
+                actions.explorer.closeViewer()
+                actions.explorer.people.leave(row.id, name)
+            }) { Text(stringResource(R.string.sharing_leave), color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
+    )
+}
