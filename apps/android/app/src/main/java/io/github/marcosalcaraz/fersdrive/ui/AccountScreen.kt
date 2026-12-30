@@ -111,7 +111,7 @@ internal fun AccountScreen(controller: AppController, accountId: String, ui: Log
             LoginUi.Step.NEW_PASSWORD -> {
                 Text(stringResource(R.string.recover_new_password))
                 var password by remember { mutableStateOf<String?>(null) }
-                NewPassword(R.string.password_new, "", ui.busy, ::login) { password = it }
+                NewPassword(R.string.password_new, "", ui.busy, { u, p -> login()?.score(u, p) }) { password = it }
                 if (ui.busy) Working(R.string.register_preparing)
                 else Button(enabled = password != null, onClick = { password?.let { login()?.prepare("", it, true) } }) {
                     Text(stringResource(R.string.register_continue))
@@ -119,7 +119,14 @@ internal fun AccountScreen(controller: AppController, accountId: String, ui: Log
             }
             LoginUi.Step.RECOVERY_KEY -> ui.key?.let { shown ->
                 key(shown) {
-                    KeyStep(controller, accountId, account.origin, ui, shown) { typed, token -> login()?.confirmKey(typed, token, rootName) }
+                    val recover = ui.mode == LoginMode.RECOVER
+                    val needsToken = ui.turnstileOnSubmit && ui.link?.totpRequired != true
+                    KeyStep(
+                        controller, account.origin, shown,
+                        title = if (recover) R.string.recovery_new_title else R.string.recovery_title,
+                        confirm = if (recover) R.string.recover_finish else R.string.recovery_confirm,
+                        gate = { button -> TurnstileSlot(account.origin, ui, needsToken, button) },
+                    ) { typed, token -> login()?.confirmKey(typed, token, rootName) }
                 }
             }
             LoginUi.Step.SUBMIT -> if (ui.busy) {
@@ -187,7 +194,7 @@ private fun AccountForm(ui: LoginUi, login: () -> NativeLogin?) {
             modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.NewUsername },
         )
     }
-    NewPassword(R.string.login_password, link.username ?: username, ui.busy, login) { password = it }
+    NewPassword(R.string.login_password, link.username ?: username, ui.busy, { u, p -> login()?.score(u, p) }) { password = it }
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.register_notice_title), style = MaterialTheme.typography.titleMedium)
@@ -204,7 +211,13 @@ private fun AccountForm(ui: LoginUi, login: () -> NativeLogin?) {
 
 /** Contraseña nueva y su repetición, con el medidor de la web. [onChange] recibe la contraseña o null. */
 @Composable
-private fun NewPassword(label: Int, username: String, busy: Boolean, login: () -> NativeLogin?, onChange: (String?) -> Unit) {
+internal fun NewPassword(
+    label: Int,
+    username: String,
+    busy: Boolean,
+    measure: suspend (String, String) -> Int?,
+    onChange: (String?) -> Unit,
+) {
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var score by remember { mutableStateOf<Int?>(null) }
@@ -213,7 +226,7 @@ private fun NewPassword(label: Int, username: String, busy: Boolean, login: () -
         score = null
         if (password.isEmpty()) return@LaunchedEffect
         delay(150)
-        score = login()?.score(username, password)
+        score = measure(username, password)
     }
     val matches = confirm.isNotEmpty() && confirm == password
     val valid = !short && matches && (score ?: 0) >= NativeLogin.MIN_SCORE
@@ -239,13 +252,14 @@ private fun NewPassword(label: Int, username: String, busy: Boolean, login: () -
 }
 
 @Composable
-private fun PasswordField(
+internal fun PasswordField(
     label: Int,
     value: String,
     busy: Boolean,
     action: ImeAction,
     error: Boolean = false,
     supporting: (@Composable () -> Unit)? = null,
+    type: ContentType = ContentType.NewPassword,
     onChange: (String) -> Unit,
 ) = OutlinedTextField(
     value = value,
@@ -257,7 +271,7 @@ private fun PasswordField(
     enabled = !busy,
     visualTransformation = PasswordVisualTransformation(),
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = action),
-    modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.NewPassword },
+    modifier = Modifier.fillMaxWidth().semantics { contentType = type },
 )
 
 @Composable
@@ -291,22 +305,19 @@ private fun RecoverForm(ui: LoginUi, origin: String, login: () -> NativeLogin?) 
 
 /** La clave, una sola vez: guardarla, decir que se guardó y teclear un grupo al azar. */
 @Composable
-private fun KeyStep(
+internal fun KeyStep(
     controller: AppController,
-    accountId: String,
     origin: String,
-    ui: LoginUi,
     shown: ShownKey,
+    title: Int,
+    confirm: Int,
+    gate: @Composable (@Composable (String?, Boolean) -> Unit) -> Unit,
     onConfirm: (String, String?) -> Unit,
 ) {
     var saved by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
-    val recover = ui.mode == LoginMode.RECOVER
     val kit = kitText(shown, origin)
-    Text(
-        stringResource(if (recover) R.string.recovery_new_title else R.string.recovery_title),
-        style = MaterialTheme.typography.titleLarge,
-    )
+    Text(stringResource(title), style = MaterialTheme.typography.titleLarge)
     Text(stringResource(R.string.recovery_explain))
     val label = stringResource(R.string.recovery_key_label)
     // Sin selección de texto: copiar pasa siempre por el botón, que la marca como sensible.
@@ -325,12 +336,11 @@ private fun KeyStep(
         SecretField(R.string.recovery_key_label, typed, true) { typed = it.take(12) }
         Text(stringResource(R.string.recovery_type_group, shown.index + 1), style = MaterialTheme.typography.bodySmall)
     }
-    val needsToken = ui.turnstileOnSubmit && ui.link?.totpRequired != true
-    TurnstileSlot(origin, ui, needsToken) { token, ready ->
+    gate { token, ready ->
         Button(
             enabled = ready && saved && ShownKey.normalizeGroup(typed).length == 4,
             onClick = { onConfirm(typed, token) },
-        ) { Text(stringResource(if (recover) R.string.recover_finish else R.string.recovery_confirm)) }
+        ) { Text(stringResource(confirm)) }
     }
 }
 
@@ -354,11 +364,7 @@ private fun kitText(shown: ShownKey, origin: String): String = listOf(
 private fun TotpSetup(controller: AppController, origin: String, ui: LoginUi, totp: TotpSecret, login: () -> NativeLogin?) {
     var code by remember(totp) { mutableStateOf("") }
     Text(stringResource(R.string.totp_title), style = MaterialTheme.typography.titleLarge)
-    Text(stringResource(R.string.totp_explain))
-    QrCode(totp.uri)
-    Text(stringResource(R.string.totp_manual))
-    Text(totp.secret.chunked(4).joinToString(" "), fontFamily = FontFamily.Monospace)
-    OutlinedButton(onClick = { controller.copySecret(totp.secret) }) { Text(stringResource(R.string.copy)) }
+    TotpKey(controller, totp)
     CodeField(code, !ui.busy, null) { code = it }
     if (ui.busy) {
         Working(R.string.register_submitting)
@@ -369,6 +375,17 @@ private fun TotpSetup(controller: AppController, origin: String, ui: LoginUi, to
             }
         }
     }
+}
+
+/** El secreto, para la app de códigos de otro dispositivo (QR), de este, o a mano. */
+@Composable
+internal fun TotpKey(controller: AppController, totp: TotpSecret) {
+    Text(stringResource(R.string.totp_explain))
+    QrCode(totp.uri)
+    OutlinedButton(onClick = { controller.openAuthenticator(totp.uri) }) { Text(stringResource(R.string.totp_open_app)) }
+    Text(stringResource(R.string.totp_manual))
+    Text(totp.secret.chunked(4).joinToString(" "), fontFamily = FontFamily.Monospace)
+    OutlinedButton(onClick = { controller.copySecret(totp.secret) }) { Text(stringResource(R.string.copy)) }
 }
 
 /** Generado en el teléfono, siempre oscuro sobre blanco para que se pueda leer. */
@@ -420,7 +437,7 @@ private fun TurnstileSlot(origin: String, ui: LoginUi, needed: Boolean, button: 
 }
 
 @Composable
-private fun CodeField(code: String, enabled: Boolean, hint: Int?, onChange: (String) -> Unit) = OutlinedTextField(
+internal fun CodeField(code: String, enabled: Boolean, hint: Int?, onChange: (String) -> Unit) = OutlinedTextField(
     value = code,
     onValueChange = { text -> onChange(text.filter { it in '0'..'9' }.take(6)) },
     label = { Text(stringResource(R.string.login_totp_code)) },

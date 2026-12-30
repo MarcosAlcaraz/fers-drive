@@ -29,6 +29,9 @@ enum class LoginMode(val turnstile: String, val link: String) {
     RECOVER("recover", "recover"),
 }
 
+/** Respuestas que no dicen si el servidor aplicó lo enviado. */
+internal val UNKNOWN_OUTCOME = setOf("http_error", "internal", "bad_response", "redirected")
+
 /** Lo que hace falta saber del servidor antes de empezar. */
 class AccountStart(val config: LoginConfig, val brand: String, val link: LinkInfo?)
 
@@ -218,7 +221,6 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
 
     private companion object {
         const val KEY_VERSION = 1L
-        val UNKNOWN_OUTCOME = setOf("http_error", "internal", "bad_response", "redirected")
         fun b(x: ByteArray) = encodeB64Url(x)
     }
 }

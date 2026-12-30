@@ -133,6 +133,12 @@ fun MainScreen(controller: AppController, onUnlock: () -> Unit) {
                 AddServerScreen(controller)
             } else if (screen == Screen.SETTINGS) {
                 SettingsScreen(controller)
+            } else if (screen == Screen.ACCOUNT) {
+                val panels by controller.panels.open.collectAsState()
+                val panel = panels[activeId]
+                if (panel != null) key(panel) { AccountSettingsScreen(controller, activeId!!, panel) }
+                // Se cerró la sesión o el explorador: manda lo que haya debajo.
+                else LaunchedEffect(Unit) { controller.show(Screen.WEB) }
             }
             if (switcher && !locked) AccountSwitcher(controller)
             if (!locked) ShareTargetDialog(controller)

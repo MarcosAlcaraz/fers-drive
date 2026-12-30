@@ -17,6 +17,7 @@ Requisitos: Android 8.0 (API 26) o posterior y un Android System WebView recient
 | --- | --- | --- |
 | Cuentas | `account/`, `settings/AppSettings.kt` | DataStore con id, origen, nombre, último estado de sesión (`session.changed`), fechas. Nunca contraseñas ni cookies; las claves, solo envueltas (`login/KeyVault.kt`). |
 | Inicio de sesión | `login/`, `ui/LoginScreen.kt` | Usuario, contraseña y TOTP nativos, encima del WebView de la cuenta. Ver «Inicio de sesión nativo». |
+| Ajustes de la cuenta | `account/AccountPanel.kt`, `account/KeyChanges.kt`, `ui/AccountSettingsScreen.kt` | Contraseña, dos pasos, clave de recuperación, sesiones y datos locales, con la sesión del explorador. Ver «Ajustes de la cuenta». |
 | Añadir servidor | `ui/AddServerScreen.kt`, `core/ServerUrl.kt`, `core/ServerProbe.kt` | Normaliza la URL a un origen `https://` (sin ruta, usuario ni puerto 443) y comprueba `GET /api/health` → `{status:'ok', version}`; avisa si el servidor es anterior a la versión mínima. También acepta un enlace de invitación o configuración. Lee el origen dedicado de Turnstile de `/api/auth/config`. |
 | Perfiles aislados | `web/AccountSession.kt` | Un perfil de WebView por cuenta (`ProfileStore`, `WebViewFeature.MULTI_PROFILE`), con su nombre `acct-<id>`: cookies, localStorage e IndexedDB separados. Quitar una cuenta borra su perfil. |
 | Cambio instantáneo | `web/WebViewPool.kt` | LRU de 3 WebViews vivos; el resto se recrea al volver (la sesión sigue en su perfil). No se expulsa la cuenta activa ni una con una subida en curso. |
@@ -90,16 +91,27 @@ Las páginas `/invite`, `/setup` y `/recover` piden su pantalla con `account.ope
 - **Si la cuenta se creó pero no se pudo abrir**, o se perdió la respuesta, la app abre el inicio de sesión y lo explica. Un reintento usa las mismas claves.
 - **Clave de recuperación**: solo en memoria, con `FLAG_SECURE` toda la pantalla. «Copiar» la marca como sensible y «Guardar kit de emergencia» usa el selector del sistema; el archivo guardado es texto normal, como el de la web.
 - **Medidor de contraseñas** (`PasswordStrength`): `assets/strength.js` es el medidor de la web en un solo archivo, que corre en `JavaScriptSandbox` (proceso aislado, sin red). Se regenera con `pnpm --filter @fers-drive/web build:strength` al actualizar zxcvbn-ts; una prueba web falla si no coincide. Sin soporte en el WebView se usa el formulario web.
-- El cambio de contraseña sigue en los ajustes de la web (ver el [plan](app-nativa.md)).
+
+## Ajustes de la cuenta
+
+«Ajustes de la cuenta», en el menú lateral, tiene lo mismo que la página de la web: contraseña, verificación en dos pasos, clave de recuperación, sesiones y datos de este dispositivo, además de la versión, la licencia y el aviso del servidor (`account/`, `ui/AccountSettingsScreen.kt`). Los **ajustes de la app** (selector de cuentas) valen para todas las cuentas: bloqueo, capturas, explorador, idioma, tema y créditos. La web guarda su propio idioma y tema en cada navegador.
+
+- **Contraseña actual**: se comprueba en el teléfono, abriendo con ella las claves de la cuenta. Una equivocada no se envía.
+- **Cambio de contraseña**: la clave maestra es la misma, así que siguen valiendo esta sesión, las claves guardadas y la web de debajo; las demás sesiones se cierran. Después de enviar se mira qué contraseña quedó. Si se perdió la respuesta se repite el mismo envío, que siempre acaba en la contraseña nueva; si no se puede saber, la app pide conservar las dos y lo resuelve al volver la conexión, también tras cerrarse (`files/doubts/<cuenta>`, sin secretos).
+- **Clave de recuperación**: no se envía hasta confirmarla. Si no llega respuesta, se conservan las dos y se reintenta.
+- **Sesiones**: se dan por cerradas las que el servidor deja de listar. «En todos los dispositivos» borra también las claves de este teléfono y pide entrar.
+- **Datos de este dispositivo**: borra la copia del árbol, los recientes, las miniaturas y los datos locales de la web de esa cuenta; no toca las subidas. Aquí se olvidan también las referencias de claves tras restaurar un respaldo.
+- Salir, bloquear, cambiar de cuenta o perder la sesión borra lo que esté a medias. La pantalla impide capturas.
+- **Límites**: sin medidor de contraseñas en el WebView, ese cambio se hace en la web. Con el explorador apagado, todos los ajustes de la cuenta siguen en la web.
 
 ## Explorador nativo
 
-Es la pantalla por defecto. Se apaga en Ajustes → «Explorador nativo», por dispositivo; quien lo apagó en una versión anterior lo sigue teniendo apagado. Muestra «Mi unidad», «Compartido conmigo», «Recientes», «Destacados» y la búsqueda sin usar la página del servidor: la app sincroniza, descifra, cambia, sube y descarga con su propio código (`explorer/`, `ui/ExplorerScreen.kt`). Lo demás se abre en la web.
+Es la pantalla por defecto. Se apaga en Ajustes de la app → «Explorador nativo», por dispositivo; quien lo apagó en una versión anterior lo sigue teniendo apagado. Muestra «Mi unidad», «Compartido conmigo», «Recientes», «Destacados» y la búsqueda sin usar la página del servidor: la app sincroniza, descifra, cambia, sube y descarga con su propio código (`explorer/`, `ui/ExplorerScreen.kt`). Lo demás se abre en la web.
 
 - **Sesión**: usa la cookie del perfil de la cuenta, fijada al abrir. Si cambia, se abre de nuevo; si el servidor la rechaza, borra claves y datos y la web pide iniciar sesión.
 - **Claves**: las de `KeyVault`. Si no hay, pide la contraseña, la deriva en el teléfono y comprueba la identidad; no envía nada derivado de ella ni inicia otra sesión. Es lo que ve quien actualiza con la sesión ya abierta, con una explicación y «Seguir en la web», que se recuerda en esa cuenta. Para volver: selector de cuentas → «Usar el explorador nativo», o encender el ajuste.
 - **Árbol** (`DriveTree`): el propio y lo recibido, en memoria y en un solo hilo de trabajo. No se fía del servidor: aplica el camino de claves y los suelos de epoch de [criptografia.md](criptografia.md) §2.18, y acota ciclos, profundidad y tamaños. Tope de 100 000 elementos entre los dos; por encima, la web.
-- **Marcas** (`files/floors/<cuenta>`): la mayor epoch abierta de cada nodo y el último llavero visto, solo ids y números. Sobreviven al cierre de sesión y se borran al quitar la cuenta. Si el administrador restaura un respaldo de la base de datos, se olvidan desde Ajustes.
+- **Marcas** (`files/floors/<cuenta>`): la mayor epoch abierta de cada nodo y el último llavero visto, solo ids y números. Sobreviven al cierre de sesión y se borran al quitar la cuenta. Si el administrador restaura un respaldo de la base de datos, se olvidan desde los ajustes de la cuenta.
 - **Copia del árbol** (`files/trees/<cuenta>`, `TreeFile.kt`): lo último sincronizado, con nombres y sin claves, cifrado ([criptografia.md](criptografia.md) §2.3). Se enseña al abrir, antes que la red, y sin conexión permite recorrer y buscar. Hasta sincronizar no se cambia, sube ni descarga nada. No toca las marcas: lo que quede por debajo de ellas, o cuelgue de algo que lo esté, sale como revertido y sin nombre. Se borra al cerrar la sesión, si el servidor la rechaza, al quitar la cuenta y al apagar el explorador (si la app muere antes, al arrancar). Si se revoca la sesión desde otro sitio, los nombres siguen a la vista sin conexión, tras el bloqueo de la app, hasta que esta conecta: el servidor la rechaza y se borra todo; si está dañada o es de otra sesión, se descarta. Máximo, 64 MiB. Con 100 000 elementos ocupa unos 32 MiB; en la JVM de un ordenador se abre en medio segundo y buscar tarda unas décimas, medio segundo la primera vez.
 - **Compartido conmigo** (`SharedFetch.kt`): solo de dueños cuyas claves ya aceptó la cuenta y no han cambiado. Aceptar a alguien, o a quien cambió de claves, se hace en la web; la vista dice cuántos esperan. Con permiso de editor valen los mismos cambios y subidas; entre raíces distintas no se mueve, se copia, y todo se puede copiar a «Mi unidad». Lo que se tira solo lo restaura su dueño. Los contenidos se vuelven a pedir si cambia la lista, al entrar, al tirar para actualizar, tras un cambio o cada cinco minutos. Si uno no cabe en memoria se queda fuera y se ofrece la web; los demás siguen. Si un grant cambia, lo suyo deja de verse hasta bajarlo de nuevo. Antes de escribir se piden el grant y la cadena vigentes, sin bajar árboles; si cambiaron, no sale nada con lo anterior.
 - **Búsqueda** (`Search.kt`): solo en nombres y solo en el teléfono, con las reglas y filtros de la web. Ver los resultados no pide nada al servidor. Se enseñan los 2000 mejores.
@@ -193,7 +205,7 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
 9. **Bloqueo**: activado por defecto; al abrir pide huella o PIN; con 1 minuto, salir 2 minutos y volver → bloqueada y sin contenido visible; cancelar el diálogo deja la pantalla de bloqueo.
 10. **Subida larga con la pantalla apagada**: subir un archivo de varios GB, apagar la pantalla 10 minutos → la notificación «Subiendo a Fer's Drive» sigue y la subida termina.
 11. **Enlaces externos**: «Código fuente» del pie abre el navegador; atrás vuelve por el historial de la web y luego sale.
-12. **Ajustes**: idioma inglés/español, «Impedir capturas» (la captura sale negra), acerca de con licencia, atribución y código fuente.
+12. **Ajustes de la app**: idioma inglés/español, tema claro y oscuro distinto del del sistema (también los iconos de las barras), «Impedir capturas» (la captura sale negra), acerca de con licencia, atribución y código fuente.
 13. **Vídeos** (mejor con uno MP4, uno MOV de iPhone, uno MKV y uno grabado en HEVC):
     - abrir, saltar a la mitad, pausar más de 10 minutos y seguir: continúa en el mismo punto;
     - pantalla completa: girar, atrás (vuelve al visor en la misma posición), la pantalla no se apaga y, con «Impedir capturas», la captura sale negra;
@@ -244,7 +256,17 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - pasar deprisa las páginas de un PDF pesado: las que quedan a la vista salen sin esperar a todas las anteriores;
     - modo avión: la ficha dice que no hay conexión, y al volver la red se abre;
     - TalkBack: nombre al pasar de archivo, acciones «Acercar» y «Alejar», páginas del PDF, controles del vídeo que no se esconden; texto grande e inglés.
-16. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
+16. **Ajustes de la cuenta**, con una cuenta de pruebas y otro dispositivo con la sesión abierta:
+    - cambiar la contraseña: el otro dispositivo sale, este no; abrir algo en la web desde el explorador y cerrar la app del todo: no se pide entrar de nuevo. Entrar en otro sitio con la nueva;
+    - repetirlo cortando la red justo al pulsar «Cambiar contraseña», y otra vez cerrando la app a la fuerza: al volver dice qué contraseña quedó, y es verdad;
+    - contraseña actual mala y contraseña nueva débil: mensaje claro;
+    - clave de recuperación: guardar el kit, copiar, un grupo mal, confirmar y recuperar la cuenta con ella. Bloquear la app con la clave a la vista: se descarta y lo dice;
+    - dos pasos: escanear el QR desde otro teléfono, «Abrir en la app de códigos» en este (con una instalada y sin ninguna), activar, entrar con código y desactivar. Con el administrador, no se puede desactivar;
+    - sesiones: cerrar una, las demás y todas; tras cerrarlas todas se pide entrar y no queda nada a la vista;
+    - fallar la contraseña a propósito desde otro sitio: el aviso sale en el explorador, y «Entendido» lo quita también en la web;
+    - borrar los datos locales con una subida en marcha: la subida sigue; «Olvidar las referencias de claves» pide confirmación y vuelve a abrir la unidad;
+    - una captura sale negra; gestor de contraseñas, TalkBack, texto grande, inglés y girar a mitad de un formulario (no se pierde).
+17. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
 
 ## Licencia
 

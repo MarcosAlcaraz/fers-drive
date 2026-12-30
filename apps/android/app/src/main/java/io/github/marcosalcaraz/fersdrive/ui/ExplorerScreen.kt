@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -290,14 +289,13 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     DrawerItem(R.drawable.ic_users, R.string.explorer_shared_with_me, ui.place == Section.SHARED || ui.foreign) { go(Section.SHARED) }
                     DrawerItem(R.drawable.ic_clock, R.string.explorer_recent, ui.place == Section.RECENT) { go(Section.RECENT) }
                     DrawerItem(R.drawable.ic_star, R.string.explorer_starred, ui.place == Section.STARRED) { go(Section.STARRED) }
-                    listOf(
-                        Triple(R.drawable.ic_trash_2, R.string.explorer_trash, "/trash"),
-                        Triple(R.drawable.ic_settings, R.string.explorer_account_settings, "/settings"),
-                    ).forEach { (icon, label, path) ->
-                        DrawerItem(icon, label, web = true) {
-                            close()
-                            actions.web(path)
-                        }
+                    DrawerItem(R.drawable.ic_trash_2, R.string.explorer_trash, web = true) {
+                        close()
+                        actions.web("/trash")
+                    }
+                    DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings) {
+                        close()
+                        actions.controller.showAccountSettings()
                     }
                     StorageMeter(actions)
                 }
@@ -482,6 +480,7 @@ private fun Banners(actions: Actions, ui: ExplorerUi) {
         "keyring_fork" -> R.string.explorer_keyring_fork
         else -> R.string.explorer_keyring_unreadable
     }
+    AccountNotices(actions.controller, actions.accountId)
     keyring?.let { Banner(stringResource(it)) }
     if (ui.state == FolderState.READY && ui.rows.any { it.name == NodeName.Rollback }) Banner(stringResource(R.string.explorer_rollback))
     if (!ui.synced && ui.state != FolderState.LOADING) {
@@ -920,7 +919,7 @@ internal fun kindOf(row: FileRow, meta: FileMeta?): FileKind =
     if (row.kind != FileKind.GENERIC || meta?.mime == null) row.kind else FileKind.of(false, null, meta.mime)
 
 @Composable
-internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = isSystemInDarkTheme()) {
+internal fun KindIcon(kind: FileKind, size: Int = 24, dark: Boolean = LocalDark.current) {
     val style = STYLES.getValue(kind)
     Icon(painterResource(style.icon), null, Modifier.size(size.dp), tint = if (dark) style.dark else style.light)
 }

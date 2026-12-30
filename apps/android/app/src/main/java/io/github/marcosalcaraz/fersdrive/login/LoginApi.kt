@@ -58,6 +58,7 @@ open class CookieJar(initial: String?) {
 
     companion object {
         const val SESSION_COOKIE = "__Host-fd_session"
+        const val DEVICE_COOKIE = "__Host-fd_device"
 
         /** Valor de la cookie de sesión en una cabecera `Cookie`, o null. */
         fun sessionOf(header: String?): String? = header?.split(';')?.map(String::trim)
@@ -70,6 +71,14 @@ open class CookieJar(initial: String?) {
 /** Una sesión ya abierta: siempre las mismas cookies, aunque el servidor mande otras. Sin estado: vale entre hilos. */
 class FixedCookies(private val cookies: String) : CookieJar(null) {
     override fun accept(setCookie: String) = Unit
+    override fun header(): String = cookies
+}
+
+/** Como [FixedCookies], pero guarda la de dispositivo conocido, que cambia con la contraseña. */
+class SettingsCookies(private val cookies: String) : CookieJar(null) {
+    override fun accept(setCookie: String) {
+        if (setCookie.substringBefore('=').trim() == DEVICE_COOKIE) super.accept(setCookie)
+    }
     override fun header(): String = cookies
 }
 
@@ -164,7 +173,19 @@ class LinkInfo(
 )
 
 /** Secreto TOTP propuesto por el servidor. No es un `data class`: su `toString` no lo enseña. */
-class TotpSecret(val secret: String, val uri: String)
+class TotpSecret(val secret: String, val uri: String) {
+    companion object {
+        private val SECRET = Regex("^[A-Z2-7]{8,128}$")
+        private val URI = Regex("^otpauth://totp/[\\x21-\\x7e]{1,1000}$")
+
+        /** El `uri` se abre en otra app: solo puede ser un alta de TOTP, y de ese mismo secreto. */
+        fun of(secret: String, uri: String): TotpSecret {
+            val secrets = uri.substringBefore('#').substringAfter('?', "").split('&').filter { it.substringBefore('=').equals("secret", true) }
+            if (!SECRET.matches(secret) || !URI.matches(uri) || secrets != listOf("secret=$secret")) throw LoginError("bad_response")
+            return TotpSecret(secret, uri)
+        }
+    }
+}
 
 class RecoveryStart(val token: String, val userId: Id, val wrappedMk: ByteArray)
 
@@ -247,7 +268,7 @@ class LoginApi(private val transport: LoginTransport) {
     }
 
     fun setupTotp(token: String): TotpSecret = call("POST", "/api/auth/setup/totp", JSONObject().put("token", token)) { o ->
-        TotpSecret(o.getString("secret"), o.getString("uri"))
+        TotpSecret.of(o.getString("secret"), o.getString("uri"))
     }
 
     fun recoverStart(username: String, recAuth: ByteArray, code: String?, turnstile: String?): RecoveryStart {
@@ -272,6 +293,8 @@ class LoginApi(private val transport: LoginTransport) {
         } catch (_: IOException) {
         }
     }
+
+    internal fun send(method: String, path: String): LoginResponse = transport.send(method, path, null)
 
     internal fun <T> call(method: String, path: String, body: JSONObject? = null, read: (JSONObject) -> T): T =
         read(transport.send(method, path, body?.toString())) { read(JSONObject(it)) }

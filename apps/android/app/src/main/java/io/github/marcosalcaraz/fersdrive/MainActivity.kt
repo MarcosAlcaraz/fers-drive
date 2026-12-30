@@ -17,6 +17,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -79,9 +81,9 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         })
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(app.settingsState, app.logins) { s, logins ->
-                    // Alta, configuración y recuperación: claves y secretos a la vista de principio a fin.
-                    s to logins.values.any { it.mode != LoginMode.LOGIN }
+                combine(app.settingsState, app.logins, app.screen) { s, logins, screen ->
+                    // Alta, configuración, recuperación y ajustes de la cuenta: claves y secretos a la vista.
+                    s to (screen == Screen.ACCOUNT || logins.values.any { it.mode != LoginMode.LOGIN })
                 }.distinctUntilChanged().collect { (s, secrets) ->
                     // Antes de Android 13 no hay forma de quitar solo la miniatura de Recientes:
                     // con el bloqueo activo se usa FLAG_SECURE (también impide capturas).
@@ -93,7 +95,10 @@ class MainActivity : AppCompatActivity(), ActivityHost {
                 }
             }
         }
-        setContent { FersDriveTheme { MainScreen(app, ::authenticate) } }
+        setContent {
+            val settings by app.settingsState.collectAsState()
+            FersDriveTheme(settings.theme) { MainScreen(app, ::authenticate) }
+        }
         // Un intent de compartir solo se procesa una vez (no al recrear la actividad).
         // Desde Recientes, Android repite el intent original: no se vuelve a subir.
         val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0

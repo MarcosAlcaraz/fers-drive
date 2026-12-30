@@ -43,7 +43,7 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 - Usan la misma entrega única de claves que el inicio de sesión. La página web correspondiente queda de reserva.
 - La regla de contraseñas es la de la web, con su mismo código dentro de la APK.
 - El enlace de invitación se pega en «Añadir servidor».
-- **El cambio de contraseña pasa a la fase 4**, con los ajustes: ocurre con la cuenta ya abierta en la web, que tiene las claves, y una pantalla nativa suelta exigiría otro intercambio de claves que se tiraría al hacer los ajustes nativos. Mientras tanto sigue en los ajustes de la web.
+- **El cambio de contraseña pasa a la fase 4**, con los ajustes: ocurre con la cuenta ya abierta en la web, que tiene las claves, y una pantalla nativa suelta exigiría otro intercambio de claves que se tiraría al hacer los ajustes nativos. Es nativo desde 4c.
 
 ### 2. Explorador, en tres entregas
 
@@ -53,12 +53,16 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 | **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves (p. ej. mover algo fuera de una carpeta compartida) se hace en la web |
 | **2c** (hecha; falta probarla en teléfonos) | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
 
-Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir, versiones, papelera y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
+Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes de la app → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir, versiones, papelera y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
 
 ### 3. Vista previa (hecha; falta probarla en teléfonos)
 
 - Fotos, vídeo, audio, PDF y texto en un visor propio, con paso de uno a otro y las acciones del explorador. Lo demás enseña una ficha con «Abrir con…» y «Ver en la web».
 - Las imágenes y los PDF se decodifican en un proceso aislado; el vídeo, con Media3 y los códecs del teléfono. Cómo funciona: [android.md](android.md#visor-nativo).
+
+### 4c. Ajustes de la cuenta (hecho; falta probarlo en teléfonos)
+
+- Contraseña, verificación en dos pasos, clave de recuperación, sesiones, avisos de seguridad y datos del dispositivo, en pantallas propias y separados de los ajustes de la app. Un cambio de contraseña con la conexión cortada se comprueba y nunca deja la cuenta sin acceso. Cómo funciona: [android.md](android.md#ajustes-de-la-cuenta).
 
 ## Decisiones
 

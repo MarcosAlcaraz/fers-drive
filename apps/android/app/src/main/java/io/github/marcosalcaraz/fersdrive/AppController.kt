@@ -16,6 +16,8 @@ import androidx.core.net.toUri
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.github.marcosalcaraz.fersdrive.account.Account
+import io.github.marcosalcaraz.fersdrive.account.AccountPanels
+import io.github.marcosalcaraz.fersdrive.account.Page
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol
 import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
@@ -81,7 +83,7 @@ interface ActivityHost {
     fun pickUploads(folder: Boolean, multiple: Boolean): Boolean
 }
 
-enum class Screen { WEB, ADD_SERVER, SETTINGS }
+enum class Screen { WEB, ADD_SERVER, SETTINGS, ACCOUNT }
 
 /**
  * Estado de la app durante la vida del proceso: cuentas, cuenta activa, WebViews vivos, lotes
@@ -141,6 +143,9 @@ class AppController(val app: Application) {
     /** Explorador nativo de cada cuenta (vacío con el ajuste apagado). */
     val explorers = Explorers(this, vault, vaultIo)
 
+    /** Ajustes de cada cuenta con el explorador abierto. */
+    val panels = AccountPanels(this, vault, vaultIo)
+
     private var host: WeakReference<ActivityHost>? = null
     private val transfers = Transfers()
     private var shareTimeout: Job? = null
@@ -178,17 +183,23 @@ class AppController(val app: Application) {
         // Bloqueada o en otra cuenta, un vídeo ni se ve ni se sigue oyendo.
         scope.launch {
             lock.locked.collect {
-                if (it) explorers.closeViewers()
+                if (it) {
+                    explorers.closeViewers()
+                    panels.hide()
+                }
                 holdMedia()
             }
         }
         scope.launch {
             activeId.collect {
                 explorers.closeViewers(except = it)
+                panels.hide(except = it)
                 fullscreen.exit()
                 holdMedia()
             }
         }
+        // Se salga como se salga, en los ajustes de la cuenta no queda nada a medias.
+        scope.launch { screen.collect { if (it != Screen.ACCOUNT) panels.hide() } }
     }
 
     fun attachHost(h: ActivityHost?) {
@@ -294,6 +305,7 @@ class AppController(val app: Application) {
     fun removeAccount(id: String) = scope.launch {
         val acc = account(id) ?: return@launch
         explorers.remove(id)
+        panels.remove(id)
         pendingOpens.cancel(id)
         incoming.releaseAccount(id)
         onUploadActivity(id, false, 0, 0)
@@ -432,7 +444,11 @@ class AppController(val app: Application) {
 
     fun showLogin(id: String, ui: LoginUi?) {
         _logins.value = if (ui == null) _logins.value - id else _logins.value + (id to ui)
-        // Sin ninguna pantalla que lo use, el medidor (y lo que hubiera en su memoria) se cierra.
+        closeMeter()
+    }
+
+    /** Sin ninguna pantalla que lo use, el medidor (y lo que hubiera en su memoria) se cierra. */
+    fun closeMeter() {
         if (_logins.value.values.none { it.mode != LoginMode.LOGIN }) scope.launch { strength.close() }
     }
 
@@ -484,6 +500,29 @@ class AppController(val app: Application) {
         app.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
         // Desde Android 13 lo confirma el sistema.
         if (android.os.Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
+    }
+
+    /** Ajustes de la cuenta activa; sin su explorador abierto, los de la web. */
+    fun showAccountSettings(page: Page = Page.INDEX) {
+        val id = _activeId.value ?: return
+        val panel = panels.open.value[id]
+        if (panel == null) {
+            show(Screen.WEB)
+            return explorers.openInWeb(id, "/settings")
+        }
+        panel.open(page)
+        show(Screen.ACCOUNT)
+    }
+
+    /** Abre el alta de TOTP en la app de códigos; [uri] ya se comprobó (`TotpSecret.of`). */
+    fun openAuthenticator(uri: String) {
+        val intent = Intent(Intent.ACTION_VIEW, uri.toUri())
+        val ok = try {
+            host?.get()?.startActivitySafely(intent) ?: false
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!ok) toast(app.getString(R.string.totp_no_app))
     }
 
     suspend fun sealKeys(account: Account, user: SignedIn): ByteArray? =
@@ -556,6 +595,7 @@ class AppController(val app: Application) {
             _switcher.value = false
             return true
         }
+        if (_screen.value == Screen.ACCOUNT && panels.open.value[_activeId.value]?.back() == true) return true
         if (_screen.value != Screen.WEB && accounts.value.isNotEmpty()) {
             _screen.value = Screen.WEB
             return true

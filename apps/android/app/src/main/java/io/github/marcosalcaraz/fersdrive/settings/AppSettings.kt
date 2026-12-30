@@ -16,6 +16,17 @@ import kotlinx.coroutines.flow.map
 
 private val Context.store by preferencesDataStore(name = "fersdrive")
 
+/** Tema de la app. La web de cada servidor tiene su propio selector. */
+enum class Theme {
+    SYSTEM, LIGHT, DARK;
+
+    fun dark(system: Boolean) = this == DARK || this == SYSTEM && system
+
+    companion object {
+        fun parse(name: String?): Theme = entries.firstOrNull { it.name == name } ?: SYSTEM
+    }
+}
+
 /** Ajustes y lista de cuentas (DataStore). Sin secretos: las sesiones viven en cada perfil de WebView. */
 data class Settings(
     /** null: aún no elegido (por defecto, activado si el dispositivo tiene bloqueo). */
@@ -29,6 +40,7 @@ data class Settings(
     val nativeExplorer: Boolean = false,
     val explorerGrid: Boolean = false,
     val explorerSort: Sort = Sort(),
+    val theme: Theme = Theme.SYSTEM,
 ) {
     /** El ajuste manda; con él, cada cuenta puede quedarse en la web. */
     fun explores(account: Account) = nativeExplorer && !account.web
@@ -56,6 +68,7 @@ class AppSettings(private val context: Context) {
         val nativeExplorer = booleanPreferencesKey("native_explorer")
         val explorerGrid = booleanPreferencesKey("explorer_grid")
         val explorerSort = stringPreferencesKey("explorer_sort")
+        val theme = stringPreferencesKey("theme")
     }
 
     val settings: Flow<Settings> = context.store.data.map(::toSettings)
@@ -69,6 +82,7 @@ class AppSettings(private val context: Context) {
         nativeExplorer = Settings.nativeExplorer(p[K.nativeExplorer]),
         explorerGrid = p[K.explorerGrid] ?: false,
         explorerSort = Sort.parse(p[K.explorerSort]),
+        theme = Theme.parse(p[K.theme]),
     )
 
     suspend fun snapshot(): Settings = settings.first()
@@ -93,6 +107,8 @@ class AppSettings(private val context: Context) {
     suspend fun setNativeExplorer(v: Boolean) = context.store.edit { it[K.nativeExplorer] = v }
     suspend fun setExplorerGrid(v: Boolean) = context.store.edit { it[K.explorerGrid] = v }
     suspend fun setExplorerSort(v: Sort) = context.store.edit { it[K.explorerSort] = v.toString() }
+
+    suspend fun setTheme(v: Theme) = context.store.edit { it[K.theme] = v.name }
 
     suspend fun lastUpdateCheck(): Long = context.store.data.first()[K.lastUpdateCheck] ?: 0L
     suspend fun setLastUpdateCheck(at: Long) = context.store.edit { it[K.lastUpdateCheck] = at }

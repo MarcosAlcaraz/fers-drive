@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -21,9 +20,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +34,7 @@ import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.Screen
 import io.github.marcosalcaraz.fersdrive.lock.AppLock
 import io.github.marcosalcaraz.fersdrive.settings.Settings
+import io.github.marcosalcaraz.fersdrive.settings.Theme
 import kotlinx.coroutines.launch
 
 const val SOURCE_URL = "https://github.com/MarcosAlcaraz/fers-drive"
@@ -67,25 +65,6 @@ private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Solo tras restaurar un respaldo del servidor (docs/criptografia.md §2.18), como en la web. */
-@Composable
-private fun ForgetFloors(controller: AppController) {
-    var asking by remember { mutableStateOf(false) }
-    TextButton(onClick = { asking = true }) { Text(stringResource(R.string.explorer_forget)) }
-    if (!asking) return
-    AlertDialog(
-        onDismissRequest = { asking = false },
-        text = { Text(stringResource(R.string.explorer_forget_confirm)) },
-        confirmButton = {
-            TextButton(onClick = {
-                asking = false
-                controller.explorers.forgetFloors()
-            }) { Text(stringResource(R.string.explorer_continue)) }
-        },
-        dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(R.string.cancel)) } },
-    )
-}
-
 @Composable
 fun SettingsScreen(controller: AppController) {
     val s by controller.settingsState.collectAsState()
@@ -102,7 +81,11 @@ fun SettingsScreen(controller: AppController) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TextButton(onClick = { controller.show(Screen.WEB) }) { Text(stringResource(R.string.back)) }
-        Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.app_settings), style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.app_settings_help), style = MaterialTheme.typography.bodySmall)
+        val panels by controller.panels.open.collectAsState()
+        val active by controller.activeId.collectAsState()
+        if (active in panels) TextButton(onClick = { controller.showAccountSettings() }) { Text(stringResource(R.string.explorer_account_settings)) }
 
         Section(stringResource(R.string.security))
         SwitchRow(
@@ -133,7 +116,6 @@ fun SettingsScreen(controller: AppController) {
         SwitchRow(stringResource(R.string.explorer_setting), stringResource(R.string.explorer_setting_help), s.nativeExplorer) { v ->
             controller.setNativeExplorer(v)
         }
-        if (s.nativeExplorer) ForgetFloors(controller)
 
         Section(stringResource(R.string.language))
         listOf("" to R.string.language_system, "es" to R.string.language_es, "en" to R.string.language_en).forEach { (tag, label) ->
@@ -141,6 +123,12 @@ fun SettingsScreen(controller: AppController) {
                 AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
             }
         }
+
+        Section(stringResource(R.string.theme))
+        listOf(Theme.SYSTEM to R.string.theme_system, Theme.LIGHT to R.string.theme_light, Theme.DARK to R.string.theme_dark).forEach { (theme, label) ->
+            RadioRow(stringResource(label), s.theme == theme) { scope.launch { controller.settings.setTheme(theme) } }
+        }
+        Text(stringResource(R.string.theme_help), style = MaterialTheme.typography.bodySmall)
 
         Section(stringResource(R.string.webview))
         Text(stringResource(R.string.webview_version, webViewVersion), style = MaterialTheme.typography.bodySmall)

@@ -99,6 +99,17 @@ class AccountSession(
             "window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}));return true})"
         /** ¿Hay un enrutador en marcha? Deja su `idx` en la entrada en cuanto arranca. */
         private const val ROUTER = "!!(history.state&&typeof history.state.idx==='number')"
+        /**
+         * `clearLocalData` y `forgetRollbackReferences` de la web (`localVault.ts`, `epochMarks.ts`), con sus
+         * mismos nombres: los comprueba `WebStorageTest`.
+         */
+        internal const val CLEAR_COPIES = "(function(){try{Object.keys(localStorage).forEach(function(k){" +
+            "if(k.indexOf('fd.local.keep.')===0)localStorage.removeItem(k)})}catch(e){}" +
+            "try{var r=indexedDB.open('fd-local',1);r.onupgradeneeded=function(){r.result.createObjectStore('records')};" +
+            "r.onsuccess=function(){var d=r.result;try{var t=d.transaction('records','readwrite');" +
+            "t.oncomplete=t.onabort=function(){d.close()};t.objectStore('records').clear()}catch(e){d.close()}}}catch(e){}})()"
+        internal const val FORGET_MARKS = "(function(){try{Object.keys(localStorage).forEach(function(k){" +
+            "if(k.indexOf('fd.epochs.')===0||k.indexOf('fd.prefsCounter.')===0)localStorage.removeItem(k)})}catch(e){}})()"
         private const val RELEASE_MEDIA = "window.fdMediaHold=false"
 
         fun forbidden() =
@@ -246,6 +257,16 @@ class AccountSession(
     /** Pausa lo que suene y, hasta soltarlo, nada arranca solo (ver `MediaView.tsx`). */
     fun holdMedia(hold: Boolean) {
         if (!destroyed) webView.evaluateJavascript(if (hold) HOLD_MEDIA else RELEASE_MEDIA, null)
+    }
+
+    /** Lo que la web de esta cuenta guarda en el teléfono para ver más deprisa. */
+    fun clearWebCopies() = evaluate(CLEAR_COPIES)
+
+    /** La web las tiene también en memoria: se recarga, salvo que esté subiendo algo. */
+    fun forgetWebMarks() = evaluate(FORGET_MARKS) { if (!destroyed && !uploading) webView.reload() }
+
+    private fun evaluate(script: String, then: () -> Unit = {}) {
+        if (!destroyed) webView.evaluateJavascript(script) { then() }
     }
 
     fun destroy() {
