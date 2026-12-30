@@ -56,6 +56,7 @@ class Snapshot(
             short(n.encMeta)
             short(n.wrappedKey)
             out.writeByte(n.wrapKind.ordinal)
+            optional(n.wrapRef)
             out.writeLong(n.epoch)
             optional(n.version)
             out.writeLong(n.cipherBytes)
@@ -81,7 +82,7 @@ class Snapshot(
     }
 
     companion object {
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         /** null si no es de esta versión de la app o no está entera. */
         fun decode(data: ByteArray): Snapshot? = try {
@@ -98,10 +99,14 @@ class Snapshot(
                 val nodeId = id()
                 val parent = optional()
                 val flags = input.readByte().toInt()
+                val meta = short()
+                val key = short()
+                val kind = WrapKind.entries[input.readByte().toInt()]
+                val ref = optional()
                 val node = DriveNode(
-                    nodeId, parent, flags and 1 != 0, short(), short(), WrapKind.entries[input.readByte().toInt()], input.readLong(),
+                    nodeId, parent, flags and 1 != 0, meta, key, kind, input.readLong(),
                     optional(), input.readLong(), flags and 2 != 0, flags and 4 != 0, flags and 8 != 0, input.readLong(), input.readLong(),
-                    flags and 16 != 0,
+                    flags and 16 != 0, ref,
                 )
                 node to if (flags and 32 != 0) String(short(), Charsets.UTF_8) else null
             }

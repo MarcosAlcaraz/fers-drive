@@ -79,6 +79,7 @@ class LoginHttp(
     private val userAgent: String,
     override val jar: CookieJar,
     private val maxBody: Int = MAX_BODY,
+    private val readMs: Int = 30_000,
 ) : LoginTransport {
     override fun send(method: String, path: String, json: String?): LoginResponse {
         require(origin.startsWith("https://"))
@@ -87,7 +88,7 @@ class LoginHttp(
             conn.requestMethod = method
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
+            conn.readTimeout = readMs
             conn.useCaches = false
             conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("User-Agent", userAgent)

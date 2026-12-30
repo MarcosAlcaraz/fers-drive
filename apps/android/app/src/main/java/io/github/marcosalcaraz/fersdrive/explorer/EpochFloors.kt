@@ -2,8 +2,12 @@ package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Json
+import io.github.marcosalcaraz.fersdrive.crypto.KEY_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.MAX_SAFE_INTEGER
+import io.github.marcosalcaraz.fersdrive.crypto.Prefs
 import io.github.marcosalcaraz.fersdrive.crypto.decryptPrefs
+import io.github.marcosalcaraz.fersdrive.crypto.encryptPrefs
+import io.github.marcosalcaraz.fersdrive.crypto.identityFingerprint
 import io.github.marcosalcaraz.fersdrive.crypto.verifyEncryptionKey
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import java.io.File
@@ -35,6 +39,10 @@ class FloorMarks(
         if (id !in map && map.size >= MAX) return
         map[id] = epoch
         revision++
+    }
+
+    fun forgetGrant(id: Id) {
+        if (grants.remove(id) != null) revision++
     }
 
     fun rememberCounter(value: Long, sha: String) {
@@ -168,43 +176,47 @@ class FloorStore(dir: File) {
 
 /**
  * Suelos de epoch de la cuenta (docs/criptografia.md §2.18): los del llavero, que valen para todos los
- * dispositivos, y las marcas de este. Del llavero se usan además las rotaciones comprometidas y los
- * grants, que deciden qué se puede escribir, y los contactos, que deciden qué se abre de otros; la app
- * nunca lo cambia.
+ * dispositivos, y las marcas de este. Guarda también el llavero abierto: las rotaciones comprometidas y los
+ * permisos creados deciden qué se puede escribir, y los contactos, qué se abre de otros y para quién se
+ * sella. Cambiarlo es cosa de [Keyring].
  */
 class EpochFloors(private val marks: FloorMarks) {
-    private var keyring: Map<Id, Long> = emptyMap()
+    /** Lo último leído y comprobado; con [fresh] a false sus suelos siguen valiendo. */
+    internal var prefs = KeyringPrefs.parse(null)
+        private set
+
+    /** Los del llavero cargado: contador del sobre y versión en el servidor. */
+    private var counter = 0L
+    private var version = 0L
 
     /** Cargado, de fiar y sin otra versión anunciada: sin esto no se escribe nada. */
     var fresh = false
         private set
 
     /** Nodos que esta cuenta se comprometió a rotar: no se escribe con su clave antigua. */
-    var intents: Set<Id> = emptySet()
-        private set
+    val intents: Set<Id> get() = prefs.rotations.keys
 
-    /** Grants que creó esta cuenta: nodo y destinatario. */
-    private var grants: List<Pair<Id, String>> = emptyList()
-
-    private class Contact(val username: String?, val pkSign: String, val pkEnc: String)
-
-    /** Personas cuyas claves aceptó esta cuenta, por id. */
-    private var contacts: Map<String, Contact> = emptyMap()
-    private var grantEpochs: Map<Id, Long> = emptyMap()
-
-    /** `Keyring.check` de la web: las claves de quien comparte, contra las fijadas. */
-    fun trust(o: Owner): Trust {
-        if (!fresh || !verifyEncryptionKey(o.pkSign, o.id, o.pkEnc, o.pkSig)) return Trust.CHANGED
+    /** `Keyring.check` de la web: las claves de una persona, contra las fijadas. */
+    fun check(o: Owner): Identified {
+        if (!fresh || o.pkSign.size != KEY_BYTES || !verifyEncryptionKey(o.pkSign, o.id, o.pkEnc, o.pkSig)) return Identified(Trust.CHANGED, null, valid = false)
         val id = o.id.toString()
+        val now = o.contact()
+        val pinned = prefs.contacts[id]
         // Un nombre ya conocido con otro id: podría ser una suplantación.
-        val pinned = contacts[id] ?: return if (contacts.values.any { it.username == o.username }) Trust.CHANGED else Trust.NEW
-        return if (pinned.pkSign == encodeB64Url(o.pkSign) && pinned.pkEnc == encodeB64Url(o.pkEnc)) Trust.PINNED else Trust.CHANGED
+        val known = pinned ?: prefs.contacts.values.firstOrNull { it.username == o.username } ?: return Identified(Trust.NEW, null)
+        if (pinned == null || pinned.pkSign != now.pkSign || pinned.pkEnc != now.pkEnc) return Identified(Trust.CHANGED, known.fingerprint)
+        return Identified(Trust.PINNED, null, verified = pinned.verified)
     }
 
-    fun grantFloor(id: Id): Long = maxOf(grantEpochs[id] ?: 0, marks.grants[id] ?: 0)
+    fun trust(o: Owner): Trust = check(o).trust
+
+    fun grantFloor(id: Id): Long = maxOf(prefs.grantEpochs[id] ?: 0, marks.grants[id] ?: 0)
 
     /** Grant firmado por su dueño y abierto de verdad. */
     fun openedGrant(id: Id, epoch: Long) = marks.raiseGrant(id, epoch)
+
+    /** Salí de él: su suelo ya no hace falta. */
+    fun forgetGrant(id: Id) = marks.forgetGrant(id)
 
     /** El servidor anuncia otra versión del llavero. */
     fun outdated() {
@@ -212,15 +224,15 @@ class EpochFloors(private val marks: FloorMarks) {
     }
 
     /** Con quién se comparte algo de esa cadena, según el llavero y no el servidor. */
-    fun grantees(chain: Set<Id>): Set<String> = grants.filter { it.first in chain }.mapTo(HashSet()) { it.second }
+    fun grantees(chain: Set<Id>): Set<String> = prefs.grants.values.filter { it.node in chain }.mapTo(HashSet()) { it.grantee }
 
-    fun floor(id: Id): Long = maxOf(keyring[id] ?: 0, marks.epochs[id] ?: 0)
+    fun floor(id: Id): Long = maxOf(prefs.epochs[id] ?: 0, marks.epochs[id] ?: 0)
 
     /**
      * Suelo de mi raíz: solo el del llavero. Su sobre (con la MK) no lleva la epoch en el AAD, así que
      * no se anota ni se mira una marca suya: el servidor podría haberla inflado.
      */
-    fun rootFloor(id: Id): Long = keyring[id] ?: 0
+    fun rootFloor(id: Id): Long = prefs.epochs[id] ?: 0
 
     /** Se abrió de verdad con esta epoch (va en el AAD): una menor sería una reversión. */
     fun opened(id: Id, epoch: Long) = marks.raise(id, epoch)
@@ -233,41 +245,46 @@ class EpochFloors(private val marks: FloorMarks) {
     fun saved(p: Pending) = marks.saved(p.revision)
 
     /** Lee el llavero; lanza [KeyringError] si es más antiguo que el visto o no coincide con él. */
-    fun load(mk: ByteArray, userId: Id, encPrefs: ByteArray?) {
+    fun load(mk: ByteArray, userId: Id, encPrefs: ByteArray?, version: Long = 0) {
         fresh = false
         if (encPrefs == null) {
             if (marks.counter > 0) throw KeyringError("keyring_rollback")
-            contacts = emptyMap()
-            fresh = true
-            return
+            prefs = KeyringPrefs.parse(null)
+            counter = 0
+        } else {
+            val open = decryptPrefs(mk, userId, encPrefs)
+            val sha = MessageDigest.getInstance("SHA-256").digest(encPrefs).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            if (open.counter < marks.counter) throw KeyringError("keyring_rollback")
+            if (open.counter == marks.counter && marks.hash != null && marks.hash != sha) throw KeyringError("keyring_fork")
+            marks.rememberCounter(open.counter, sha)
+            prefs = KeyringPrefs.parse(open.value)
+            counter = open.counter
         }
-        val prefs = decryptPrefs(mk, userId, encPrefs)
-        val sha = MessageDigest.getInstance("SHA-256").digest(encPrefs).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        if (prefs.counter < marks.counter) throw KeyringError("keyring_rollback")
-        if (prefs.counter == marks.counter && marks.hash != null && marks.hash != sha) throw KeyringError("keyring_fork")
-        marks.rememberCounter(prefs.counter, sha)
-        val value = prefs.value as? Map<*, *>
-        keyring = FloorMarks.readEpochs(value?.get("epochs"))
-        intents = (value?.get("rotations") as? Map<*, *>)?.keys?.mapNotNullTo(HashSet(), ::id) ?: emptySet()
-        grants = (value?.get("grants") as? Map<*, *>)?.values?.mapNotNull { g ->
-            val grant = g as? Map<*, *>
-            id(grant?.get("nodeId"))?.let { node -> (grant?.get("granteeId") as? String)?.let { node to it } }
-        } ?: emptyList()
-        grantEpochs = FloorMarks.readEpochs(value?.get("grantEpochs"))
-        contacts = (value?.get("contacts") as? Map<*, *>)?.entries?.mapNotNull { (id, c) ->
-            val contact = c as? Map<*, *>
-            val pkSign = contact?.get("pkSign") as? String ?: return@mapNotNull null
-            val pkEnc = contact["pkEnc"] as? String ?: return@mapNotNull null
-            (id as String) to Contact(contact["username"] as? String, pkSign, pkEnc)
-        }?.toMap() ?: emptyMap()
+        this.version = version
         fresh = true
+    }
+
+    /** El llavero con [change] aplicado, para guardarlo; null si no cambia nada. */
+    internal fun draft(mk: ByteArray, userId: Id, change: KeyringPrefs.() -> Unit): KeyringDraft? {
+        if (!fresh) throw TreeError("keyring_stale")
+        val next = prefs.copy().apply(change).toJson()
+        if (next == prefs.toJson()) return null
+        val enc = encryptPrefs(mk, userId, Prefs(counter + 1, next))
+        if (enc.size > MAX_BYTES) throw TreeError("keyring_full")
+        return KeyringDraft(enc, version)
+    }
+
+    private companion object {
+        /** `PREFS_MAX_BYTES`. */
+        const val MAX_BYTES = 256 * 1024
     }
 }
 
-private fun id(value: Any?): Id? = try {
-    (value as? String)?.let(Id::parse)
-} catch (_: IllegalArgumentException) {
-    null
-}
+/** Qué se sabe de unas claves. [previous]: la huella que estaba fijada, si han cambiado. */
+class Identified(val trust: Trust, val previous: String?, val verified: Boolean = false, /** La firma de sus claves cuadra. */ val valid: Boolean = true)
+
+internal fun Owner.contact() = KeyringPrefs.Contact(username, encodeB64Url(pkSign), encodeB64Url(pkEnc), fingerprint, false, "")
+
+val Owner.fingerprint: String get() = identityFingerprint(pkSign, pkEnc)
 
 class KeyringError(val code: String) : Exception(code)

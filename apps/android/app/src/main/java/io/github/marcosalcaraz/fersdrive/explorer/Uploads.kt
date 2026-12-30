@@ -259,12 +259,15 @@ internal class Uploads(
         if (files.isEmpty()) return emptyList()
         link.freshen()
         val names = HashMap<Id, HashMap<String, DriveNode?>>()
-        suspend fun namesIn(folder: Id) = names[folder] ?: HashMap<String, DriveNode?>(
-            withContext(link.work) {
-                link.tree.assertWritable(folder)
-                link.tree.childNames(folder)
-            },
-        ).also { names[folder] = it }
+        suspend fun namesIn(folder: Id) = names[folder] ?: run {
+            link.writable(folder)
+            HashMap<String, DriveNode?>(
+                withContext(link.work) {
+                    link.tree.assertWritable(folder)
+                    link.tree.childNames(folder)
+                },
+            ).also { names[folder] = it }
+        }
 
         val dirs = HashMap<List<String>, Id>()
         val placed = ArrayList<Triple<Picked, Id, DriveNode?>>()
@@ -495,10 +498,11 @@ internal class Uploads(
     }
 
     private suspend fun transfer(item: Item) {
-        item.shared = withContext(link.work) { link.tree.node((item.target as? Target.New)?.parent ?: item.node)?.foreign == true }
+        val place = (item.target as? Target.New)?.parent ?: item.node
+        item.shared = withContext(link.work) { link.tree.node(place)?.foreign == true }
         checkSource(item)
         val upload = retrying(item) {
-            link.freshen()
+            link.writable(place)
             existing(item) ?: create(item)
         }
         if (upload.chunks != chunkCount(item.info.size)) throw LoginError("bad_response")
@@ -743,7 +747,7 @@ internal class Uploads(
 
     private suspend fun finish(item: Item, upload: UploadState) {
         // Una subida larga pudo empezar horas antes: suelos y rotaciones, de nuevo al día.
-        retrying(item) { link.freshen() }
+        retrying(item) { link.writable(item.node) }
         if (infoOf(item) != item.info) throw SourceError("source_changed")
         withContext(link.work) { link.tree.assertWritable(item.node) }
         item.status = UploadStatus.FINISHING
@@ -753,6 +757,7 @@ internal class Uploads(
             // Durante la espera otro dispositivo pudo empezar una rotación.
             if (waited) link.freshen(force = true)
             waited = true
+            link.writable(item.node)
             val line = current(item, force = true)
             // Lo subido lleva la clave de antes: no se completa, se empieza otra vez con la de ahora.
             if (line != null && item.line?.same(line) != true) throw LoginError("stale_key")

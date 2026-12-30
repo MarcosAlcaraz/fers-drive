@@ -47,6 +47,18 @@ internal interface DriveLink {
     /** Abre la versión vigente de un archivo: el único camino hasta su contenido, para guardarlo o para verlo. */
     suspend fun openContent(node: Id): Opened
 
+    /** Pide el llavero y lo comprueba; lanza si no se puede leer o no es de fiar. Con [Keyring.lock]. */
+    suspend fun readKeyring()
+
+    /** Se guardó uno nuevo desde aquí: la próxima sincronización no tiene que releerlo. */
+    fun keyringSaved(version: Long)
+
+    /** Las marcas de epoch, a disco. */
+    suspend fun saveFloors()
+
+    /** Al día para escribir en [id], también sus rotaciones pendientes. Espera a que acabe el cambio en marcha. */
+    suspend fun writable(id: Id)
+
     /** El árbol cambió sin sincronizar: hay que volver a pintar la carpeta. */
     fun changed()
 
@@ -62,7 +74,7 @@ internal interface DriveLink {
 enum class Rotation {
     NO,
 
-    /** Se hace en la web. */
+    /** La confirma o la reintenta el dueño en «Compartir». */
     YES,
 
     /** No se pudo preguntar; se vuelve a mirar en cada sincronización. */
@@ -83,7 +95,7 @@ data class ChangeUi(
     /** Carpeta de destino al mover; null es «Mi unidad». */
     val target: String? = null,
     val error: String? = null,
-    /** El elemento que falló o al que hay que actualizar las claves, para abrirlo en la web. */
+    /** El elemento que falló o al que hay que actualizar las claves. */
     val item: Id? = null,
     val canUndo: Boolean = false,
     /** Al deshacer, algo volvió a «Mi unidad» porque su carpeta ya no está. */
@@ -91,6 +103,8 @@ data class ChangeUi(
     val rotation: Rotation = Rotation.NO,
     /** Al tirar: los que ya se habían eliminado del todo en otro sitio. */
     val gone: Int = 0,
+    /** Accesos que no se mantuvieron al actualizar las claves. */
+    val dropped: List<DroppedGrant> = emptyList(),
 )
 
 /**
@@ -98,7 +112,12 @@ data class ChangeUi(
  * cada petición. Los ids los elige el teléfono: si una respuesta se pierde, se sincroniza y se mira si
  * el cambio ya ocurrió antes de repetirlo. Todo desde el hilo principal.
  */
-internal class Changes(private val link: DriveLink, private val scope: CoroutineScope, private val copyName: (String) -> String) {
+internal class Changes(
+    private val link: DriveLink,
+    private val rotations: Rotations,
+    private val scope: CoroutineScope,
+    private val copyName: (String) -> String,
+) {
     /** Lo hecho y lo elegido sobreviven a un fallo: «Reintentar» sigue desde ahí. */
     private inner class Change(
         val kind: ChangeKind,
@@ -136,6 +155,10 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
         /** Uno de los movidos que tiene una rotación pendiente. */
         var rotated: Id? = null
+        val dropped = ArrayList<DroppedGrant>()
+
+        /** Tiene el turno de los cambios: puede rotar sin pedirlo. */
+        var exclusive = true
         var failed: Id? = null
         @Volatile var stopped = false
         var undone = false
@@ -146,6 +169,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             toRoot,
             if (rotated != null) Rotation.YES else if (moved.values.any { it.by === this }) Rotation.UNKNOWN else Rotation.NO,
             gone.size,
+            dropped.toList(),
         )
     }
 
@@ -197,6 +221,9 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         _ui.value = null
         shown = null
     }
+
+    /** Espera su turno: ni otro cambio ni otra rotación van a la vez. */
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
 
     private fun start(c: Change) {
         if (c.items.isEmpty()) return
@@ -252,6 +279,10 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             c.failed = id
             withContext(link.work) { link.tree.check(id) }
         }
+        // Lo que haya pendiente de rotar se termina antes: con la clave antigua no se escribe.
+        suspend fun ready(ids: Collection<Id>) = ids.toSet().forEach { rotations.ensureWritable(it) }
+        if (c.kind == ChangeKind.MOVE) ready(left + c.target!!)
+        if (c.undoes?.kind == ChangeKind.MOVE) ready(left + left.map(c.undoes.from::getValue))
         when (c.kind) {
             ChangeKind.MOVE -> each { assertMovable(it, c.target!!) }
             ChangeKind.COPY -> each { assertCopyable(it, c.target) }
@@ -335,24 +366,34 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     }
 
     private suspend fun move(c: Change, id: Id, to: Id) {
-        settle(c, id, { t -> t.node(id)?.parent == to }) {
-            // Mover puede quitar acceso a alguien: siempre con lo último que sabe el servidor. Si se comparte
-            // justo entre esto y la petición, la rotación la marca el servidor y la hace la web.
-            link.freshen(force = true)
-            current(c, id, to, force = true)
-            val at = work { node(id)?.parent }
-            if (at == to) return@settle
-            if (at != null) c.from[id] = at
-            val keys = work { rewrap(id, to) }
-            moved[id] = Moved(c)
-            put(id, io { link.api.move(id, keys) })
+        rotating(c, id, to) {
+            settle(c, id, { t -> t.node(id)?.parent == to }) {
+                // Mover puede quitar acceso a alguien: siempre con lo último que sabe el servidor.
+                link.freshen(force = true)
+                // Lo pendiente en lo propio ya se terminó, y la de este elemento va después.
+                if (c.shared) current(c, id, to, force = true)
+                val at = work { node(id)?.parent }
+                if (at == to) return@settle
+                if (at != null) c.from[id] = at
+                val keys = work { rewrap(id, to) }
+                moved[id] = Moved(c)
+                put(id, io { link.api.move(id, keys) })
+            }
         }
+    }
+
+    /** Cuelga [id] de [to] y, si con ello alguien pierde el acceso, rota. Lo movido queda movido aunque la rotación falle. */
+    private suspend fun rotating(c: Change, id: Id, to: Id, change: suspend () -> Unit) {
+        var pending: Exception? = null
+        rotations.withAccessCheck(id, to, { pending = it }, change)?.let { c.dropped += it.dropped }
+        // Sin respuesta, se vuelve a mirar en la próxima sincronización.
+        if (pending == null) moved.remove(id) else if (!uncertain(pending)) c.rotated = id
     }
 
     private suspend fun trash(c: Change, id: Id) {
         try {
             settle(c, id, { t -> t.node(id)?.trashed != false }) {
-                work { node(id)?.parent }?.let { current(c, it) }
+                if (c.shared) work { node(id)?.parent }?.let { current(c, it) }
                 val n = io { link.api.trash(id) }
                 if (!n.trashed) throw LoginError("bad_response")
                 put(id, n)
@@ -373,10 +414,12 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
             put(id, io { link.api.restore(id, n.epoch) })
         } catch (e: LoginError) {
             if (e.code != "parent_unavailable") throw e
-            link.freshen(force = true)
-            val keys = work { rewrap(id, rootId) }
-            moved[id] = Moved(c)
-            put(id, io { link.api.restore(id, keys) })
+            val root = work { rootId }
+            rotating(c, id, root) {
+                val keys = work { rewrap(id, root) }
+                moved[id] = Moved(c)
+                put(id, io { link.api.restore(id, keys) })
+            }
             c.toRoot = true
         }
     }
@@ -389,7 +432,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
     /** Crea una carpeta para una subida; [memo] recuerda la que quizá ya se creó. */
     inner class Folders {
-        private val change = Change(ChangeKind.CREATE, emptyList())
+        private val change = Change(ChangeKind.CREATE, emptyList()).also { it.exclusive = false }
         private val ids = HashMap<String, Id>()
 
         suspend fun create(key: String, parent: Id, name: String): Id {
@@ -480,9 +523,15 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
 
     // --- Peticiones ------------------------------------------------------------------------
 
-    /** Lo último de cada sitio de otra persona donde se va a escribir. */
+    /** Lo último de cada sitio de otra persona donde se va a escribir; en lo propio, sus rotaciones pendientes. */
     private suspend fun current(c: Change, vararg at: Id, force: Boolean = false) {
-        if (c.shared) for (id in at) if (work { node(id) }.let { it == null || it.foreign }) link.current(id, force)
+        for (id in at) {
+            val n = work { node(id) }
+            when {
+                n?.foreign == false -> if (c.exclusive) rotations.ensureWritable(id) else link.writable(id)
+                c.shared -> link.current(id, force)
+            }
+        }
     }
 
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }

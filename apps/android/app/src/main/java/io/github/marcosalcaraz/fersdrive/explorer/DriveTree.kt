@@ -29,7 +29,7 @@ import io.github.marcosalcaraz.fersdrive.login.LoginError
 import java.util.IdentityHashMap
 
 /** Por qué no se abre un nodo. */
-class TreeError(val code: String) : Exception(code)
+open class TreeError(val code: String) : Exception(code)
 
 sealed interface NodeName {
     class Known(val name: String) : NodeName
@@ -56,13 +56,17 @@ class Access(val write: Boolean, val structure: Boolean, val owner: Owner?) {
 /**
  * Árboles en memoria, el propio y lo recibido, y sus claves. El servidor puede servir cualquier cosa: se
  * aplican las mismas reglas que `apps/web/src/drive/store.ts` (docs/criptografia.md §2.18). No es seguro
- * entre hilos: todo se llama desde el hilo de trabajo del explorador, y ninguna NK sale de aquí.
+ * entre hilos: todo se llama desde el hilo de trabajo del explorador, y ninguna NK sale de aquí más que el
+ * tiempo de un [useKey].
  *
  * Sin [mk] solo enseña lo que se restauró de la copia del teléfono, hasta [unlock].
  */
 class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: EpochFloors) {
     private var mk = mk?.copyOf()
     private var box: BoxKeyPair? = null
+
+    /** Firma mis permisos. */
+    private var signSeed: ByteArray? = null
 
     /** Versión de mis claves: va en la firma de cada grant. */
     private var keyVersion = 1L
@@ -139,9 +143,10 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     }
     private val hints = HashMap<Id, Hint>()
 
-    /** Con las claves de la cuenta. [skEnc] abre los grants recibidos. */
-    fun unlock(mk: ByteArray, skEnc: ByteArray, keyVersion: Long) {
+    /** Con las claves de la cuenta. [skEnc] abre los grants recibidos y [signSeed] firma los míos. */
+    fun unlock(mk: ByteArray, skEnc: ByteArray, keyVersion: Long, signSeed: ByteArray? = null) {
         check(!wiped)
+        this.signSeed = signSeed?.copyOf()
         this.mk = mk.copyOf()
         box = BoxKeyPair.fromSecret(skEnc.copyOf())
         this.keyVersion = keyVersion
@@ -510,7 +515,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
 
     /** Nombre ya descifrado por el camino de claves actual, sin descifrar nada. */
     fun peekName(n: DriveNode): NodeName {
-        if (n.wrapKind == WrapKind.SEALED && !n.foreign) return NodeName.Sealed
+        if (n.wrapKind.sealed && !n.foreign) return NodeName.Sealed
         if (rolledBack(n)) return NodeName.Rollback
         if (hinted(n)) return hints[n.id]?.takeIf { it.fits(n) }?.let { NodeName.Known(it.name) } ?: NodeName.Unreadable
         val known = names[n.id]?.takeIf { valid(it, n) } ?: return NodeName.Pending
@@ -608,10 +613,11 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     var pendingRotations: Set<Id> = emptySet()
 
     /**
-     * `ensureWritable` de la web, menos completar una rotación pendiente (eso lo hace ella). Quien cifra
-     * lo llama en el mismo turno del hilo de trabajo: entre comprobar y cifrar no cambia nada.
+     * `ensureWritable` de la web, menos completar una rotación pendiente: eso va antes ([Rotations]). Quien
+     * cifra lo llama en el mismo turno del hilo de trabajo: entre comprobar y cifrar no cambia nada.
+     * [moving]: el nodo que se está moviendo, con su rotación ya anotada para después.
      */
-    fun assertWritable(id: Id) {
+    fun assertWritable(id: Id, moving: Id? = null) {
         val chain = chain(id) ?: throw TreeError("no_key_path")
         val open = opening(chain)
         // La raíz de un grant se abre con él, venga como venga su sobre.
@@ -623,8 +629,50 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
             return
         }
         if (chain.any { it.id in pendingRotations && it.id !in floors.intents }) throw TreeError("rotation_pending_owner")
-        if (chain.any { it.id in floors.intents }) throw TreeError("rotation_pending")
+        if (chain.any { it.id in floors.intents && it.id != moving }) throw TreeError("rotation_pending")
     }
+
+    /** Lo propio de la cadena de [id] con una rotación pendiente, de arriba abajo: lo anotado y lo que solo marca el servidor. */
+    fun pendingOn(id: Id): Pair<List<Id>, List<Id>> {
+        val chain = chain(id)?.takeIf { !it[0].foreign }.orEmpty().asReversed().map { it.id }
+        return chain.filter { it in floors.intents } to chain.filter { it in pendingRotations && it !in floors.intents }
+    }
+
+    /** Todo lo propio que cuelga de [id], con él; también la papelera y las subidas sin terminar. */
+    internal fun subtree(id: Id): Set<Id> {
+        val out = LinkedHashSet<Id>()
+        val pending = ArrayDeque(listOf(id))
+        while (pending.isNotEmpty()) {
+            val at = pending.removeLast()
+            if (at in own.nodes && out.add(at)) own.children[at]?.keys?.let(pending::addAll)
+        }
+        return out
+    }
+
+    /** Usa la NK vigente de [id]: comprueba toda su cadena, y [block] no puede quedársela. */
+    internal fun <T> useKey(id: Id, block: (nk: ByteArray, node: DriveNode) -> T): T {
+        val n = node(id) ?: throw TreeError("no_key_path")
+        return withKey(n) { block(it, n) }
+    }
+
+    /** Las claves de la cuenta, para firmar y para lo que solo abre su dueño. */
+    internal fun <T> useAccount(block: (mk: ByteArray, signSeed: ByteArray) -> T): T {
+        check(!wiped)
+        return block(mk ?: throw TreeError("keyring_stale"), signSeed ?: throw TreeError("keyring_stale"))
+    }
+
+    /** Lanza si [id] no es algo mío que se pueda compartir: aceptado, fuera de la papelera y no «Mi unidad». */
+    internal fun assertSharable(id: Id) {
+        val n = node(id)
+        if (n == null || n.foreign || n.parent == null) throw TreeError("forbidden")
+        assertWritable(id)
+        if (isTrashed(n, HashMap())) throw TreeError("trashed")
+    }
+
+    /** Mis archivos recibidos por solicitudes y sin aceptar. */
+    internal fun received(): List<DriveNode> = own.nodes.values.filter { it.wrapKind == WrapKind.SEALED_REQUEST && !it.folder }
+
+    internal fun hasChildren(id: Id) = own.children[id]?.isNotEmpty() == true
 
     /** Clave de una carpeta donde se va a escribir. */
     private fun destination(folder: Id): OpenKey {
@@ -653,8 +701,8 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         return withKey(n) { encryptNodeMeta(it, id, NodeMeta(mapOf("name" to name))) } to n.epoch
     }
 
-    /** ¿Pierde alguien el acceso heredado si [id] pasa a [to]? Entonces hay que rotar, y eso va en la web. */
-    private fun losesAccess(id: Id, to: Id): Boolean {
+    /** ¿Pierde alguien el acceso heredado si [id] pasa a [to]? Entonces hay que rotar después. */
+    internal fun losesAccess(id: Id, to: Id): Boolean {
         fun above(folder: Id?) = floors.grantees(folder?.let(::chain).orEmpty().mapTo(HashSet()) { it.id })
         val before = above(node(id)?.parent)
         return before.isNotEmpty() && !above(to).containsAll(before)
@@ -666,13 +714,13 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         val into = node(to) ?: throw TreeError("no_key_path")
         // Entre lo mío y lo de otro no se mueve: se copia.
         if (n.foreign != into.foreign) throw TreeError("other_share")
-        assertWritable(id)
+        assertWritable(id, moving = id)
         destination(to)
         if (n.parent == null || !access(n).structure) throw TreeError("forbidden")
         if (chain(to)!!.any { it.id == id }) throw TreeError("cycle")
         if (n.foreign) {
             if (chain(id)!!.last().id != chain(to)!!.last().id || access(n).owner?.id != access(into).owner?.id) throw TreeError("other_share")
-        } else if (losesAccess(id, to)) throw TreeError("access_lost")
+        }
     }
 
     /** Tirar no usa claves, pero de lo recibido solo lo que está dentro de una raíz con permiso de editor. */
@@ -692,7 +740,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     /** Nombre descifrado; lanza si no se puede leer. */
     fun nameOf(n: DriveNode): String {
         decryptNames(listOf(n))
-        return (peekName(n) as? NodeName.Known)?.name ?: throw TreeError(if (n.wrapKind == WrapKind.SEALED) "request_pending" else "no_key_path")
+        return (peekName(n) as? NodeName.Known)?.name ?: throw TreeError(if (n.wrapKind.sealed) "request_pending" else "no_key_path")
     }
 
     /** [id] y todo lo que contiene ahora, cada carpeta antes que lo suyo. */
@@ -802,12 +850,14 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     }
 
     /** Lee el llavero, y deja de abrir lo de quien con él (o sin él) ya no es de confianza. */
-    fun loadKeyring(encPrefs: ByteArray?) = try {
-        floors.load(mk!!, userId, encPrefs)
+    fun loadKeyring(encPrefs: ByteArray?, version: Long = 0) = try {
+        floors.load(mk!!, userId, encPrefs, version)
     } finally {
         lowered.clear()
         if (grants.values.removeAll { floors.trust(it.owner) != Trust.PINNED }) stale = true
     }
+
+    internal fun draftKeyring(change: KeyringPrefs.() -> Unit): KeyringDraft? = floors.draft(mk!!, userId, change)
 
     fun wipe() {
         wiped = true
@@ -816,7 +866,7 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         grants.clear()
         own.clear()
         foreign.clear()
-        memzero(mk, box?.secretKey)
+        memzero(mk, signSeed, box?.secretKey)
     }
 
     companion object {

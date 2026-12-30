@@ -8,6 +8,7 @@ import { createDecryptStream, deriveContentKeys, verifyHeader } from '../src/fil
 import { openAppHandoff, sealAppHandoff } from '../src/handoff.js';
 import {
   generateBoxKeyPair,
+  openGrant,
   openSealedNodeKeyForImport,
   openSealedNodeKeyForRequest,
   openSealedNodeKeyForUserUnverified,
@@ -25,10 +26,26 @@ import {
   unwrapRootNodeKey,
   unwrapSecretKey,
 } from '../src/keys.js';
-import { deriveLinkKeys, unwrapLinkNodeKey } from '../src/link.js';
+import {
+  decodeFragment,
+  deriveLinkKeys,
+  unwrapLinkNodeKey,
+  unwrapLinkOwnerCopy,
+} from '../src/link.js';
+import {
+  decodeRequestFragment,
+  decryptRequestTitle,
+  requestAuth,
+  unwrapRequestOwnerKey,
+} from '../src/request.js';
 import { decryptNodeMeta, decryptPrefs, decryptVersionMeta } from '../src/metadata.js';
 import { parseRecoveryKey } from '../src/recovery.js';
 import { VECTOR_BUILDERS } from './vector-builders.js';
+import {
+  type RotationVectorInput,
+  buildRotationInput,
+  buildRotationOutput,
+} from './rotation-vectors.js';
 import { IDS, collect, pattern, sha256Hex, streamOf } from './helpers.js';
 import kdfJson from '../test-vectors/kdf.json' with { type: 'json' };
 import recoveryJson from '../test-vectors/recovery.json' with { type: 'json' };
@@ -40,6 +57,8 @@ import accountJson from '../test-vectors/account.json' with { type: 'json' };
 import treeJson from '../test-vectors/tree.json' with { type: 'json' };
 import handoffJson from '../test-vectors/handoff.json' with { type: 'json' };
 import androidJson from '../test-vectors/android-write.json' with { type: 'json' };
+import androidShareJson from '../test-vectors/android-share.json' with { type: 'json' };
+import rotationJson from '../test-vectors/rotation.json' with { type: 'json' };
 import sealedJson from '../test-vectors/sealed.json' with { type: 'json' };
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
@@ -99,6 +118,12 @@ describe.runIf(WRITE)('generación de vectores', () => {
         ),
       },
     });
+    const input = await buildRotationInput();
+    await writeJson('rotation', {
+      note: 'La entrada se genera una vez (lleva sobres sellados); la salida se reproduce byte a byte.',
+      input,
+      output: await buildRotationOutput(input),
+    });
     const ctx = { nonce: pattern(32, 21), origin: 'https://drive.example.com', userId: IDS.user };
     const mk = pattern(32, 22);
     await writeJson('handoff', {
@@ -120,6 +145,13 @@ describe.skipIf(WRITE)('vectores propios (reproducción byte a byte)', () => {
       expect(await VECTOR_BUILDERS[name]()).toEqual(stored[name]);
     }, 60_000);
   }
+
+  it('reproduce rotation.json', async () => {
+    const input = rotationJson.input as unknown as RotationVectorInput;
+    expect(JSON.parse(JSON.stringify(await buildRotationOutput(input)))).toEqual(
+      rotationJson.output,
+    );
+  });
 });
 
 describe.skipIf(WRITE)('vectores propios (apertura)', () => {
@@ -350,6 +382,60 @@ describe.skipIf(WRITE)('vectores propios (apertura)', () => {
       );
       expect(toHex(plain)).toBe(v.plainHex);
     }
+  });
+
+  it('app Android: abre lo que comparte (permiso, enlaces, solicitud y llavero)', async () => {
+    const a = androidShareJson;
+    const [mk, epoch] = [h(a.mkHex), a.epoch];
+    const keys = {
+      publicKey: h(a.granteePublicKeyHex),
+      secretKey: h(a.granteeSecretKeyHex),
+    };
+    const grant = {
+      grantId: IDS.grant,
+      nodeId: IDS.folder,
+      granteeId: IDS.user2,
+      role: a.grant.role as 'editor',
+      epoch,
+      granteeKeyVersion: a.grant.granteeKeyVersion,
+      sealed: h(a.grant.sealedHex),
+    };
+    const signature = h(a.grant.signatureHex);
+    const nk = await openGrant(keys, grant, signature, h(a.signPublicKeyHex));
+    expect(toHex(nk)).toBe(a.nkHex);
+
+    for (const l of a.links) {
+      const secret = decodeFragment(l.fragment);
+      const derived = await deriveLinkKeys(
+        secret,
+        l.password === null
+          ? undefined
+          : { password: l.password, params: { ...KDF_V1, salt: h(l.saltHex!) } },
+      );
+      expect(toHex(derived.linkAuth)).toBe(l.linkAuthHex);
+      const ctx = { linkId: IDS.link, nodeId: IDS.folder };
+      expect(toHex(await unwrapLinkNodeKey(derived.kLink, h(l.wrappedNkHex), ctx))).toBe(a.nkHex);
+      const copy = await unwrapLinkOwnerCopy(mk, h(l.ownerCopyHex), { ...ctx, epoch });
+      expect([toHex(copy.linkSecret), toHex(copy.kLink)]).toEqual([
+        toHex(secret),
+        toHex(derived.kLink),
+      ]);
+    }
+
+    const r = a.request;
+    const { pkReq, reqSecret } = decodeRequestFragment(r.fragment);
+    expect(await decryptRequestTitle(reqSecret, IDS.request, h(r.encTitleHex))).toBe(r.title);
+    expect(toHex(await requestAuth(reqSecret))).toBe(r.reqAuthHex);
+    // Rechaza la clave si no es la pareja de pk_req.
+    await unwrapRequestOwnerKey(mk, h(r.ownerKeyHex), {
+      requestId: IDS.request,
+      folderId: IDS.folder,
+      epoch,
+      pkReq,
+    });
+
+    const { counter, prefs } = await decryptPrefs(mk, IDS.user, h(a.keyring.encHex));
+    expect({ counter, prefs }).toEqual({ counter: a.keyring.counter, prefs: a.keyring.prefs });
   });
 
   it('descifra los blobs de archivo y recupera el claro', async () => {

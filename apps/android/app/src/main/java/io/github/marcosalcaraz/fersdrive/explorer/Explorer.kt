@@ -266,7 +266,7 @@ class Explorer(
 
     // --- Cambios y subidas -----------------------------------------------------------------
 
-    private val link = object : DriveLink {
+    private val link: DriveLink = object : DriveLink {
         private val self = this@Explorer
         override val api get() = self.api
         override val tree get() = checkNotNull(self.tree)
@@ -278,12 +278,24 @@ class Explorer(
         override suspend fun current(node: Id, force: Boolean) = self.current(tree, node, force)
         override suspend fun freshVersion(node: Id) = self.freshVersion(tree, node)
         override suspend fun openContent(node: Id) = self.openContent(tree, node)
+        override suspend fun readKeyring() = self.readKeyring()
+        override fun keyringSaved(version: Long) {
+            keyringVersion = version
+            keyringStale = false
+        }
+        override suspend fun saveFloors() = self.saveFloors(tree)
+        override suspend fun writable(id: Id) {
+            freshen()
+            if (withContext(work) { tree.pendingOn(id) }.run { first.isNotEmpty() || second.isNotEmpty() }) changes.exclusive { rotations.ensureWritable(id) }
+        }
         override fun changed() = self.changed()
         override fun uploaded(node: Id) = self.record(node, Recents.Kind.UPLOAD)
         override fun errorOf(e: Exception) = self.errorOf(e)
         override fun lost() = self.lost()
     }
-    internal val changes = Changes(link, scope, host::copyName)
+    private val keyring = Keyring(link)
+    internal val rotations: Rotations = Rotations(link, keyring)
+    internal val changes: Changes = Changes(link, rotations, scope, host::copyName)
     internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
     private val _viewer = MutableStateFlow<Viewer?>(null)
 
@@ -592,7 +604,7 @@ class Explorer(
         }
     }
 
-    /** El árbol se queda sus copias de la MK y de la clave que abre lo recibido. */
+    /** El árbol se queda sus copias de las claves de la cuenta. */
     private suspend fun install(server: ServerKeys, keys: AccountKeys) {
         val root = server.rootId ?: throw LoginError("bad_response")
         // La copia de otro usuario u otra unidad no vale.
@@ -602,7 +614,7 @@ class Explorer(
             // Cerrado mientras tanto: `close` pudo no verlo.
             if (closed) return@withContext
             val t = tree ?: DriveTree(server.userId, root, null, EpochFloors(marks!!)).also { it.synced = false }
-            t.unlock(keys.mk, keys.skEnc, server.keyVersion)
+            t.unlock(keys.mk, keys.skEnc, server.keyVersion, keys.signSeed)
             tree = t
         }
         rootId = root
@@ -667,7 +679,7 @@ class Explorer(
                 } finally {
                     withContext(NonCancellable + work) { t.prune() }
                 }
-                if (keyringStale && loadKeyring(t, page.prefsVersion)) changedTree()
+                if (keyringStale && keyring.lock.withLock { !keyringStale || loadKeyring(t) }) changedTree()
                 if (!synced) {
                     withContext(work) { t.synced = true }
                     synced = true
@@ -723,14 +735,14 @@ class Explorer(
     }
 
     /** true si los suelos pueden haber cambiado. Sin llavero, lo propio se sigue leyendo. */
-    private suspend fun loadKeyring(t: DriveTree, version: Long): Boolean {
+    private suspend fun loadKeyring(t: DriveTree): Boolean {
         try {
-            val blob = withContext(io) { api.prefs() }
+            val got = withContext(io) { api.keyring() }
             withContext(work) {
                 t.dropKeys()
-                t.loadKeyring(blob)
+                t.loadKeyring(got.enc, got.version)
             }
-            keyringVersion = version
+            keyringVersion = got.version
             keyringStale = false
             _ui.value = _ui.value.copy(keyringError = null)
             return true
@@ -746,6 +758,13 @@ class Explorer(
             // Se vuelve a pedir en la próxima sincronización.
         }
         return false
+    }
+
+    private suspend fun readKeyring() {
+        val t = checkNotNull(tree)
+        if (loadKeyring(t)) changedTree()
+        _ui.value.keyringError?.let { throw LoginError(it) }
+        if (!withContext(work) { t.floors.fresh }) throw IOException("keyring")
     }
 
     // --- Compartido conmigo ----------------------------------------------------------------
@@ -768,7 +787,8 @@ class Explorer(
         var wanted: List<Received>? = null
         try {
             val all = withContext(io) { api.received() }
-            val trust = withContext(work) { if (t.floors.fresh) all.map { t.floors.trust(it.owner) } else null }
+            val seen = withContext(work) { if (t.floors.fresh) all.map { t.floors.check(it.owner) } else null }
+            val trust = seen?.map { it.trust }
             if (trust == null) {
                 // Con un llavero que no es de fiar no se abre nada de otros. Si solo faltó la red, queda lo de antes.
                 if (_ui.value.keyringError == null) throw IOException("keyring")
@@ -778,7 +798,10 @@ class Explorer(
             }
             val trusted = all.filterIndexed { i, _ -> trust[i] == Trust.PINNED }.associateBy { it.node }.values.toList()
             wanted = trusted
-            _ui.value = _ui.value.copy(sharesPending = trust.count { it == Trust.NEW }, sharesBlocked = trust.count { it == Trust.CHANGED })
+            _ui.value = _ui.value.copy(
+                sharesPending = trust.count { it == Trust.NEW },
+                sharesBlocked = trust.count { it == Trust.CHANGED },
+            )
             val before = sharedList
             val same = before != null && before.size == trusted.size && before.zip(trusted).all { (a, b) -> a.same(b) }
             if (same && !sharedDue && System.nanoTime() - sharedAt < SHARED_NANOS) return
