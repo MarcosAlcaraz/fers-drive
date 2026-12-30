@@ -2,12 +2,14 @@ package io.github.marcosalcaraz.fersdrive.account
 
 import android.annotation.SuppressLint
 import io.github.marcosalcaraz.fersdrive.AppController
+import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.Screen
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.explorer.Explorer
 import io.github.marcosalcaraz.fersdrive.explorer.Step
 import io.github.marcosalcaraz.fersdrive.login.CookieJar
 import io.github.marcosalcaraz.fersdrive.login.KeyVault
+import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.LoginHttp
 import io.github.marcosalcaraz.fersdrive.login.SettingsCookies
 import kotlinx.coroutines.CoroutineDispatcher
@@ -40,8 +42,9 @@ class AccountPanels(private val controller: AppController, private val vault: Ke
         controller.scope.launch {
             controller.loaded.first { it }
             _doubts.value = withContext(vaultIo) {
-                store.retain(controller.accounts.value.map { it.id }.toSet())
-                store.load()
+                val ids = controller.accounts.value.map { it.id }.toSet()
+                store.retain(ids)
+                store.load(ids)
             }
             controller.explorers.open.collect(::sync)
         }
@@ -63,7 +66,6 @@ class AccountPanels(private val controller: AppController, private val vault: Ke
                 LoginHttp(account.origin, controller.userAgent, SettingsCookies(cookies)),
                 controller.scope,
                 Dispatchers.IO,
-                System::currentTimeMillis,
             )
             live[id] = Entry(explorer, panel)
             controller.scope.launch {
@@ -83,7 +85,9 @@ class AccountPanels(private val controller: AppController, private val vault: Ke
     }
 
     private inner class Host(private val account: Account, private val session: String) : PanelHost {
-        private val current get() = controller.sessionOf(account.id) == session
+        private val bound = SessionBound(session, { controller.sessionOf(account.id) }) {
+            controller.activeId.value == account.id && controller.screen.value == Screen.ACCOUNT
+        }
 
         override fun openKeys(userId: Id, sessionSecret: ByteArray) = vault.open(account.id, account.origin, userId, sessionSecret)
         override val canScorePasswords get() = controller.strength.supported
@@ -93,39 +97,48 @@ class AccountPanels(private val controller: AppController, private val vault: Ke
         override val doubt get() = _doubts.value[account.id] ?: Doubt()
         override suspend fun saveDoubt(doubt: Doubt) {
             // La cuenta pudo quitarse mientras respondía el servidor.
-            if (controller.account(account.id) == null) return
-            _doubts.value = if (doubt.any) _doubts.value + (account.id to doubt) else _doubts.value - account.id
+            if (controller.account(account.id) == null) throw LoginError("interrupted")
+            // Primero en disco: lo que no quede escrito no cuenta.
             withContext(vaultIo) { store.save(account.id, doubt) }
+            _doubts.value = if (doubt.any) _doubts.value + (account.id to doubt) else _doubts.value - account.id
         }
 
         @SuppressLint("RequiresFeature") // `cookies` solo usa perfiles si los hay.
         override fun deviceCookie(setCookie: String) {
-            if (current) controller.cookies(account).setCookie(account.origin, setCookie)
+            bound.run { controller.cookies(account).setCookie(account.origin, setCookie) }
         }
 
         override fun accountChanged() {
             // Recargarla cortaría una subida suya: entonces se queda con lo de antes hasta la próxima.
-            controller.pool.get(account.id)?.takeIf { current && !it.uploading && controller.explorers.shown(account.id) != null }?.webView?.reload()
+            bound.run {
+                controller.pool.get(account.id)?.takeIf { !it.uploading && controller.explorers.shown(account.id) != null }?.webView?.reload()
+            }
         }
 
-        override fun sessionLost() = controller.onExplorerSessionLost(account)
-
-        override fun signedOut() {
-            controller.pool.get(account.id)?.clearSession(session)
-            controller.forgetKeys(account.id)
-            controller.show(Screen.WEB)
-            // La web comprueba la sesión al cargar, borra lo suyo y pide entrar.
-            controller.pool.get(account.id)?.openPage("/")
+        override fun sessionLost() {
+            if (!bound.run { controller.dropSession(account) }) controller.explorers.ensure()
         }
 
-        override suspend fun clearLocalData() {
+        override fun signedOut(everywhere: Boolean) {
+            val done = bound.run {
+                bound.navigate { controller.show(Screen.WEB) }
+                controller.clearCookie(account)
+                controller.dropSession(account)
+            }
+            if (done) controller.toast(controller.app.getString(if (everywhere) R.string.sessions_all_closed else R.string.sessions_left_here))
+        }
+
+        override suspend fun clearLocalData(user: Id): Boolean {
             controller.explorers.clearCopies(account.id)
-            controller.pool.get(account.id)?.clearWebCopies()
+            return bound.current && controller.pool.get(account.id)?.clearWebCopies(user) == true
         }
 
-        override fun forgetMarks() {
-            controller.pool.get(account.id)?.forgetWebMarks()
+        override suspend fun forgetMarks(user: Id): Boolean {
+            // La web, antes: si no se puede, se dice y no se queda a medias.
+            val root = controller.explorers.open.value[account.id]?.rootId ?: return false
+            if (!bound.current || controller.pool.get(account.id)?.forgetWebMarks(user, root) != true) return false
             controller.explorers.forgetFloors(account.id)
+            return true
         }
     }
 }

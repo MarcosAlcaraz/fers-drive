@@ -32,7 +32,6 @@ import io.github.marcosalcaraz.fersdrive.ui.MainScreen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity(), ActivityHost {
@@ -81,13 +80,14 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         })
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(app.settingsState, app.logins, app.screen) { s, logins, screen ->
+                combine(app.settingsState, app.logins, app.screen, app.secrets.shown) { s, logins, screen, _ ->
                     // Alta, configuración, recuperación y ajustes de la cuenta: claves y secretos a la vista.
                     s to (screen == Screen.ACCOUNT || logins.values.any { it.mode != LoginMode.LOGIN })
-                }.distinctUntilChanged().collect { (s, secrets) ->
+                }.collect { (s, secrets) ->
                     // Antes de Android 13 no hay forma de quitar solo la miniatura de Recientes:
                     // con el bloqueo activo se usa FLAG_SECURE (también impide capturas).
-                    val secure = secrets || app.secureWindow(s)
+                    // `shown`, el de ahora: el que llega aquí puede ser anterior a abrirse la pantalla.
+                    val secure = secrets || app.secrets.shown.value > 0 || app.secureWindow(s)
                     if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     // Con el bloqueo activo, la miniatura de Recientes no enseña contenido.
@@ -238,6 +238,14 @@ class MainActivity : AppCompatActivity(), ActivityHost {
         permissionResult = deferred
         askPermission.launch(permission)
         return deferred.await()
+    }
+
+    override fun protectWindow() = window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+    /** Sin el foco, Android no deja mirar el portapapeles. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) app.clipboard.onFocus()
     }
 
     override fun startActivitySafely(intent: Intent): Boolean = try {

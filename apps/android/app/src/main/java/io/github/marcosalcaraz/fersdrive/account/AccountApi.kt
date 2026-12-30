@@ -8,7 +8,6 @@ import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.LoginTransport
 import io.github.marcosalcaraz.fersdrive.login.ServerKeys
 import io.github.marcosalcaraz.fersdrive.login.ServerText
-import io.github.marcosalcaraz.fersdrive.login.TotpSecret
 import io.github.marcosalcaraz.fersdrive.login.USERNAME
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import io.github.marcosalcaraz.fersdrive.login.optStringOrNull
@@ -18,6 +17,7 @@ import java.time.Instant
 
 /** `GET /api/me`. */
 data class Me(
+    val id: Id,
     val username: String,
     val admin: Boolean,
     val totp: Boolean,
@@ -51,6 +51,7 @@ class AccountApi(transport: LoginTransport) {
 
     fun me(): Me = api.call("GET", "/api/me") { o ->
         Me(
+            id = Id.parse(o.getString("id")),
             username = o.getString("username").also { require(USERNAME.matches(it)) },
             admin = o.getString("role") == "admin",
             totp = o.getBoolean("totpEnabled"),
@@ -68,10 +69,9 @@ class AccountApi(transport: LoginTransport) {
         if (!o.optBoolean("ok")) throw LoginError("bad_response")
     }
 
-    fun beginTotp(authKey: ByteArray): TotpSecret =
-        api.call("POST", "/api/me/totp/begin", JSONObject().put("authKey", encodeB64Url(authKey))) { o ->
-            TotpSecret.of(o.getString("secret"), o.getString("uri"))
-        }
+    /** El secreto propuesto, sin comprobar: ver `TotpSecret.of`. */
+    fun beginTotp(authKey: ByteArray): String =
+        api.call("POST", "/api/me/totp/begin", JSONObject().put("authKey", encodeB64Url(authKey))) { it.getString("secret") }
 
     fun enableTotp(code: String) = api.call("POST", "/api/me/totp/enable", JSONObject().put("code", code)) { o ->
         if (!o.getBoolean("totpEnabled")) throw LoginError("bad_response")
@@ -104,6 +104,7 @@ class AccountApi(transport: LoginTransport) {
         Unit
     }
 
+    fun logout() = api.read(api.send("POST", "/api/auth/logout")) { }
     fun closeAllSessions() = api.read(api.send("POST", "/api/auth/logout-all")) { }
 
     fun about(): ServerAbout {

@@ -60,6 +60,8 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
     @Volatile var uncertain = false
         private set
 
+    private var brand = ""
+
     fun load(): AccountStart {
         val info = if (mode == LoginMode.RECOVER) {
             null
@@ -69,7 +71,8 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
             }
         }
         link = info
-        return AccountStart(api.config(), api.brandName(), info)
+        brand = api.brandName()
+        return AccountStart(api.config(), brand, info)
     }
 
     /** Comprueba la clave en el teléfono, la canjea y abre la MK. */
@@ -120,7 +123,7 @@ class AccountFlow(api: LoginApi, val mode: LoginMode, private val token: String?
         recovery = null
     }
 
-    fun beginTotp(): TotpSecret = api.setupTotp(checkNotNull(token))
+    fun beginTotp(): TotpSecret = TotpSecret.of(api.setupTotp(checkNotNull(token)), brand, username)
 
     /** Envía todo en una petición y abre la cuenta con lo que guardó el servidor. */
     fun submit(code: String?, turnstile: String?): SignedIn {

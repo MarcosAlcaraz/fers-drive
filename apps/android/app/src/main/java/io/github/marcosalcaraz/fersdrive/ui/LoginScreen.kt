@@ -91,6 +91,8 @@ fun LoginScreen(controller: AppController, accountId: String, ui: LoginUi) {
         if (ui.expired) Text(stringResource(R.string.login_expired))
         val doubts by controller.panels.doubts.collectAsState()
         if (doubts[accountId]?.password != null) Text(stringResource(R.string.password_maybe_login))
+        if (doubts[accountId]?.totp == true) Text(stringResource(R.string.totp_maybe_login))
+        if (doubts[accountId]?.unreadable == true) Text(stringResource(R.string.doubt_unreadable_notice))
         ui.notice?.let { Text(noticeText(it), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         when (ui.step) {
             LoginUi.Step.CREDENTIALS -> Credentials(

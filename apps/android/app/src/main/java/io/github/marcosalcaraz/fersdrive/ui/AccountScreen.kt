@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -81,6 +82,7 @@ import java.util.Locale
 @Composable
 internal fun AccountScreen(controller: AppController, accountId: String, ui: LoginUi) {
     val account = controller.account(accountId) ?: return
+    SecretScreen(controller)
     fun login() = controller.pool.get(accountId)?.login
     val rootName = stringResource(R.string.root_name)
 
@@ -303,6 +305,17 @@ private fun RecoverForm(ui: LoginUi, origin: String, login: () -> NativeLogin?) 
     }
 }
 
+/** La ventana no se deja capturar desde antes de dibujarse esto y hasta que desaparece. */
+@Composable
+internal fun SecretScreen(controller: AppController) = DisposableEffect(Unit) {
+    controller.secrets.enter()
+    onDispose { controller.secrets.leave() }
+}
+
+/** Lo que se copie aquí se borra del portapapeles al irse. */
+@Composable
+private fun CopiedHere(controller: AppController) = DisposableEffect(Unit) { onDispose { controller.clipboard.expire() } }
+
 /** La clave, una sola vez: guardarla, decir que se guardó y teclear un grupo al azar. */
 @Composable
 internal fun KeyStep(
@@ -316,6 +329,7 @@ internal fun KeyStep(
 ) {
     var saved by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
+    CopiedHere(controller)
     val kit = kitText(shown, origin)
     Text(stringResource(title), style = MaterialTheme.typography.titleLarge)
     Text(stringResource(R.string.recovery_explain))
@@ -331,6 +345,7 @@ internal fun KeyStep(
     }
     Button(onClick = { controller.saveKit(shown, kit) }) { Text(stringResource(R.string.recovery_download)) }
     OutlinedButton(onClick = { controller.copySecret(shown.display) }) { Text(stringResource(R.string.copy)) }
+    Text(stringResource(R.string.copy_expires), style = MaterialTheme.typography.bodySmall)
     CheckRow(R.string.recovery_saved, saved, true) { saved = it }
     if (saved) {
         SecretField(R.string.recovery_key_label, typed, true) { typed = it.take(12) }
@@ -380,12 +395,14 @@ private fun TotpSetup(controller: AppController, origin: String, ui: LoginUi, to
 /** El secreto, para la app de códigos de otro dispositivo (QR), de este, o a mano. */
 @Composable
 internal fun TotpKey(controller: AppController, totp: TotpSecret) {
+    CopiedHere(controller)
     Text(stringResource(R.string.totp_explain))
     QrCode(totp.uri)
     OutlinedButton(onClick = { controller.openAuthenticator(totp.uri) }) { Text(stringResource(R.string.totp_open_app)) }
     Text(stringResource(R.string.totp_manual))
     Text(totp.secret.chunked(4).joinToString(" "), fontFamily = FontFamily.Monospace)
     OutlinedButton(onClick = { controller.copySecret(totp.secret) }) { Text(stringResource(R.string.copy)) }
+    Text(stringResource(R.string.copy_expires), style = MaterialTheme.typography.bodySmall)
 }
 
 /** Generado en el teléfono, siempre oscuro sobre blanco para que se pueda leer. */

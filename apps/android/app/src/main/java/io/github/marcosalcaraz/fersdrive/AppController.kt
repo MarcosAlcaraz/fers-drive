@@ -21,6 +21,9 @@ import io.github.marcosalcaraz.fersdrive.account.Page
 import io.github.marcosalcaraz.fersdrive.bridge.BridgeProtocol
 import io.github.marcosalcaraz.fersdrive.core.Http
 import io.github.marcosalcaraz.fersdrive.core.Labels
+import io.github.marcosalcaraz.fersdrive.core.PhoneClip
+import io.github.marcosalcaraz.fersdrive.core.SecretClipboard
+import io.github.marcosalcaraz.fersdrive.core.SecretScreens
 import io.github.marcosalcaraz.fersdrive.core.RateLimiter
 import io.github.marcosalcaraz.fersdrive.core.ServerProbe
 import io.github.marcosalcaraz.fersdrive.explorer.Activity
@@ -78,6 +81,9 @@ interface ActivityHost {
     fun launchFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     suspend fun requestPermission(permission: String): Boolean
     fun startActivitySafely(intent: Intent): Boolean
+
+    /** Impide las capturas de la ventana desde ya. */
+    fun protectWindow()
 
     /** Selector del sistema para subir; responde en [AppController.onUploadsPicked]. */
     fun pickUploads(folder: Boolean, multiple: Boolean): Boolean
@@ -145,6 +151,10 @@ class AppController(val app: Application) {
 
     /** Ajustes de cada cuenta con el explorador abierto. */
     val panels = AccountPanels(this, vault, vaultIo)
+
+    /** Pantallas con claves a la vista, y lo que se copia en ellas. */
+    val secrets = SecretScreens { host?.get()?.protectWindow() }
+    val clipboard = SecretClipboard(PhoneClip(app), scope)
 
     private var host: WeakReference<ActivityHost>? = null
     private val transfers = Transfers()
@@ -493,13 +503,11 @@ class AppController(val app: Application) {
         }
     }
 
-    /** Copia un secreto marcado como tal: Android 13+ no lo enseña en la vista previa. */
+    /** Copia un secreto, que se borra solo (ver [SecretClipboard]). */
     fun copySecret(text: String) {
-        val clip = android.content.ClipData.newPlainText("", text)
-        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-        app.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+        clipboard.copy(text)
         // Desde Android 13 lo confirma el sistema.
-        if (android.os.Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
+        if (Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
     }
 
     /** Ajustes de la cuenta activa; sin su explorador abierto, los de la web. */
@@ -544,9 +552,33 @@ class AppController(val app: Application) {
     fun onExplorerSessionLost(account: Account) {
         val dead = explorers.open.value[account.id]?.session
         if (CookieJar.sessionOf(cookies(account).getCookie(account.origin)) != dead) return explorers.ensure()
+        dropSession(account)
+    }
+
+    /** La sesión de la cuenta ya no vale: fuera las claves de la app y las que guardó su web, que pide entrar. */
+    fun dropSession(account: Account) {
         forgetKeys(account.id)
-        // La web comprueba la sesión al cargar y pide iniciarla de nuevo.
-        pool.get(account.id)?.openPage("/")
+        // Si su WebView se había descartado, hace falta uno para borrar solo eso.
+        val web = pool.obtain(account)
+        scope.launch { web.endSession() }
+    }
+
+    /** Quita la sesión del perfil de la cuenta. */
+    fun clearCookie(account: Account) {
+        val manager = cookies(account)
+        manager.setCookie(account.origin, CookieJar.CLEAR_SESSION)
+        scope.launch(Dispatchers.IO) { manager.flush() }
+    }
+
+    /**
+     * Todo lo que guardan las páginas del origen de una cuenta. Sin perfiles, no si otra cuenta usa ese mismo
+     * origen: perdería sus datos.
+     */
+    fun clearWebStorage(account: Account) {
+        when {
+            multiProfile -> ProfileStore.getInstance().getProfile(account.profileName)?.webStorage?.deleteOrigin(account.origin)
+            accounts.value.none { it.id != account.id && it.origin == account.origin } -> WebStorage.getInstance().deleteOrigin(account.origin)
+        }
     }
 
     /** Cookie de sesión del perfil de una cuenta, o null. */

@@ -152,7 +152,11 @@ class PasswordChange private constructor(
 
     /** No se pudo mirar qué quedó. */
     private fun unchecked(error: Exception?): Boolean = when {
-        error == null -> true
+        // Un «sí» sin poder leer lo que quedó no es una comprobación.
+        error == null -> {
+            uncertain = true
+            false
+        }
         uncertain -> false
         else -> throw error
     }

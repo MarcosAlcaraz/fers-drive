@@ -35,6 +35,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
@@ -55,7 +56,8 @@ private class SettingsServer {
     var admin = false
     var failed = 0
     var alive = true
-    var uri = "otpauth://totp/Mi%20Nube:ana?secret=ABCDEFGH&issuer=Mi%20Nube"
+    var uri = "https://example.com/"
+    var secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     val sessions = linkedMapOf(Ids.user to true, Ids.folder to false, Ids.file to false)
     val log = ArrayList<Pair<String, String?>>()
 
@@ -93,7 +95,7 @@ private class SettingsServer {
         fun wrong(key: String) = body.getString(key) != authKey
         return when {
             path == "/api/me" -> ok(
-                JSONObject().put("username", "ana").put("role", if (admin) "admin" else "user").put("totpEnabled", totp)
+                JSONObject().put("id", Ids.user.toString()).put("username", "ana").put("role", if (admin) "admin" else "user").put("totpEnabled", totp)
                     .put("failedLogins", failed).put("lastFailedLoginAt", if (failed > 0) "2026-01-02T03:04:05.000Z" else JSONObject.NULL),
             )
             path == "/api/me/keys" -> ok(JSONObject(first.toString()).put("kdf", kdf).put("wrappedMkPw", wrappedMkPw))
@@ -113,7 +115,7 @@ private class SettingsServer {
                 recovery = body
                 ok(JSONObject().put("ok", true))
             }
-            path == "/api/me/totp/begin" -> if (wrong("authKey")) err(401, "invalid_credentials") else ok(JSONObject().put("secret", "ABCDEFGH").put("uri", uri))
+            path == "/api/me/totp/begin" -> if (wrong("authKey")) err(401, "invalid_credentials") else ok(JSONObject().put("secret", secret).put("uri", uri))
             path == "/api/me/totp/enable" -> when {
                 totp -> err(409, "conflict")
                 body.getString("code") != "123456" -> err(400, "invalid_totp")
@@ -131,6 +133,7 @@ private class SettingsServer {
             }).toString())
             method == "DELETE" -> if (sessions.remove(Id.parse(path.substringAfterLast('/'))) == null) err(404, "not_found") else LoginResponse(204, "")
             path == "/api/me/security/ack" -> LoginResponse(200, """{"failedLogins":0}""").also { failed = 0 }
+            path == "/api/auth/logout" -> LoginResponse(204, "").also { alive = false }
             path == "/api/auth/logout-all" -> LoginResponse(204, "").also { alive = false }
             path == "/api/notice" -> LoginResponse(200, """{"version":1,"es":"Aviso","en":"Notice"}""")
             path == "/api/about" -> LoginResponse(200, """{"version":"1.2.3","license":"AGPL","sourceUrl":"javascript:alert(1)"}""")
@@ -150,7 +153,9 @@ class AccountPanelTest : CryptoTestBase() {
         /** Con la contraseña ya comprobada y lo nuevo a medio preparar. */
         var onOpenKeys: () -> Unit = {}
         var onSaveDoubt: (Doubt) -> Unit = {}
-        var now = 1_000_000L
+        /** El disco no deja escribir la nota. */
+        var diskFull = false
+        var webClears = true
 
         override fun openKeys(userId: Id, sessionSecret: ByteArray): AccountKeys? {
             assertArrayEquals(server.base.secret, sessionSecret)
@@ -166,22 +171,29 @@ class AccountPanelTest : CryptoTestBase() {
         override fun closeMeter() = Unit
         override var doubt = Doubt()
         override suspend fun saveDoubt(doubt: Doubt) {
+            if (diskFull) throw LoginError("doubt_unsaved")
             this.doubt = doubt
             onSaveDoubt(doubt)
         }
         override fun deviceCookie(setCookie: String) { events += "cookie $setCookie" }
         override fun accountChanged() { events += "changed" }
         override fun sessionLost() { events += "lost" }
-        override fun signedOut() { events += "out" }
-        override suspend fun clearLocalData() { events += "clear" }
-        override fun forgetMarks() { events += "marks" }
+        override fun signedOut(everywhere: Boolean) { events += if (everywhere) "out all" else "out here" }
+        override suspend fun clearLocalData(user: Id): Boolean {
+            events += "clear $user"
+            return webClears
+        }
+        override suspend fun forgetMarks(user: Id): Boolean {
+            events += "marks $user"
+            return webClears
+        }
 
         var panel = open()
         val ui get() = panel.ui.value
         val error get() = ui.error?.code
 
         /** Los ajustes desde cero, como al volver a abrir la app. */
-        fun open() = AccountPanel(this, server.transport, scope.backgroundScope, StandardTestDispatcher(scope.testScheduler)) { now + scope.currentTime }
+        fun open() = AccountPanel(this, server.transport, scope.backgroundScope, StandardTestDispatcher(scope.testScheduler))
             .also { it.start() }
         fun run() = scope.runCurrent()
         /** Con los reintentos. */
@@ -194,6 +206,7 @@ class AccountPanelTest : CryptoTestBase() {
             panel.changePassword(current, next)
             settle()
         }
+        fun posts0(path: String) = server.log.count { it.first == "POST $path" }
         fun posts(path: String) = server.log.filter { it.first == "POST $path" }.map { it.second!! }
 
         /** La cuenta se abre con [password] y con ninguna de [not]. */
@@ -206,10 +219,10 @@ class AccountPanelTest : CryptoTestBase() {
         }
         fun b(s: String): ByteArray = Base64.getUrlDecoder().decode(s)
 
-        fun toKey(): String {
+        fun toKey(password: String = PASSWORD, despiteDoubt: Boolean = false): String {
             run()
             panel.open(Page.RECOVERY)
-            panel.newKey(PASSWORD)
+            panel.newKey(password, despiteDoubt)
             run()
             return ui.key!!.display
         }
@@ -317,21 +330,26 @@ class AccountPanelTest : CryptoTestBase() {
             panel.close()
             settle()
             onSaveDoubt = {}
-            doubt = Doubt.parse(saved!!.serialize())!!
+            doubt = Doubt.parse(saved!!.serialize())
             panel = open()
             run()
             if (fault == Fault.LOST_REPLY) {
                 assertEquals(Done.PASSWORD_CHANGED, ui.settled)
                 assertOpens(NEW_PASSWORD, PASSWORD)
             } else {
-                // Podría estar aún en camino: todavía no se afirma nada.
-                assertNull(ui.settled)
-                assertNotNull(ui.doubt.password)
-                now += Doubt.IN_FLIGHT_MS
+                // Vale la anterior ahora mismo, pero pase el tiempo que pase no consta que el cambio no llegue.
+                scope.advanceTimeBy(100L * 24 * 3600 * 1000)
                 panel.check()
                 run()
-                assertEquals(Done.PASSWORD_UNCHANGED, ui.settled)
+                assertTrue(ui.oldPassword)
+                assertNull(ui.settled)
+                assertNotNull(doubt.password)
                 assertOpens(PASSWORD, NEW_PASSWORD)
+                // Un cambio posterior comprobado lo deja resuelto.
+                server.faults.clear()
+                change()
+                assertEquals(Done.PASSWORD_CHANGED, ui.done)
+                assertFalse(ui.oldPassword)
             }
             assertFalse(doubt.any)
         }
@@ -376,6 +394,58 @@ class AccountPanelTest : CryptoTestBase() {
         assertFalse(doubt.any)
     }
 
+    @Test
+    fun `sin poder escribir la nota no se envía ningún cambio`() = case {
+        run()
+        diskFull = true
+        change()
+        assertEquals("doubt_unsaved", error)
+        val key = toKey()
+        confirm()
+        assertEquals("doubt_unsaved", error)
+        panel.open(Page.TOTP)
+        panel.beginTotp(PASSWORD)
+        run()
+        panel.enableTotp("123456")
+        run()
+        assertEquals("doubt_unsaved", error)
+        for (path in listOf("/api/auth/password", "/api/me/recovery-key", "/api/me/totp/enable")) assertTrue(path, posts(path).isEmpty())
+        assertFalse(key.isEmpty())
+    }
+
+    @Test
+    fun `contraseña - un «sí» sin poder leer qué quedó sigue en duda`() = case {
+        run()
+        var sent = false
+        server.fail = { call ->
+            if (call == "POST /api/auth/password") sent = true
+            if (sent && call == "GET /api/me/keys") throw IOException() else null
+        }
+        // El que dice que sí puede no haber guardado nada.
+        change()
+        assertEquals("password_maybe", error)
+        assertNull(ui.done)
+        assertNotNull(doubt.password)
+        server.fail = { null }
+        panel.check()
+        run()
+        assertEquals(Done.PASSWORD_CHANGED, ui.settled)
+        assertFalse(doubt.any)
+    }
+
+    @Test
+    fun `contraseña - el usuario puede darla por resuelta`() = case {
+        doubt = Doubt(password = Doubt.Salts(b(server.kdf.getString("salt")), randomBytes(16)), recovery = true)
+        panel = open()
+        run()
+        assertTrue(ui.oldPassword)
+        panel.resolve { copy(password = null) }
+        run()
+        assertNull(doubt.password)
+        assertFalse(ui.oldPassword)
+        assertTrue(doubt.recovery)
+    }
+
     // --- Clave de recuperación -------------------------------------------------------------
 
     @Test
@@ -415,12 +485,43 @@ class AccountPanelTest : CryptoTestBase() {
         confirm()
         assertTrue(panel.back())
         assertFalse(ui.canResend)
-        toKey()
+        toKey(despiteDoubt = true)
         server.fail = { if (it.startsWith("POST /api/me/rec")) LoginResponse(429, """{"error":"rate_limited"}""") else null }
         confirm()
         assertEquals("rate_limited", error)
         assertEquals(Done.KEY_DISCARDED, ui.done)
         assertTrue(doubt.recovery)
+    }
+
+    @Test
+    fun `recuperación - con un envío que aún puede llegar no se da por buena otra clave hasta cambiar la contraseña`() = case {
+        val first = toKey()
+        server.faults += listOf(Fault.LOST, Fault.LOST, Fault.LOST)
+        confirm()
+        val held = posts("/api/me/recovery-key").first()
+        panel.back()
+        panel.open(Page.RECOVERY)
+        panel.newKey(PASSWORD)
+        run()
+        assertEquals("recovery_pending", error)
+        assertNull(ui.key)
+        toKey(despiteDoubt = true)
+        confirm()
+        assertEquals(Done.KEY_SAVED_MAYBE, ui.done)
+        assertTrue(doubt.recovery)
+        // La petición retenida llega ahora: la clave que vale es la primera.
+        server.transport.send("POST", "/api/me/recovery-key", held)
+        assertRecovers(first)
+        // Con otra contraseña ya no puede llegar, y la siguiente clave es definitiva.
+        change()
+        assertEquals(Done.PASSWORD_CHANGED, ui.done)
+        assertTrue(doubt.recovery)
+        val last = toKey(NEW_PASSWORD)
+        confirm()
+        assertEquals(Done.KEY_SAVED, ui.done)
+        assertFalse(doubt.any)
+        assertEquals(401, server.transport.send("POST", "/api/me/recovery-key", held).status)
+        assertRecovers(last)
     }
 
     @Test
@@ -461,7 +562,7 @@ class AccountPanelTest : CryptoTestBase() {
         assertTrue(posts("/api/me/totp/begin").isEmpty())
         panel.beginTotp(PASSWORD)
         run()
-        assertEquals("ABCDEFGH", ui.totp?.secret)
+        assertEquals(server.secret, ui.totp?.secret)
         panel.enableTotp("000000")
         run()
         assertEquals("invalid_totp", error)
@@ -478,31 +579,81 @@ class AccountPanelTest : CryptoTestBase() {
     }
 
     @Test
-    fun `dos pasos - una respuesta perdida se resuelve mirando la cuenta`() = case {
-        run()
-        panel.beginTotp(PASSWORD)
-        run()
-        server.faults += Fault.LOST_REPLY
-        panel.enableTotp("123456")
-        run()
-        assertEquals(Done.TOTP_ON, ui.done)
-        server.faults += Fault.LOST
-        panel.disableTotp(PASSWORD, "123456")
-        run()
-        assertEquals("network", error)
-        assertTrue(ui.me!!.totp)
+    fun `dos pasos - sin respuesta no se afirma que se activó con esta clave ni que no`() {
+        // Aplicada o no, y también si la activó otro dispositivo con otra clave: la cuenta no lo distingue.
+        for ((fault, on, code) in listOf(
+            Triple(Fault.LOST_REPLY, false, "totp_which"), Triple(Fault.LOST, true, "totp_which"),
+            Triple(Fault.NONE, true, "totp_which"), Triple(Fault.LOST, false, "totp_maybe"),
+        )) case {
+            run()
+            panel.open(Page.TOTP)
+            panel.beginTotp(PASSWORD)
+            run()
+            server.totp = on
+            server.faults += fault
+            panel.enableTotp("123456")
+            run()
+            assertEquals(code, error)
+            assertNull(ui.done)
+            assertTrue(doubt.totp)
+            assertEquals(server.totp, ui.me!!.totp)
+            // Salir no dice que no se activó.
+            panel.back()
+            assertNull(ui.done)
+            // Al volver a abrir la app sigue avisado.
+            doubt = Doubt.parse(doubt.serialize())
+            panel = open()
+            run()
+            assertTrue(ui.doubt.totp)
+            if (server.totp) {
+                // La salida: un código que vale la desactiva.
+                panel.disableTotp(PASSWORD, "123456")
+                run()
+                assertEquals(Done.TOTP_OFF, ui.done)
+            } else {
+                panel.beginTotp(PASSWORD)
+                run()
+            }
+            assertFalse(doubt.any)
+        }
     }
 
     @Test
-    fun `dos pasos - que otro la activara con otro secreto no pasa por éxito`() = case {
-        run()
-        panel.beginTotp(PASSWORD)
-        run()
+    fun `dos pasos - bloquear con la activación en camino no pide borrar la clave`() {
+        for (fault in listOf(Fault.LOST_REPLY, Fault.LOST, Fault.NONE)) case {
+            run()
+            panel.beginTotp(PASSWORD)
+            run()
+            var during: Done? = Done.TOTP_DISCARDED
+            server.faults += fault
+            server.fail = {
+                if (it == "POST /api/me/totp/enable") {
+                    panel.hide()
+                    during = ui.done
+                }
+                null
+            }
+            panel.enableTotp("123456")
+            run()
+            assertNull(during)
+            assertNull(ui.totp)
+            assertEquals(if (fault == Fault.NONE) Done.TOTP_ON else null, ui.done)
+            assertEquals(fault != Fault.NONE, doubt.totp)
+        }
+    }
+
+    @Test
+    fun `dos pasos - una desactivación sin respuesta se comprueba`() = case {
         server.totp = true
-        panel.enableTotp("123456")
         run()
-        assertEquals("conflict", error)
-        assertNull(ui.done)
+        server.faults += listOf(Fault.LOST, Fault.LOST_REPLY)
+        panel.disableTotp(PASSWORD, "123456")
+        run()
+        assertEquals("totp_off_maybe", error)
+        assertTrue(ui.me!!.totp)
+        panel.disableTotp(PASSWORD, "123456")
+        run()
+        assertEquals(Done.TOTP_OFF, ui.done)
     }
 
     @Test
@@ -521,15 +672,23 @@ class AccountPanelTest : CryptoTestBase() {
     }
 
     @Test
-    fun `dos pasos - solo se acepta un alta de TOTP con ese mismo secreto`() {
-        assertEquals("ABCDEFGH", TotpSecret.of("ABCDEFGH", "otpauth://totp/x?issuer=y&secret=ABCDEFGH").secret)
-        for (uri in listOf(
-            "https://example.com/?secret=ABCDEFGH", "intent://x#Intent;end?secret=ABCDEFGH", "otpauth://hotp/x?secret=ABCDEFGH",
-            "otpauth://totp/x?secret=OTROOTRO", "otpauth://totp/x?secret=ABCDEFGH&secret=OTROOTRO", "otpauth://totp/x?secret=ABCDEFGH&SECRET=OTROOTRO",
-            "otpauth://totp/x#?secret=ABCDEFGH", "otpauth://totp/x?secret=ABCDEFGH\n", "otpauth://totp/x",
-        )) {
-            val e = runCatching { TotpSecret.of("ABCDEFGH", uri) }.exceptionOrNull()
-            assertEquals(uri, "bad_response", (e as? LoginError)?.code)
+    fun `dos pasos - la dirección para la app de códigos la construye esta app`() = case {
+        run()
+        server.uri = "otpauth://totp/x?secret=${server.secret}&algorithm=SHA512&digits=8&period=60&image=https://example.com"
+        panel.beginTotp(PASSWORD)
+        run()
+        assertEquals(
+            "otpauth://totp/Mi%20Nube:ana?issuer=Mi%20Nube&secret=${server.secret}&algorithm=SHA1&digits=6&period=30",
+            ui.totp!!.uri,
+        )
+        // Nada de la marca se sale de su sitio.
+        assertEquals(
+            "otpauth://totp/a%26secret%3DB%23%C3%B1%3A:ana?issuer=a%26secret%3DB%23%C3%B1%3A&secret=${server.secret}&algorithm=SHA1&digits=6&period=30",
+            TotpSecret.of(server.secret, "a&secret=B#ñ:", "ana").uri,
+        )
+        for (bad in listOf("", "ABCDEFGH", server.secret + "\n", server.secret + "&digits=8", server.secret.lowercase(), "A".repeat(129))) {
+            val e = runCatching { TotpSecret.of(bad, "x", "ana") }.exceptionOrNull()
+            assertEquals(bad, "bad_response", (e as? LoginError)?.code)
         }
     }
 
@@ -567,26 +726,41 @@ class AccountPanelTest : CryptoTestBase() {
     }
 
     @Test
-    fun `sesiones - cerrarlas todas solo se da por hecho si la sesión ya no vale`() {
+    fun `sesiones - cerrarlas todas solo se da por hecho si el servidor lo confirma`() {
+        case {
+            run()
+            // Ni sin red ni con una respuesta rota después: no consta y no se toca nada.
+            for (after in listOf<() -> LoginResponse?>({ throw IOException() }, { LoginResponse(500, "") })) {
+                server.fail = { if (it == "POST /api/auth/logout-all") LoginResponse(204, "") else if (it == "GET /api/me") after() else null }
+                panel.closeAll()
+                run()
+                assertEquals("sessions_maybe", error)
+                assertTrue(ui.canLeave)
+                assertTrue(events.isEmpty())
+            }
+            // El usuario puede limpiar solo este teléfono, y es lo que se dice.
+            panel.leaveHere()
+            run()
+            assertEquals(listOf("out here"), events)
+            assertEquals(1, posts0("/api/auth/logout"))
+        }
         case {
             run()
             server.faults += Fault.LOST
             panel.closeAll()
             run()
-            assertEquals("network", error)
-            assertTrue(events.isEmpty())
-            server.faults += Fault.LOST_REPLY
+            assertEquals("sessions_maybe", error)
             panel.closeAll()
             run()
-            assertEquals(listOf("out"), events)
+            assertEquals(listOf("out all"), events)
         }
+        // La sesión ya no vale, pero no consta que se cerraran las demás.
         case {
             run()
-            server.fail = { if (it == "POST /api/auth/logout-all") LoginResponse(204, "") else null }
+            server.alive = false
             panel.closeAll()
             run()
-            assertEquals("bad_response", error)
-            assertTrue(events.isEmpty())
+            assertEquals(listOf("out here"), events)
         }
     }
 
@@ -641,10 +815,67 @@ class AccountPanelTest : CryptoTestBase() {
         assertTrue(panel.back())
         assertEquals(Page.DATA, ui.page)
         run()
-        assertEquals(listOf("clear"), events)
+        assertEquals(listOf("clear ${Ids.user}"), events)
+        assertEquals(Done.DATA_CLEARED, ui.done)
         assertTrue(panel.back())
         assertEquals(Page.INDEX, ui.page)
         assertFalse(panel.back())
+    }
+
+    @Test
+    fun `si los datos de la web no se borran se avisa y no se da por hecho`() = case {
+        run()
+        webClears = false
+        panel.open(Page.DATA)
+        panel.clearLocalData()
+        run()
+        assertEquals("web_data", error)
+        assertNull(ui.done)
+        panel.forgetMarks()
+        run()
+        assertEquals("web_data", error)
+        assertEquals(listOf("clear ${Ids.user}", "marks ${Ids.user}"), events)
+    }
+
+    @Test
+    fun `lo que hace una operación en la app no alcanza a otra sesión ni a otra pantalla`() {
+        var session: String? = "a"
+        var onScreen = true
+        val done = ArrayList<String>()
+        val bound = SessionBound("a", { session }) { onScreen }
+        assertTrue(bound.run { done += "claves" })
+        bound.navigate { done += "pantalla" }
+        // Con otra cuenta a la vista se limpia la suya, sin moverse de donde está el usuario.
+        onScreen = false
+        assertTrue(bound.run { done += "claves" })
+        bound.navigate { done += "pantalla" }
+        for (other in listOf("b", null)) {
+            session = other
+            assertFalse(bound.run { done += "otra" })
+        }
+        assertEquals(listOf("claves", "pantalla", "claves"), done)
+    }
+
+    @Test
+    fun `una nota ilegible es una duda, y una que no se escribe se dice`() {
+        val dir = Files.createTempDirectory("doubts").toFile()
+        try {
+            val (a, b) = "a".repeat(32) to "b".repeat(32)
+            val store = DoubtStore(dir)
+            File(dir, a).writeText("{")
+            // Un directorio con su nombre: está y no se puede leer.
+            File(dir, b).mkdir()
+            val back = store.load(setOf(a, b, "c".repeat(32)))
+            assertEquals(setOf(a, b), back.keys)
+            assertTrue(back.values.all { it.unreadable && it.any && it.recoveryPending })
+            // Otra duda encima no borra que hubo una ilegible.
+            store.save(a, back[a]!!.copy(recovery = true))
+            assertTrue(store.load(setOf(a))[a]!!.unreadable)
+            File(dir, "$b/x").writeText("")
+            assertEquals("doubt_unsaved", (runCatching { store.save(b, Doubt(recovery = true)) }.exceptionOrNull() as? LoginError)?.code)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -653,17 +884,17 @@ class AccountPanelTest : CryptoTestBase() {
         try {
             val (a, b) = "a".repeat(32) to "b".repeat(32)
             val store = DoubtStore(dir)
-            val salts = Doubt.Salts(randomBytes(16), randomBytes(16), 5)
+            val salts = Doubt.Salts(randomBytes(16), randomBytes(16))
             store.save(a, Doubt(salts, recovery = true))
             store.save(b, Doubt(recovery = true))
-            val back = DoubtStore(dir).load()
+            val back = DoubtStore(dir).load(setOf(a, b))
             assertArrayEquals(salts.new, back[a]?.password?.new)
             assertTrue(back[a]!!.recovery)
             assertNull(back[b]?.password)
-            assertEquals(Doubt.Outcome.OTHER, salts.outcome(randomBytes(16), 5))
+            assertEquals(Doubt.Outcome.OTHER, salts.outcome(randomBytes(16)))
             store.save(a, Doubt())
             store.retain(setOf(a))
-            assertTrue(store.load().isEmpty())
+            assertTrue(store.load(setOf(a, b)).isEmpty())
         } finally {
             dir.deleteRecursively()
         }

@@ -67,6 +67,7 @@ import java.time.format.FormatStyle
 internal fun AccountSettingsScreen(controller: AppController, accountId: String, panel: AccountPanel) {
     val ui by panel.ui.collectAsState()
     val account = controller.account(accountId) ?: return
+    SecretScreen(controller)
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(R.drawable.ic_arrow_left, R.string.viewer_back) { controller.handleBack() }
@@ -82,7 +83,6 @@ internal fun AccountSettingsScreen(controller: AppController, accountId: String,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 AccountNotices(controller, accountId, inset = false)
-                if (ui.doubt.recovery && !ui.canResend) Text(stringResource(R.string.recovery_maybe_notice))
                 ui.done?.let { Text(stringResource(doneText(it)), color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 ui.error?.let { SettingsError(it) }
                 if (ui.me == null && ui.page != Page.ABOUT && ui.page != Page.SESSIONS) {
@@ -115,8 +115,9 @@ private fun title(page: Page) = when (page) {
 
 private fun doneText(done: Done) = when (done) {
     Done.PASSWORD_CHANGED -> R.string.account_password_done
-    Done.PASSWORD_UNCHANGED -> R.string.account_password_unchanged
+    Done.PASSWORD_OTHER -> R.string.account_password_other
     Done.KEY_SAVED -> R.string.recovery_done
+    Done.KEY_SAVED_MAYBE -> R.string.recovery_done_maybe
     Done.KEY_DISCARDED -> R.string.recovery_discarded
     Done.TOTP_ON -> R.string.totp_on_done
     Done.TOTP_OFF -> R.string.totp_off_done
@@ -133,6 +134,13 @@ private fun SettingsError(e: LoginError) {
         "identity_mismatch" -> R.string.account_error_identity
         "password_maybe" -> R.string.account_error_password_maybe
         "recovery_maybe" -> R.string.account_error_recovery_maybe
+        "recovery_pending" -> R.string.account_error_recovery_pending
+        "doubt_unsaved" -> R.string.account_error_doubt_unsaved
+        "totp_maybe" -> R.string.account_error_totp_maybe
+        "totp_which" -> R.string.account_error_totp_which
+        "totp_off_maybe" -> R.string.account_error_totp_off_maybe
+        "sessions_maybe" -> R.string.account_error_sessions_maybe
+        "web_data" -> R.string.account_error_web_data
         "interrupted" -> R.string.account_error_interrupted
         "strength_unavailable" -> R.string.account_error_strength_settings
         "http_error", "bad_response", "redirected" -> R.string.account_error_unexpected
@@ -161,9 +169,22 @@ internal fun AccountNotices(controller: AppController, accountId: String, inset:
         }
     }
     if (ui.doubt.password != null) {
-        NoticeCard(stringResource(R.string.password_maybe_notice), inset) {
+        NoticeCard(stringResource(if (ui.oldPassword) R.string.password_maybe_old else R.string.password_maybe_notice), inset) {
             TextButton(onClick = panel::check, enabled = !ui.busy) { Text(stringResource(R.string.password_maybe_check)) }
+            Resolved(ui) { panel.resolve { copy(password = null) } }
         }
+    }
+    // Con la clave aún a mano, se repite el envío en vez de esto.
+    if (ui.doubt.recovery && !ui.canResend && !ui.busy) {
+        NoticeCard(stringResource(if (ui.doubt.sealed) R.string.recovery_sealed_notice else R.string.recovery_maybe_notice), inset) { Resolved(ui) { panel.resolve { copy(recovery = false) } } }
+    }
+    if (ui.doubt.totp && !ui.busy) {
+        NoticeCard(stringResource(if (me?.totp == true) R.string.totp_which_notice else R.string.totp_maybe_notice), inset) {
+            Resolved(ui) { panel.resolve { copy(totp = false) } }
+        }
+    }
+    if (ui.doubt.unreadable) {
+        NoticeCard(stringResource(R.string.doubt_unreadable_notice), inset) { Resolved(ui) { panel.resolve { copy(unreadable = false) } } }
     }
     ui.settled?.let {
         NoticeCard(stringResource(doneText(it)), inset) {
@@ -171,6 +192,10 @@ internal fun AccountNotices(controller: AppController, accountId: String, inset:
         }
     }
 }
+
+@Composable
+private fun Resolved(ui: PanelUi, run: () -> Unit) =
+    TextButton(onClick = run, enabled = !ui.busy) { Text(stringResource(R.string.doubt_resolved)) }
 
 @Composable
 private fun NoticeCard(text: String, inset: Boolean, actions: @Composable () -> Unit) = Column(
@@ -244,6 +269,7 @@ private fun TwoFactor(controller: AppController, panel: AccountPanel, ui: PanelU
         me.totp && me.admin -> Text(stringResource(R.string.totp_admin_required))
         me.totp -> {
             Text(stringResource(R.string.totp_enabled))
+            if (ui.doubt.totp) Text(stringResource(R.string.totp_which_disable))
             CurrentPassword(password, ui.busy) { password = it }
             CodeField(code, !ui.busy, null) { code = it }
             if (ui.busy) Working(R.string.account_working)
@@ -285,7 +311,11 @@ private fun NewRecoveryKey(controller: AppController, origin: String, panel: Acc
             var password by remember { mutableStateOf("") }
             Text(stringResource(R.string.recovery_generate_explain))
             CurrentPassword(password, false) { password = it }
-            Button(enabled = password.isNotEmpty(), onClick = { panel.newKey(password) }) { Text(stringResource(R.string.recovery_generate)) }
+            var asking by remember { mutableStateOf(false) }
+            if (asking) {
+                Confirm(R.string.recovery_generate, R.string.recovery_generate_despite, { asking = false }) { panel.newKey(password, despiteDoubt = true) }
+            }
+            Button(enabled = password.isNotEmpty(), onClick = { if (ui.doubt.recoveryPending) asking = true else panel.newKey(password) }) { Text(stringResource(R.string.recovery_generate)) }
         }
     }
 }
@@ -303,6 +333,7 @@ private fun Sessions(panel: AccountPanel, ui: PanelUi) {
         }
         TextButton(onClick = { asking = true }) { Text(stringResource(R.string.sessions_logout_all), color = MaterialTheme.colorScheme.error) }
     }
+    if (ui.canLeave && !ui.busy) OutlinedButton(onClick = panel::leaveHere) { Text(stringResource(R.string.sessions_leave_here)) }
     if (asking) Confirm(R.string.sessions_logout_all, R.string.sessions_logout_all_confirm, { asking = false }, panel::closeAll)
 }
 
@@ -330,8 +361,8 @@ private fun SessionRow(s: DeviceSession, busy: Boolean, onClose: () -> Unit) = C
 private fun LocalData(panel: AccountPanel, ui: PanelUi) {
     var forgetting by remember { mutableStateOf(false) }
     Text(stringResource(R.string.local_data_explain))
-    OutlinedButton(onClick = panel::clearLocalData, enabled = !ui.busy) { Text(stringResource(R.string.local_data_clear)) }
-    TextButton(onClick = { forgetting = true }, enabled = !ui.busy) { Text(stringResource(R.string.explorer_forget)) }
+    OutlinedButton(onClick = panel::clearLocalData, enabled = !ui.busy && ui.me != null) { Text(stringResource(R.string.local_data_clear)) }
+    TextButton(onClick = { forgetting = true }, enabled = !ui.busy && ui.me != null) { Text(stringResource(R.string.explorer_forget)) }
     if (forgetting) Confirm(null, R.string.explorer_forget_confirm, { forgetting = false }, panel::forgetMarks)
 }
 

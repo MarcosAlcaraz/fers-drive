@@ -97,11 +97,14 @@ Las páginas `/invite`, `/setup` y `/recover` piden su pantalla con `account.ope
 «Ajustes de la cuenta», en el menú lateral, tiene lo mismo que la página de la web: contraseña, verificación en dos pasos, clave de recuperación, sesiones y datos de este dispositivo, además de la versión, la licencia y el aviso del servidor (`account/`, `ui/AccountSettingsScreen.kt`). Los **ajustes de la app** (selector de cuentas) valen para todas las cuentas: bloqueo, capturas, explorador, idioma, tema y créditos. La web guarda su propio idioma y tema en cada navegador.
 
 - **Contraseña actual**: se comprueba en el teléfono, abriendo con ella las claves de la cuenta. Una equivocada no se envía.
-- **Cambio de contraseña**: la clave maestra es la misma, así que siguen valiendo esta sesión, las claves guardadas y la web de debajo; las demás sesiones se cierran. Después de enviar se mira qué contraseña quedó. Si se perdió la respuesta se repite el mismo envío, que siempre acaba en la contraseña nueva; si no se puede saber, la app pide conservar las dos y lo resuelve al volver la conexión, también tras cerrarse (`files/doubts/<cuenta>`, sin secretos).
-- **Clave de recuperación**: no se envía hasta confirmarla. Si no llega respuesta, se conservan las dos y se reintenta.
-- **Sesiones**: se dan por cerradas las que el servidor deja de listar. «En todos los dispositivos» borra también las claves de este teléfono y pide entrar.
-- **Datos de este dispositivo**: borra la copia del árbol, los recientes, las miniaturas y los datos locales de la web de esa cuenta; no toca las subidas. Aquí se olvidan también las referencias de claves tras restaurar un respaldo.
+- **Cambio de contraseña**: la clave maestra es la misma, así que siguen valiendo esta sesión, las claves guardadas y la web de debajo; las demás sesiones se cierran. Después de enviar se mira qué contraseña quedó. Si se perdió la respuesta se repite el mismo envío, que siempre acaba en la contraseña nueva; si no se puede saber, la app pide conservar las dos y lo comprueba al volver la conexión, también tras cerrarse. Leer la anterior solo dice cuál vale ahora: la nota sigue hasta comprobar la nueva o un cambio posterior, o hasta que el usuario lo da por resuelto.
+- **Nota de duda** (`files/doubts/<cuenta>`, sin secretos): se escribe antes de cada envío que cambia claves o los dos pasos. Si no se puede escribir, no se envía. Si no se puede leer, se avisa de que no se sabe qué quedó a medias.
+- **Clave de recuperación**: no se envía hasta confirmarla. Si no llega respuesta, se conservan las dos y se reintenta. Límite que comparte con la web: una petición retenida puede llegar más tarde y sustituir a una clave posterior. Se resuelve cambiando la contraseña y generando otra después: la retenida lleva la contraseña anterior y ya no vale.
+- **Dos pasos**: la app usa solo el secreto que manda el servidor y construye ella la dirección `otpauth` (SHA-1, 6 cifras, 30 s), también al configurar el administrador. Si la activación queda sin respuesta, la cuenta dice si está activada, pero no con qué clave: no se borra ninguna hasta comprobar cuál funciona.
+- **Sesiones**: se dan por cerradas las que el servidor deja de listar. «En todos los dispositivos» exige la confirmación del servidor y que deje de aceptar esta sesión; si no consta, se puede cerrar solo en este teléfono. Al terminar la sesión se borran también las claves que guardó la web, desde una página de la propia app.
+- **Datos de este dispositivo**: borra la copia del árbol, los recientes, las miniaturas y los datos locales de la web de esa cuenta; no toca las subidas ni lo de otras cuentas, y avisa si algo no se pudo borrar. Aquí se olvidan también las referencias de claves tras restaurar un respaldo.
 - Salir, bloquear, cambiar de cuenta o perder la sesión borra lo que esté a medias. La pantalla impide capturas.
+- **Portapapeles**: la clave de recuperación y la de dos pasos se borran al minuto, al salir de su pantalla o al bloquear, solo si siguen siendo lo último copiado. En segundo plano Android no deja mirarlo: se borran al volver a la app. Un gestor de portapapeles puede haberlas guardado antes.
 - **Límites**: sin medidor de contraseñas en el WebView, ese cambio se hace en la web. Con el explorador apagado, todos los ajustes de la cuenta siguen en la web.
 
 ## Explorador nativo
@@ -258,14 +261,16 @@ Las pruebas automáticas cubren la lógica sin dispositivo (validación del puen
     - TalkBack: nombre al pasar de archivo, acciones «Acercar» y «Alejar», páginas del PDF, controles del vídeo que no se esconden; texto grande e inglés.
 16. **Ajustes de la cuenta**, con una cuenta de pruebas y otro dispositivo con la sesión abierta:
     - cambiar la contraseña: el otro dispositivo sale, este no; abrir algo en la web desde el explorador y cerrar la app del todo: no se pide entrar de nuevo. Entrar en otro sitio con la nueva;
-    - repetirlo cortando la red justo al pulsar «Cambiar contraseña», y otra vez cerrando la app a la fuerza: al volver dice qué contraseña quedó, y es verdad;
+    - repetirlo cortando la red justo al pulsar «Cambiar contraseña», y otra vez cerrando la app a la fuerza: al volver dice qué contraseña vale, y es verdad;
     - contraseña actual mala y contraseña nueva débil: mensaje claro;
     - clave de recuperación: guardar el kit, copiar, un grupo mal, confirmar y recuperar la cuenta con ella. Bloquear la app con la clave a la vista: se descarta y lo dice;
     - dos pasos: escanear el QR desde otro teléfono, «Abrir en la app de códigos» en este (con una instalada y sin ninguna), activar, entrar con código y desactivar. Con el administrador, no se puede desactivar;
     - sesiones: cerrar una, las demás y todas; tras cerrarlas todas se pide entrar y no queda nada a la vista;
     - fallar la contraseña a propósito desde otro sitio: el aviso sale en el explorador, y «Entendido» lo quita también en la web;
     - borrar los datos locales con una subida en marcha: la subida sigue; «Olvidar las referencias de claves» pide confirmación y vuelve a abrir la unidad;
-    - una captura sale negra; gestor de contraseñas, TalkBack, texto grande, inglés y girar a mitad de un formulario (no se pierde).
+    - cortar la red justo al activar los dos pasos: no dice que se activó ni que no, y el aviso sigue al volver a abrir la app. Con la red cortada, «Cerrar sesión solo en este teléfono» pide entrar y no deja claves;
+    - copiar la clave de recuperación y la de dos pasos: desaparecen del portapapeles al minuto, al salir y al volver de otra app; lo copiado después en otra app no se toca;
+    - una captura sale negra, también en el alta y en la recuperación; gestor de contraseñas, TalkBack, texto grande, inglés y girar a mitad de un formulario (no se pierde).
 17. **Rotación**: girar el teléfono durante una subida o un login no recarga la página.
 
 ## Licencia

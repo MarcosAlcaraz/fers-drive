@@ -173,16 +173,26 @@ class LinkInfo(
 )
 
 /** Secreto TOTP propuesto por el servidor. No es un `data class`: su `toString` no lo enseña. */
-class TotpSecret(val secret: String, val uri: String) {
+class TotpSecret private constructor(val secret: String, val uri: String) {
     companion object {
-        private val SECRET = Regex("^[A-Z2-7]{8,128}$")
-        private val URI = Regex("^otpauth://totp/[\\x21-\\x7e]{1,1000}$")
+        private val SECRET = Regex("^[A-Z2-7]{26,128}$")
 
-        /** El `uri` se abre en otra app: solo puede ser un alta de TOTP, y de ese mismo secreto. */
-        fun of(secret: String, uri: String): TotpSecret {
-            val secrets = uri.substringBefore('#').substringAfter('?', "").split('&').filter { it.substringBefore('=').equals("secret", true) }
-            if (!SECRET.matches(secret) || !URI.matches(uri) || secrets != listOf("secret=$secret")) throw LoginError("bad_response")
-            return TotpSecret(secret, uri)
+        /**
+         * La dirección se construye aquí, con los parámetros de `totp.ts` del servidor, y no se usa la suya:
+         * otra podría dar códigos que no valen o abrir otra cosa en la app de códigos.
+         */
+        fun of(secret: String, issuer: String, username: String): TotpSecret {
+            if (!SECRET.matches(secret)) throw LoginError("bad_response")
+            val name = encode(issuer)
+            return TotpSecret(
+                secret,
+                "otpauth://totp/$name:${encode(username)}?issuer=$name&secret=$secret&algorithm=SHA1&digits=6&period=30",
+            )
+        }
+
+        private fun encode(text: String) = text.toByteArray().joinToString("") {
+            val c = (it.toInt() and 0xff).toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-_.~") c.toString() else "%%%02X".format(c.code)
         }
     }
 }
@@ -267,9 +277,8 @@ class LoginApi(private val transport: LoginTransport) {
         ).also { if (it.kind == "setup" && (it.userId == null || it.username == null)) throw LoginError("bad_response") }
     }
 
-    fun setupTotp(token: String): TotpSecret = call("POST", "/api/auth/setup/totp", JSONObject().put("token", token)) { o ->
-        TotpSecret.of(o.getString("secret"), o.getString("uri"))
-    }
+    /** El secreto propuesto, sin comprobar: ver [TotpSecret.of]. */
+    fun setupTotp(token: String): String = call("POST", "/api/auth/setup/totp", JSONObject().put("token", token)) { it.getString("secret") }
 
     fun recoverStart(username: String, recAuth: ByteArray, code: String?, turnstile: String?): RecoveryStart {
         val body = JSONObject().put("username", username).put("recAuth", encodeB64Url(recAuth))
