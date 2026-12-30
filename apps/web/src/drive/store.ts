@@ -30,6 +30,7 @@ import type { KeyHandle, NkOrigin, VersionInfo } from '../crypto/protocol';
 import { getCrypto } from '../crypto/instance';
 import { EpochMarks } from './epochMarks';
 import {
+  GONE_MAX,
   type GrantRecord,
   type ImportAnchor,
   Keyring,
@@ -92,7 +93,29 @@ export interface DroppedGrant {
   shareId: string;
   username: string;
   nodeId: string;
-  reason: 'signature' | 'epoch' | 'revoked' | 'undecryptable' | 'quarantined';
+  /** `identity`: alguna de sus dos claves no es la fijada en el llavero (o no va bien firmada). */
+  reason: 'identity' | 'signature' | 'epoch' | 'revoked' | 'undecryptable' | 'quarantined';
+}
+
+/** Algo que no se puede descifrar al rotar y lo que le pasaría si el dueño sigue. */
+export interface UnreadableItem {
+  id: string;
+  /** Último nombre que se pudo leer aquí. */
+  name: string | null;
+  /** Carpetas desde «Mi unidad» (sin ella); `null` en las que tampoco se lean. */
+  path: (string | null)[];
+  folder: boolean;
+  /** Va a la papelera con lo que lleva dentro; si no, se queda donde está con el nombre `rename`. */
+  apart: boolean;
+  inside: string[];
+  rename: string | null;
+}
+
+/** ¿Le pasa lo mismo a lo mismo? Los nombres y la ruta solo son para enseñarlo. */
+function sameUnreadable(a: readonly UnreadableItem[], b: readonly UnreadableItem[]): boolean {
+  const key = (list: readonly UnreadableItem[]) =>
+    JSON.stringify(list.map((u) => [u.id, u.apart, [...u.inside].sort()].join()).sort());
+  return key(a) === key(b);
 }
 
 /** Opciones de un enlace público (change 11). */
@@ -1760,16 +1783,38 @@ export class DriveStore {
    * en el llavero antes de borrarlo, y se rota el subárbol: quien tuviera la URL conocía la NK.
    */
   async revokeLink(link: OwnerLink): Promise<{ dropped: DroppedGrant[] }> {
-    await this.keyring.recordIntent(link.nodeId, 'revoke', link.id);
-    // Además, para siempre: aunque se borre la intención, el id nunca vuelve a re-envolverse.
-    await this.keyring.recordGone([link.id]);
+    // Además, en `gone`: aunque se borre la intención, el id nunca vuelve a re-envolverse.
+    await this.keyring.recordIntent(link.nodeId, 'revoke', link.id, {
+      spent: await this.spentGone(),
+    });
     await api('DELETE', `/api/links/${link.id}`).catch((error: unknown) => {
       // Ya no estaba: se rota igualmente.
       if (!(error instanceof ApiError) || error.status !== 404) throw error;
     });
     await this.keyring.forgetGrants([link.id]);
     const r = await this.rotate(link.nodeId);
+    // Con el nodo ya rotado su copia no abre. Si se cortó antes, cuenta como que aún protege.
+    const node = this.nodes.get(link.nodeId);
+    if (node) this.epochMarks.rememberGone(link.id, link.nodeId, node.keyEpoch - 1);
     return { dropped: r.dropped };
+  }
+
+  /**
+   * De lo anotado en `gone`, lo que ya no protege nada: su nodo tiene claves posteriores, con las
+   * que su copia no abre, o ya no existe. Lo que no conste en este navegador sí protege. Solo hace
+   * falta con la lista llena.
+   */
+  private async spentGone(): Promise<Set<string>> {
+    await this.keyring.load();
+    if ((await this.keyring.goneIds()).size < GONE_MAX) return new Set();
+    await this.sync();
+    await this.keyring.refresh();
+    const spent = new Set<string>();
+    for (const [id, { node, epoch }] of this.epochMarks.goneMarks()) {
+      const floor = Math.max(this.keyring.epochFloor(node), this.epochMarks.node(node));
+      if (floor > epoch || !this.nodes.has(node)) spent.add(id);
+    }
+    return spent;
   }
 
   // --- Solicitudes de archivos (change 11) -----------------------------------------------------
@@ -1855,10 +1900,18 @@ export class DriveStore {
    * en el llavero (B1): si el servidor la resucita, ni se abre ni se acepta nada con ella.
    */
   async deleteRequest(id: string): Promise<void> {
+    // Antes de cerrarla: si no cabe en `gone`, no se toca nada.
+    const spent = await this.spentGone();
+    await this.keyring.assertGoneFits(id, spent);
     await this.closeRequest(id);
     await this.adoptPending(id);
     if (this.pendingReceived(id).length > 0) throw coded('request_pending');
-    await this.keyring.recordGone([id]);
+    const req = this.fileRequests.get(id);
+    await this.keyring.recordGone(id, spent);
+    if (req) {
+      const epoch = Math.max(req.keyEpoch, this.nodes.get(req.folderId)?.keyEpoch ?? 0);
+      this.epochMarks.rememberGone(id, req.folderId, epoch);
+    }
     await api('DELETE', `/api/requests/${id}`);
     this.fileRequests.delete(id);
     await this.afterChange();
@@ -2366,18 +2419,20 @@ export class DriveStore {
    * Rota las claves del subárbol de `nodeId` (§2.7). El plan viene del servidor, que no es de
    * fiar (A1):
    * - la raíz del plan debe ser `nodeId`;
-   * - cada destinatario debe estar en el llavero con las claves fijadas (uno «nuevo» es un error);
+   * - cada destinatario debe estar en el llavero (uno «nuevo» es un error) y con sus dos claves
+   *   fijadas: con cualquiera distinta, su acceso no se renueva y sale en `dropped`;
    * - el worker solo re-sella los grants que llevan MI firma sobre su rol, epoch vigente y la
    *   `pk_enc` actual del destinatario, y nunca los revocados aquí (`excludeShareIds`).
    * Antes de nada queda anotada la intención (si no lo estaba): no se borra hasta comprobar, tras
    * sincronizar, que el servidor guardó lo enviado (Media 2). Mientras, no se escribe en el
    * subárbol con la NK antigua (`ensureWritable`).
-   * Si hay elementos indescifrables (M3), sin `quarantine` (confirmado por el dueño) se lanza
-   * `rotation_blocked` con su número; con él, pasan a la papelera con su NK antigua (D-025).
+   * Si hay elementos indescifrables (M3) se lanza `rotation_blocked` con la lista en `unreadable`,
+   * salvo que sea justo la que el dueño aceptó (`accepted`). Entonces pasan a la papelera con su NK
+   * antigua (D-025) o, si solo es el nombre, se quedan con uno provisional.
    */
   async rotate(
     nodeId: string,
-    opts: { quarantine?: boolean } = {},
+    opts: { accepted?: readonly UnreadableItem[] } = {},
   ): Promise<{ dropped: DroppedGrant[]; quarantined: number }> {
     if (this.foreign.has(nodeId)) throw coded('forbidden');
     if (!(await this.keyring.intents())[nodeId]) await this.keyring.recordIntent(nodeId, 'manual');
@@ -2414,12 +2469,23 @@ export class DriveStore {
         const floor = Math.max(this.keyring.epochFloor(n.id), this.epochMarks.node(n.id));
         if (n.keyEpoch < floor) throw coded('key_rollback');
       }
-      for (const s of plan.shares) {
-        const trust = await this.keyring.check(s.grantee).catch(() => null);
-        // Nunca se sella nada para alguien que no está fijado en mi llavero.
-        if (!trust || trust.status === 'new') throw coded('contact_unknown');
-      }
       const revoked = await this.keyring.revokedShareIds();
+      // Con cualquiera de sus dos claves distinta de la fijada no se le renueva nada, aunque el
+      // grant lleve mi firma (que solo cubre la de cifrado).
+      const changed = new Set<string>();
+      for (const s of plan.shares) {
+        if (revoked.includes(s.id)) continue;
+        const status = await this.keyring.check(s.grantee).then(
+          (trust) => trust.status,
+          (error: unknown) => {
+            if ((error as { code?: string }).code !== 'invalid_signature') throw error;
+            return 'changed' as const;
+          },
+        );
+        // A quien no está en mi llavero no se le sella nada, ni se le quita sin que yo lo vea.
+        if (status === 'new') throw coded('contact_unknown');
+        if (status !== 'pinned' && status !== 'verified') changed.add(s.id);
+      }
       // Enlaces revocados y solicitudes borradas aquí, para siempre (M1, B1).
       const gone = [...(await this.keyring.goneIds())];
       // Un servidor anterior al change 11 no los manda: sin enlaces ni solicitudes.
@@ -2454,7 +2520,7 @@ export class DriveStore {
           sealed: fromBase64Url(s.sealedKey),
           signature: fromBase64Url(s.signature),
         })),
-        excludeShareIds: revoked,
+        excludeShareIds: [...revoked, ...changed],
         // Enlaces y solicitudes (change 11): solo sobreviven los cifrados con mi MK para la epoch
         // vigente y no revocados aquí; los demás se borran.
         links: planLinks.map((l) => ({
@@ -2491,13 +2557,26 @@ export class DriveStore {
         return false;
       };
       const top = [...candidates].filter((id) => !under(id, candidates));
-      if (top.length > 0 && !opts.quarantine) {
-        throw Object.assign(coded('rotation_blocked'), {
-          undecryptable: { count: top.length, nodes: bad.nodes, versions: bad.versions },
-        });
-      }
       const topSet = new Set(top);
       const inQ = (id: string) => topSet.has(id) || under(id, topSet);
+      const inside = new Map<string, string[]>(top.map((id) => [id, []]));
+      for (const n of plan.nodes) {
+        if (topSet.has(n.id) || !inQ(n.id)) continue;
+        let up = planParent.get(n.id)!;
+        while (!topSet.has(up)) up = planParent.get(up)!;
+        inside.get(up)!.push(n.id);
+      }
+      const unreadable = [
+        ...top.map((id) => ({ id, apart: true, inside: inside.get(id)!, rename: null })),
+        ...bad.names
+          .filter((n) => !inQ(n.id))
+          .map((n) => ({ id: n.id, apart: false, inside: [], rename: n.name })),
+      ];
+      const items: UnreadableItem[] = [];
+      for (const u of unreadable) items.push({ ...u, ...(await this.describe(u.id, planParent)) });
+      if (items.length > 0 && !sameUnreadable(items, opts.accepted ?? [])) {
+        throw Object.assign(coded('rotation_blocked'), { unreadable: items });
+      }
       const quarantine: { id: string; wrappedKey?: string }[] = [];
       for (const id of top) {
         // Archivo legible con una versión ilegible: su NK antigua, re-envuelta para mi raíz.
@@ -2511,7 +2590,10 @@ export class DriveStore {
       const dropped: DroppedGrant[] = [
         ...out.dropped
           .filter((d) => !inQ(shareInfo.get(d.id)!.nodeId))
-          .map((d) => ({ shareId: d.id, reason: d.reason as DroppedGrant['reason'] })),
+          .map((d) => ({
+            shareId: d.id,
+            reason: changed.has(d.id) ? ('identity' as const) : d.reason,
+          })),
         ...plan.shares
           .filter((s) => inQ(s.nodeId))
           .map((s) => ({ shareId: s.id, reason: 'quarantined' as const })),
@@ -2619,6 +2701,25 @@ export class DriveStore {
     await this.keyring.forgetGrants(droppedIds);
     await this.keyring.clearIntents(covered);
     return result;
+  }
+
+  /** Lo que se sabe de algo ilegible, para que el dueño lo reconozca (`parents`: los del plan). */
+  private async describe(
+    id: string,
+    parents: ReadonlyMap<string, string>,
+  ): Promise<Pick<UnreadableItem, 'name' | 'path' | 'folder'>> {
+    const name = async (x: string) => {
+      const last = this.lastName(x);
+      return (await this.name(x)) ?? last ?? null;
+    };
+    const path: (string | null)[] = [];
+    let at = parents.get(id);
+    for (let i = 0; at && at !== this.rootId && i < MAX_WALK; i++) {
+      path.unshift(await name(at));
+      at = parents.get(at) ?? this.nodes.get(at)?.parentId ?? undefined;
+    }
+    const folder = this.nodes.get(id)?.type === 'folder' || [...parents.values()].includes(id);
+    return { name: await name(id), path, folder };
   }
 
   /**

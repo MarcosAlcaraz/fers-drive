@@ -389,6 +389,18 @@ body {
   border-radius: var(--fd-radius-sm);
 }
 
+.fd-share__unreadable {
+  max-height: 20rem;
+  margin: var(--fd-space-2) 0;
+  padding-left: var(--fd-space-4);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.fd-share__unreadable span {
+  display: block;
+}
+
 .fd-success {
   margin: 0;
   padding: var(--fd-space-2) var(--fd-space-3);

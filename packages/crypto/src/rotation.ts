@@ -40,7 +40,8 @@ import { unwrapRequestOwnerKey, wrapRequestOwnerKey } from './request.js';
  * Elementos indescifrables (M3): un editor puede subir una CVK o un `enc_meta` basura. En lugar de
  * bloquear la rotación para siempre, se informan en `undecryptable` (subárboles cuya NK no abre,
  * versiones cuya CVK no abre, nodos cuyo nombre no abre) y el llamador decide, tras confirmarlo el
- * dueño, purgarlos en la misma confirmación. Un nombre ilegible se sustituye por uno provisional.
+ * dueño, apartarlos en la misma confirmación. Un nombre ilegible se sustituye por uno provisional: se
+ * pierde lo que hubiera en `enc_meta`, así que el llamador también debe confirmarlo antes de enviar.
  *
  * Enlaces y solicitudes (change 11, D-026): la copia del dueño de cada enlace (linkSecret ‖ K_link)
  * y de cada solicitud (sk_req) va cifrada con K_owner = HKDF(MK, owner-wrap) y la epoch vigente del
@@ -142,8 +143,8 @@ export interface RotationOutput {
     nodes: Id[];
     /** Versiones cuya CVK no abre. */
     versions: Id[];
-    /** Nodos cuyo nombre no abre (se rotan con un nombre provisional). */
-    names: Id[];
+    /** Nodos cuyo nombre no abre y el provisional con el que salen. Sin confirmarlo no se envía. */
+    names: { id: Id; name: string }[];
   };
 }
 
@@ -301,8 +302,9 @@ export async function rotateSubtree(input: RotationInput): Promise<RotationOutpu
       try {
         meta = await decryptNodeMeta(oldNk, node.id, node.encMeta);
       } catch {
-        out.undecryptable.names.push(node.id);
-        meta = { name: `recuperado-${String(node.id).slice(0, 8)}` };
+        const name = `recuperado-${String(node.id).slice(0, 8)}`;
+        out.undecryptable.names.push({ id: node.id, name });
+        meta = { name };
       }
       out.nodes.push({
         id: node.id,

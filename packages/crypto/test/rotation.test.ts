@@ -204,7 +204,9 @@ describe('rotación con un servidor malicioso', () => {
       n.id === f.ids.F ? { ...n, encMeta: f.nodes[0]!.encMeta } : n,
     );
     const b = await rotateSubtree({ ...base, nodes: badMeta, versions: f.versions });
-    expect(b.undecryptable.names).toEqual([f.ids.F]);
+    expect(b.undecryptable.names).toEqual([
+      { id: f.ids.F, name: `recuperado-${f.ids.F.slice(0, 8)}` },
+    ]);
     expect(b.nodes).toHaveLength(4);
     // NK basura en S: S y G (con su versión) se informan y no se rotan.
     const badKey = f.nodes.map((n) =>

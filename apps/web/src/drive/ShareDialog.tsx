@@ -15,7 +15,8 @@ import { useTranslation } from 'react-i18next';
 import { useErrorMessage } from '../components/Form';
 import type { TrustInfo } from './keyring';
 import { LinkSection, RequestSection } from './LinkSections';
-import type { DriveStore, DroppedGrant } from './store';
+import { RotationBlocked } from './RotationBlocked';
+import type { DriveStore, DroppedGrant, UnreadableItem } from './store';
 import { Modal } from './ui';
 
 interface Candidate {
@@ -61,8 +62,8 @@ export function ShareDialog({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showFp, setShowFp] = useState<string | null>(null);
-  /** Rotación detenida por elementos indescifrables (M3): el dueño decide si apartarlos. */
-  const [blocked, setBlocked] = useState<{ count: number } | null>(null);
+  /** Rotación detenida por elementos indescifrables (M3): el dueño decide si sigue. */
+  const [blocked, setBlocked] = useState<UnreadableItem[] | null>(null);
   /** Restos de importaciones cerradas que impiden rotar (L4): cuántos hay bajo este nodo. */
   const [leftover, setLeftover] = useState<number | null>(null);
   /** Grants que la última rotación no mantuvo, con el motivo (Baja 3). */
@@ -104,8 +105,8 @@ export function ShareDialog({
       await fn();
       await reload();
     } catch (e) {
-      const err = e as { code?: string; undecryptable?: { count: number } };
-      if (err.code === 'rotation_blocked' && err.undecryptable) setBlocked(err.undecryptable);
+      const err = e as { code?: string; unreadable?: UnreadableItem[] };
+      if (err.code === 'rotation_blocked' && err.unreadable) setBlocked(err.unreadable);
       else setError(errorMessage(e));
       if (err.code === 'import_pending') {
         const left = await store.leftoverImported({ underId: nodeId }).catch(() => []);
@@ -166,10 +167,10 @@ export function ShareDialog({
       setDropped(r.dropped);
     });
 
-  const retryRotation = (quarantine = false) =>
+  const retryRotation = (accepted?: UnreadableItem[]) =>
     void act('rotate', async () => {
       setDropped([]);
-      const r = await store.rotate(nodeId, { quarantine });
+      const r = await store.rotate(nodeId, { accepted });
       setBlocked(null);
       onDone(
         r.quarantined > 0
@@ -317,17 +318,7 @@ export function ShareDialog({
         </div>
       )}
       {blocked && busy === null && (
-        <div className="fd-alert" role="alert" data-testid="rotation-blocked">
-          <p>{t('share.rotationBlocked', { count: blocked.count })}</p>
-          <button
-            type="button"
-            className="fd-button fd-button--danger"
-            onClick={() => retryRotation(true)}
-            data-testid="rotation-quarantine"
-          >
-            {t('share.quarantineAndRotate', { count: blocked.count })}
-          </button>
-        </div>
+        <RotationBlocked items={blocked} onAccept={() => retryRotation(blocked)} />
       )}
       {leftover !== null && busy === null && (
         <div className="fd-alert" role="alert" data-testid="rotation-import-leftover">

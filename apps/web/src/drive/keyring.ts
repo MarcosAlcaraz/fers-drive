@@ -97,8 +97,11 @@ export function importAnchorOpen(a: ImportAnchor, now = Date.now()): boolean {
 /** Tope de `imports` (las más antiguas salen). */
 const IMPORTS_MAX = 500;
 
-/** Tope de `gone` (los más antiguos salen; ya no cuadran con la epoch vigente tras su rotación). */
-const GONE_MAX = 5000;
+/**
+ * Tope de `gone`. Al llegar solo salen los que ya no protegen nada; si no hay ninguno, no se anota y
+ * se lanza `gone_full`: olvidar uno que protege permitiría al servidor resucitarlo.
+ */
+export const GONE_MAX = 5000;
 
 export interface TrustInfo {
   status: TrustStatus;
@@ -171,6 +174,18 @@ function coded(code: string): Error {
   return Object.assign(new Error(code), { code });
 }
 
+/** Anota `id` en `gone`; si no cabe, a costa de los más antiguos de `spent`, o lanza `gone_full`. */
+function addGone(prefs: Prefs, id: string, spent: ReadonlySet<string>): void {
+  if (prefs.gone.includes(id)) return;
+  const over = prefs.gone.length - GONE_MAX + 1;
+  if (over > 0) {
+    const out = new Set(prefs.gone.filter((x) => spent.has(x)).slice(0, over));
+    prefs.gone = prefs.gone.filter((x) => !out.has(x));
+  }
+  if (prefs.gone.length >= GONE_MAX) throw coded('gone_full');
+  prefs.gone.push(id);
+}
+
 function parsePrefs(value: unknown): Prefs {
   const out = empty();
   if (!value || typeof value !== 'object') return out;
@@ -215,7 +230,7 @@ function parsePrefs(value: unknown): Prefs {
   }
   const gone = (value as { gone?: unknown }).gone;
   if (Array.isArray(gone)) {
-    out.gone = gone.filter((x): x is string => typeof x === 'string').slice(-GONE_MAX);
+    out.gone = gone.filter((x): x is string => typeof x === 'string');
   }
   out.epochs = parseEpochs((value as { epochs?: unknown }).epochs);
   out.grantEpochs = parseEpochs((value as { grantEpochs?: unknown }).grantEpochs);
@@ -422,9 +437,19 @@ export class Keyring {
     return [...new Set(Object.values(all).flatMap((r) => r.revoked))];
   }
 
-  /** Anota que hay que rotar `nodeId` (antes de revocar o de sacar algo de lo compartido). */
-  async recordIntent(nodeId: string, reason: RotationIntent['reason'], shareId?: string) {
+  /**
+   * Anota que hay que rotar `nodeId` (antes de revocar o de sacar algo de lo compartido). Con
+   * `gone`, `shareId` es un enlace y queda además en `gone`, en la misma escritura: si no cabe
+   * (`gone_full`) no se anota nada.
+   */
+  async recordIntent(
+    nodeId: string,
+    reason: RotationIntent['reason'],
+    shareId?: string,
+    gone?: { spent: ReadonlySet<string> },
+  ) {
     await this.update((prefs) => {
+      if (shareId && gone) addGone(prefs, shareId, gone.spent);
       const cur = prefs.rotations[nodeId] ?? { revoked: [], reason, at: new Date().toISOString() };
       if (shareId && !cur.revoked.includes(shareId)) cur.revoked.push(shareId);
       prefs.rotations[nodeId] = cur;
@@ -437,13 +462,17 @@ export class Keyring {
     return new Set(this.prefs?.gone ?? []);
   }
 
-  async recordGone(ids: readonly string[]): Promise<void> {
+  /** Anota `id` en `gone`. `spent`: los que ya no protegen nada, por si hace falta sitio. */
+  async recordGone(id: string, spent: ReadonlySet<string>): Promise<void> {
     await this.load();
-    if (ids.every((id) => this.prefs?.gone.includes(id))) return;
-    await this.update((prefs) => {
-      for (const id of ids) if (!prefs.gone.includes(id)) prefs.gone.push(id);
-      prefs.gone = prefs.gone.slice(-GONE_MAX);
-    });
+    if (this.prefs?.gone.includes(id)) return;
+    await this.update((prefs) => addGone(prefs, id, spent));
+  }
+
+  /** Lanza `gone_full` si `id` no cabría en `gone` (antes de empezar algo que lo anotará). */
+  async assertGoneFits(id: string, spent: ReadonlySet<string>): Promise<void> {
+    await this.load();
+    addGone({ ...this.prefs!, gone: [...this.prefs!.gone] }, id, spent);
   }
 
   /** Importaciones iniciadas por esta cuenta (change 17), por id. */

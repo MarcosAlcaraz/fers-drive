@@ -464,7 +464,12 @@ export interface CryptoOps {
       versions: { id: string; wrappedCvk: Uint8Array }[];
       shares: { id: string; sealedKey: Uint8Array; signature: Uint8Array }[];
       dropped: { id: string; reason: 'signature' | 'epoch' | 'revoked' | 'undecryptable' }[];
-      undecryptable: { nodes: string[]; versions: string[]; names: string[] };
+      undecryptable: {
+        nodes: string[];
+        versions: string[];
+        /** Con el nombre provisional que se les ha puesto. */
+        names: { id: string; name: string }[];
+      };
       links: { id: string; wrappedNk: Uint8Array; ownerCopy: Uint8Array }[];
       requests: { id: string; ownerKey: Uint8Array }[];
       droppedLinks: { id: string; reason: string }[];

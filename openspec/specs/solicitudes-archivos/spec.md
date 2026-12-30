@@ -86,7 +86,7 @@ Hasta aceptarlo, la web MUST NOT cifrar nada con la NK de un archivo recibido (r
 - **THEN** su navegador no envía nada cifrado con la NK sellada; el archivo se ve como «recibido, sin aceptar» con la opción «Aceptar primero», y el diálogo de duplicados solo ofrece «conservar ambos»
 
 ### Requirement: Remitente declarado y solicitudes borradas
-El nombre del remitente SHALL mostrarse como «declarado por el remitente». Borrar una solicitud con archivos pendientes MUST dar `409 request_pending`. La borrada MUST quedar anotada en el llavero para no usarla aunque el servidor la devuelva.
+El nombre del remitente SHALL mostrarse como «declarado por el remitente». Borrar una solicitud con archivos pendientes MUST dar `409 request_pending`. La borrada MUST quedar anotada en el llavero para no usarla aunque el servidor la devuelva, en la misma lista y con el mismo límite que los enlaces revocados; si no cabe, MUST rechazarse antes de cerrarla.
 
 #### Scenario: Solicitud resucitada
 - **WHEN** el servidor vuelve a servir una solicitud que alicia borró

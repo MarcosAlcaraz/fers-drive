@@ -7,6 +7,7 @@ import {
   type OwnerFileRequest,
   type OwnerLink,
   type SyncNode,
+  fromBase64Url,
   toBase64Url,
 } from '@fers-drive/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +104,7 @@ vi.mock('../crypto/instance', () => ({
 }));
 
 const { DriveStore } = await import('./store');
+const { GONE_MAX } = await import('./keyring');
 
 const b64 = (s: string) => toBase64Url(new TextEncoder().encode(s));
 
@@ -351,6 +353,66 @@ describe('DriveStore: solicitudes y enlaces frente a un servidor malicioso', () 
     expect(rotateSubtree).toHaveBeenCalled();
     expect(rotateSubtree.mock.calls[0]![0].excludeLinkIds).toContain('L1');
     await expect(store.linkUrl(link)).rejects.toMatchObject({ code: 'stale_key' });
+  });
+
+  describe('lista de revocados llena', () => {
+    const link = (id: string): OwnerLink => ({
+      id,
+      nodeId: 'mia',
+      keyEpoch: 0,
+      ownerCopy: b64('copy'),
+      hasPassword: false,
+      expiresAt: null,
+      maxDownloads: null,
+      downloadCount: 0,
+      createdAt: '',
+    });
+    const full = Array.from({ length: GONE_MAX }, (_, i) => `x${i}`);
+    const gone = () =>
+      (
+        JSON.parse(new TextDecoder().decode(fromBase64Url(prefs.encPrefs!))) as {
+          p: { gone: string[]; rotations: object };
+        }
+      ).p;
+
+    it('no se olvida ninguno que proteja: la operación se rechaza sin cambiar nada', async () => {
+      const store = setup([]);
+      seedPrefs(full);
+      await store.sync();
+      const before = prefs.encPrefs;
+      await expect(store.revokeLink(link('L1'))).rejects.toMatchObject({ code: 'gone_full' });
+      await expect(store.deleteRequest('R1')).rejects.toMatchObject({ code: 'gone_full' });
+      expect(prefs.encPrefs).toBe(before);
+      expect(calls.filter((c) => !c.startsWith('GET '))).toEqual([]);
+    });
+
+    it('sale antes lo que ya no abre nada: su carpeta tiene otras claves o no existe', async () => {
+      const store = setup([]);
+      seedPrefs(full);
+      await store.sync();
+      // «mia» consta con la epoch 3: una copia de la 3 aún abriría; una de la 2, no.
+      store.epochMarks.raiseNode('mia', 3);
+      store.epochMarks.rememberGone('x5', 'mia', 3);
+      store.epochMarks.rememberGone('x7', 'mia', 2);
+      store.epochMarks.rememberGone('x9', 'borrada', 0);
+      await store.revokeLink(link('L1')).catch(() => undefined);
+      expect(gone().gone).toEqual([...full.filter((x) => x !== 'x7'), 'L1']);
+      await store.revokeLink(link('L2')).catch(() => undefined);
+      expect(gone().gone).toEqual([...full.filter((x) => x !== 'x7' && x !== 'x9'), 'L1', 'L2']);
+      await expect(store.revokeLink(link('L3'))).rejects.toMatchObject({ code: 'gone_full' });
+    });
+
+    it('al borrar una solicitud queda anotado de qué carpeta y epoch era', async () => {
+      const store = setup([]);
+      await store.sync();
+      vi.spyOn(store, 'closeRequest').mockResolvedValue();
+      await store.deleteRequest('R1');
+      expect(store.epochMarks.goneMarks().get('R1')).toEqual({ node: 'mia', epoch: 0 });
+      // Otra pestaña (o la siguiente visita) también lo sabe.
+      const other = new DriveStore();
+      await other.sync();
+      expect(other.epochMarks.goneMarks().get('R1')).toEqual({ node: 'mia', epoch: 0 });
+    });
   });
 
   it('A1 (cliente): con adopt saboteado, nada se cifra ni se envía con la NK sellada', async () => {

@@ -11,12 +11,21 @@
  */
 
 const PREFIX = 'fd.epochs.';
+const GONE_PREFIX = 'fd.gone.';
+/** Tope de lo quitado que se recuerda (el de `gone` en el llavero). */
+const MAX_GONE = 5000;
 /** Tope de entradas (las de epoch 0 no se guardan: no protegen nada). */
 const MAX_ENTRIES = 200_000;
 
 interface Stored {
   n: Record<string, number>;
   g: Record<string, number>;
+}
+
+/** De qué carpeta y epoch era un enlace o una solicitud que se quitó desde aquí. */
+interface GoneMark {
+  node: string;
+  epoch: number;
 }
 
 function storage(): Storage | null {
@@ -46,10 +55,28 @@ function clean(value: unknown): Record<string, number> {
   return out;
 }
 
+function readGone(ns: string): Map<string, GoneMark> {
+  const out = new Map<string, GoneMark>();
+  try {
+    const v = JSON.parse(storage()?.getItem(GONE_PREFIX + ns) ?? '{}') as Record<string, unknown>;
+    for (const [id, m] of Object.entries(v ?? {})) {
+      const { node, epoch } = (m ?? {}) as Partial<GoneMark>;
+      if (typeof node === 'string' && Number.isSafeInteger(epoch) && epoch! >= 0) {
+        out.set(id, { node, epoch: epoch! });
+      }
+    }
+  } catch {
+    // Dañado o sin almacenamiento: lo que no conste sigue protegido en el llavero.
+  }
+  return out;
+}
+
 export class EpochMarks {
   private ns: string | null = null;
   private nodes = new Map<string, number>();
   private grants = new Map<string, number>();
+  /** Lo quitado en esta sesión (por si no hay almacenamiento). */
+  private gone = new Map<string, GoneMark>();
   private dirty = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -60,6 +87,7 @@ export class EpochMarks {
       this.ns = ns;
       this.nodes = new Map();
       this.grants = new Map();
+      this.gone = new Map();
     }
     const stored = read(ns);
     for (const [k, e] of Object.entries(stored.n)) this.raise(this.nodes, k, e, false);
@@ -80,6 +108,33 @@ export class EpochMarks {
 
   raiseGrant(id: string, epoch: number): void {
     this.raise(this.grants, id, epoch, true);
+  }
+
+  /**
+   * Se quitó desde aquí un enlace o una solicitud de `node`. Su copia va atada a `epoch`: con una
+   * mayor ya no abre. El llavero solo guarda los ids, así que esto queda en este navegador.
+   */
+  rememberGone(id: string, node: string, epoch: number): void {
+    this.gone.set(id, { node, epoch });
+    const s = storage();
+    if (!this.ns || !s) return;
+    const all = readGone(this.ns);
+    all.delete(id);
+    all.set(id, { node, epoch });
+    for (const old of all.keys()) {
+      if (all.size <= MAX_GONE) break;
+      all.delete(old);
+    }
+    try {
+      s.setItem(GONE_PREFIX + this.ns, JSON.stringify(Object.fromEntries(all)));
+    } catch {
+      // Lleno o sin permiso: en memoria durante la sesión.
+    }
+  }
+
+  /** Lo quitado desde este navegador (también en otras pestañas), por id. */
+  goneMarks(): Map<string, GoneMark> {
+    return new Map([...(this.ns ? readGone(this.ns) : []), ...this.gone]);
   }
 
   /** Olvida las de nodos purgados y grants abandonados por decisión del usuario. */
@@ -142,6 +197,8 @@ export function forgetRollbackReferences(): void {
   const s = storage();
   if (!s) return;
   for (const key of Object.keys(s)) {
-    if (key.startsWith(PREFIX) || key.startsWith('fd.prefsCounter.')) s.removeItem(key);
+    if ([PREFIX, GONE_PREFIX, 'fd.prefsCounter.'].some((p) => key.startsWith(p))) {
+      s.removeItem(key);
+    }
   }
 }
