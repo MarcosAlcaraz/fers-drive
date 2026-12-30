@@ -529,9 +529,12 @@ class SharingTest : WriteTestBase() {
         val r = request(e)
         val id = s.receive(r, "x.pdf")
         s.editKeyring { intend(a, "revoke") }
-        act(e) { deleteRequest(e.sheet().requests.single().request) }
+        drive.before = { if (it.startsWith("DELETE")) FakeServer.error(403, "forbidden") else null }
+        assertNotNull(act(e) { deleteRequest(e.sheet().requests.single().request) })
         pass(5)
         assertEquals(1, s.rotations)
+        // La rotación no la borró por su cuenta: si el borrado no llega a hacerse, sigue siendo una más.
+        assertTrue(r in s.requests && r.toString() !in s.prefs.gone)
         e.pull()
         pass(5)
         assertEquals("x.pdf", drive.nameOf(id))
