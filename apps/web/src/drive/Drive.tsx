@@ -94,7 +94,7 @@ import { driveSession } from './session';
 import { Thumb } from '../previews/Thumb';
 import { isTextField, shortcutFor } from './shortcuts';
 import { DEFAULT_SORT, type SortKey, type SortSpec, nextSort, sortItems } from './sort';
-import type { DriveStore } from './store';
+import type { DriveStore, DroppedGrant } from './store';
 import { Menu, type MenuAnchor, type MenuEntry, ToastHost, useToasts } from './ui';
 
 /** Resultados que se muestran como mucho (la lista es virtual; el contador dice el total). */
@@ -293,6 +293,23 @@ function Explorer({
   const rotationsChecked = useRef(false);
   /** Intenciones de rotar sobre algo que el servidor ya no muestra (Media 1): hasta descartarlas. */
   const [missingRotations, setMissingRotations] = useState<string[]>([]);
+  /** Baja 3: qué accesos no se mantuvieron al rotar y por qué. */
+  const notifyDropped = useCallback(
+    (dropped: DroppedGrant[]) => {
+      if (dropped.length === 0) return;
+      push({
+        message: t('share.toast.droppedPending', {
+          count: dropped.length,
+          list: dropped
+            .map((d) => `${d.username} (${t(`share.dropReason.${d.reason}`)})`)
+            .join('; '),
+        }),
+        kind: 'error',
+      });
+    },
+    [push, t],
+  );
+  useEffect(() => store.onDropped(notifyDropped), [store, notifyDropped]);
   const load = useCallback(() => {
     store.sync().then(
       () => {
@@ -306,18 +323,7 @@ function Explorer({
             async ({ done, unconfirmed, missing, failed, dropped }) => {
               setMissingRotations(missing);
               if (done > 0) push({ message: t('share.toast.rotatedPending', { count: done }) });
-              // Baja 3: qué accesos no se mantuvieron y por qué.
-              if (dropped.length > 0) {
-                push({
-                  message: t('share.toast.droppedPending', {
-                    count: dropped.length,
-                    list: dropped
-                      .map((d) => `${d.username} (${t(`share.dropReason.${d.reason}`)})`)
-                      .join('; '),
-                  }),
-                  kind: 'error',
-                });
-              }
+              notifyDropped(dropped);
               // Baja 4: un fallo no corta las demás; se resumen todos.
               if (failed.length > 0) {
                 const names = await Promise.all(failed.map((f) => store.name(f.id)));
@@ -354,7 +360,7 @@ function Explorer({
       },
       (e: unknown) => setLoadError(errorMessage(e)),
     );
-  }, [store, manager, bump, errorMessage, push, t]);
+  }, [store, manager, bump, errorMessage, notifyDropped, push, t]);
   useEffect(() => {
     load();
     // Solo al montar (o cambiar de usuario).

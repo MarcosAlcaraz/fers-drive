@@ -6,6 +6,7 @@
 import { type PublicIdentity, type SyncNode, toBase64Url } from '@fers-drive/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as apiModule from '../api';
+import type { UnreadableItem } from './store';
 
 const routes = new Map<string, unknown>();
 /** Respuestas a POST por ruta exacta (por defecto `{}`). */
@@ -498,16 +499,17 @@ describe('DriveStore y un servidor malicioso', () => {
       ],
       undecryptable: { nodes: ['rota'], versions: ['v1'], names: [] },
     });
-    await expect(store.rotate('mia')).rejects.toMatchObject({
-      code: 'rotation_blocked',
-      undecryptable: { count: 2 },
-    });
+    const accepted = await blocked(store);
+    expect(accepted).toEqual([
+      { ...unnamed, id: 'rota', path: [null], apart: true },
+      { ...unnamed, id: 'arch', path: [null], apart: true },
+    ]);
     expect(calls).not.toContain('POST /api/nodes/mia/rotation');
     posts.set('/api/nodes/mia/rotation', () => {
       applied([node('r', null)], [{ id: 'mia', parentId: 'r', keyEpoch: 1 }]);
       return { quarantined: 2, dropped: 1 };
     });
-    const r = await store.rotate('mia', { quarantine: true });
+    const r = await store.rotate('mia', { accepted });
     const body = bodies.get('/api/nodes/mia/rotation') as {
       nodes: { id: string }[];
       quarantine: { id: string; wrappedKey?: string }[];
@@ -526,6 +528,222 @@ describe('DriveStore y un servidor malicioso', () => {
     ]);
   });
 });
+
+describe('DriveStore: lo que una rotación no renueva o cambia', () => {
+  beforeEach(() => setup());
+
+  const plan = (ids: string[], grantee?: PublicIdentity) => ({
+    rootId: 'mia',
+    parentId: 'r',
+    nodes: ids.map((id) => ({
+      id,
+      parentId: id === 'mia' ? 'r' : 'mia',
+      keyEpoch: 0,
+      wrappedKey: wk(id),
+      encMeta: 'AA',
+    })),
+    versions: [],
+    shares: grantee
+      ? [
+          {
+            id: 's1',
+            nodeId: 'mia',
+            role: 'editor',
+            keyEpoch: 0,
+            granteeKeyVersion: 1,
+            sealedKey: 'AA',
+            signature: 'AA',
+            grantee,
+          },
+        ]
+      : [],
+  });
+
+  it('una clave de firma cambiada, con la de cifrado igual, no recibe la clave nueva', async () => {
+    const store = setup();
+    await store.sync();
+    await store.keyring.pin(alicia, 'fp-alicia', true);
+    routes.set('/api/nodes/mia/rotation', plan(['mia'], { ...alicia, pkSign: 'DDDD' }));
+    // Como el worker: lo excluido sale descartado y lo demás se vuelve a sellar.
+    rotateSubtree.mockImplementation((args: { excludeShareIds: string[] }) => {
+      const out = args.excludeShareIds.includes('s1');
+      return {
+        ...rotated([{ id: 'mia', parentId: 'r', keyEpoch: 0 }]),
+        shares: out
+          ? []
+          : [{ id: 's1', sealedKey: new Uint8Array([1]), signature: new Uint8Array([2]) }],
+        dropped: out ? [{ id: 's1', reason: 'revoked' }] : [],
+      };
+    });
+    posts.set('/api/nodes/mia/rotation', () => {
+      applied([node('r', null)], [{ id: 'mia', parentId: 'r', keyEpoch: 1 }]);
+      return { quarantined: 0, dropped: 1 };
+    });
+    const r = await store.rotate('mia');
+    expect(bodies.get('/api/nodes/mia/rotation')).toMatchObject({
+      shares: [],
+      dropShares: ['s1'],
+    });
+    expect(r.dropped).toEqual([
+      { shareId: 's1', reason: 'identity', username: 'alicia', nodeId: 'mia' },
+    ]);
+  });
+
+  /** «mia» compartida con alicia, que ya no tiene la clave de firma fijada, y el servidor al rotar. */
+  async function lost(store: InstanceType<typeof DriveStore>) {
+    await store.sync();
+    await store.keyring.pin(alicia, 'fp-alicia', true);
+    routes.set('/api/nodes/mia/rotation', plan(['mia'], { ...alicia, pkSign: 'DDDD' }));
+    rotateSubtree.mockResolvedValue({
+      ...rotated([{ id: 'mia', parentId: 'r', keyEpoch: 0 }]),
+      dropped: [{ id: 's1', reason: 'revoked' }],
+    });
+    posts.set('/api/nodes/mia/rotation', () => {
+      applied([node('r', null)], [{ id: 'mia', parentId: 'r', keyEpoch: 1 }]);
+      return { quarantined: 0, dropped: 1 };
+    });
+    await store.keyring.recordIntent('mia', 'move');
+  }
+  const gone = [{ shareId: 's1', reason: 'identity', username: 'alicia', nodeId: 'mia' }];
+
+  it('una rotación implícita al escribir también avisa de quién perdió el acceso', async () => {
+    const store = setup();
+    const onDropped = vi.fn();
+    store.onDropped(onDropped);
+    await lost(store);
+    await store.ensureWritable('mia');
+    expect(onDropped.mock.calls).toEqual([[gone]]);
+  });
+
+  it('mover algo compartido avisa de quién perdió su acceso', async () => {
+    const store = setup();
+    await lost(store);
+    await store.keyring.clearIntents(['mia']);
+    await store.keyring.recordGrants({ s0: { nodeId: 'r', granteeId: 'beto' } });
+    routes.set('/api/sync', {
+      nodes: [node('r', null), node('mia', 'r'), node('otra', null)],
+      tombstones: [],
+      nextSince: 2,
+      hasMore: false,
+    });
+    await store.sync();
+    posts.set('PATCH /api/nodes/mia', () => {
+      applied(
+        [node('r', null), node('otra', null)],
+        [{ id: 'mia', parentId: 'otra', keyEpoch: 0 }],
+      );
+      const moved = plan(['mia'], { ...alicia, pkSign: 'DDDD' });
+      moved.parentId = 'otra';
+      moved.nodes[0]!.parentId = 'otra';
+      moved.nodes[0]!.wrappedKey = toBase64Url(new TextEncoder().encode('mia@0'));
+      routes.set('/api/nodes/mia/rotation', moved);
+    });
+    posts.set('/api/nodes/mia/rotation', () => {
+      applied(
+        [node('r', null), node('otra', null)],
+        [{ id: 'mia', parentId: 'otra', keyEpoch: 1 }],
+      );
+      return { quarantined: 0, dropped: 1 };
+    });
+    rotateSubtree.mockResolvedValue({
+      ...rotated([{ id: 'mia', parentId: 'otra', keyEpoch: 0 }]),
+      dropped: [{ id: 's1', reason: 'revoked' }],
+    });
+    vi.spyOn(store, 'key').mockResolvedValue('nk' as never);
+    await store.move('mia', 'otra');
+    // Quien empieza a escuchar después también se entera.
+    const onDropped = vi.fn();
+    store.onDropped(onDropped);
+    expect(onDropped.mock.calls).toEqual([[gone]]);
+  });
+
+  it('si la comprobación falla con la rotación ya aplicada, se avisa igual', async () => {
+    const store = setup();
+    const onDropped = vi.fn();
+    store.onDropped(onDropped);
+    await lost(store);
+    posts.set('/api/nodes/mia/rotation', () => ({ quarantined: 0, dropped: 1 }));
+    await expect(store.rotate('mia')).rejects.toMatchObject({ code: 'rotation_unverified' });
+    expect(onDropped.mock.calls).toEqual([[gone]]);
+  });
+
+  it('un nombre ilegible se confirma antes de cambiarlo, y solo vale para esa lista', async () => {
+    const store = setup();
+    routes.set('/api/sync', {
+      nodes: [node('r', null), node('mia', 'r'), node('a', 'mia'), node('b', 'mia')],
+      tombstones: [],
+      nextSince: 1,
+      hasMore: false,
+    });
+    await store.sync();
+    const names: Record<string, string> = { mia: 'Proyecto', a: 'Fotos' };
+    vi.spyOn(store, 'name').mockImplementation(async (id) => names[id] ?? null);
+    routes.set('/api/nodes/mia/rotation', plan(['mia', 'a', 'b']));
+    const out = (bad: string[]) => ({
+      ...rotated([
+        { id: 'mia', parentId: 'r', keyEpoch: 0 },
+        { id: 'a', parentId: 'mia', keyEpoch: 0 },
+        { id: 'b', parentId: 'mia', keyEpoch: 0 },
+      ]),
+      undecryptable: {
+        nodes: [],
+        versions: [],
+        names: bad.map((id) => ({ id, name: `recuperado-${id}` })),
+      },
+    });
+    rotateSubtree.mockResolvedValue(out(['b']));
+    const accepted = await blocked(store);
+    expect(accepted).toEqual([{ ...unnamed, id: 'b', path: ['Proyecto'], rename: 'recuperado-b' }]);
+    // El mismo elemento con otra ruta o con otro nombre provisional no es lo que se enseñó.
+    names.mia = 'Otro proyecto';
+    expect((await blocked(store, accepted))[0]!.path).toEqual(['Otro proyecto']);
+    names.mia = 'Proyecto';
+    await blocked(store, [{ ...accepted[0]!, rename: 'otro' }]);
+    await blocked(store, [{ ...accepted[0]!, name: 'otro' }]);
+    // Entre medias deja de leerse otro: lo aceptado no lo cubre.
+    rotateSubtree.mockResolvedValue(out(['a', 'b']));
+    const again = await blocked(store, accepted);
+    expect(again.map((u) => [u.id, u.name])).toEqual([
+      ['a', 'Fotos'],
+      ['b', null],
+    ]);
+    expect(calls).not.toContain('POST /api/nodes/mia/rotation');
+    posts.set('/api/nodes/mia/rotation', () => {
+      applied(
+        [node('r', null)],
+        [
+          { id: 'mia', parentId: 'r', keyEpoch: 1 },
+          { id: 'a', parentId: 'mia', keyEpoch: 1 },
+          { id: 'b', parentId: 'mia', keyEpoch: 1 },
+        ],
+      );
+      return { quarantined: 0, dropped: 0 };
+    });
+    await store.rotate('mia', { accepted: again });
+    const body = bodies.get('/api/nodes/mia/rotation') as {
+      nodes: { id: string }[];
+      quarantine: unknown[];
+    };
+    expect(body.nodes.map((n) => n.id)).toEqual(['mia', 'a', 'b']);
+    expect(body.quarantine).toEqual([]);
+  });
+});
+
+/** Lo ilegible de prueba, sin más datos. */
+const unnamed = { name: null, folder: true, apart: false, inside: [] as string[], rename: null };
+
+/** Rota «mia» y devuelve lo que la detiene. */
+async function blocked(
+  store: InstanceType<typeof DriveStore>,
+  accepted?: UnreadableItem[],
+): Promise<UnreadableItem[]> {
+  const error = await store.rotate('mia', { accepted }).then(
+    () => null,
+    (e: unknown) => e as { code: string; unreadable: UnreadableItem[] },
+  );
+  expect(error?.code).toBe('rotation_blocked');
+  return error!.unreadable;
+}
 
 /** Salida de `rotateSubtree` que rota `list` (sobre nuevo = [epoch+1, n]). */
 function rotated(list: { id: string; parentId: string; keyEpoch: number }[]) {
