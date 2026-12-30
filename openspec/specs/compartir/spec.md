@@ -133,6 +133,13 @@ Un editor SHALL poder mover un nodo solo si existe una raíz de grant de editor 
 - **WHEN** beto (lector) copia un archivo de «Proyecto» a su unidad
 - **THEN** se crea una copia de beto, cobrada a su cuota, con una NK nueva
 
+### Requirement: Comprobar la firma antes de cambiar un rol
+Antes de firmar un cambio de rol, el cliente del dueño MUST comprobar que el sobre que sirve el servidor lleva su propia firma con el rol anterior y la epoch vigente del nodo.
+
+#### Scenario: Sobre sustituido por el servidor
+- **WHEN** el servidor entrega a alicia, al cambiar el rol de beto, un sobre que ella no firmó
+- **THEN** su navegador no firma nada y avisa de una posible manipulación
+
 ### Requirement: Cambiar rol y quitar acceso
 El dueño SHALL poder cambiar el rol de un grant con una firma nueva sobre el mismo sobre, sin rotar. También SHALL poder quitar un grant. Al quitarlo, si el destinatario no conserva acceso por otro grant, el servidor MUST registrar una rotación pendiente. Un destinatario SHALL poder dejar un grant recibido sin rotación. Quitar o bajar el rol MUST cancelar las subidas en curso del destinatario que dejan de poder escribirse.
 
