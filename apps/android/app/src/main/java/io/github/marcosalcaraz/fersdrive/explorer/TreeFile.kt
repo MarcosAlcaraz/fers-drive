@@ -61,6 +61,8 @@ class Snapshot(
             out.writeLong(n.cipherBytes)
             out.writeLong(n.updatedAt)
             out.writeLong(n.changeSeq)
+            out.writeLong(n.trashedAt)
+            out.writeLong(n.createdAt)
             name?.let { short(utf8(it)) }
         }
         out.writeInt(grants.size)
@@ -81,7 +83,7 @@ class Snapshot(
     }
 
     companion object {
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         /** null si no es de esta versión de la app o no está entera. */
         fun decode(data: ByteArray): Snapshot? = try {
@@ -90,10 +92,13 @@ class Snapshot(
             fun optional() = if (input.readBoolean()) id() else null
             fun short() = ByteArray(input.readUnsignedShort()).also(input::readFully)
             fun count(max: Int) = input.readInt().also { require(it in 0..max) }
-            require(input.readByte().toInt() == VERSION)
+            val version = input.readByte().toInt()
+            require(version in 1..VERSION)
             val user = id()
             val root = id()
-            val since = input.readLong()
+            // La 1 no llevaba fechas: se enseña igual, y se pide todo otra vez para tenerlas.
+            val since = input.readLong().let { if (version == 1) 0 else it }
+            fun date() = if (version == 1) 0 else input.readLong()
             val nodes = List(count(DriveTree.MAX_NODES)) {
                 val nodeId = id()
                 val parent = optional()
@@ -101,7 +106,7 @@ class Snapshot(
                 val node = DriveNode(
                     nodeId, parent, flags and 1 != 0, short(), short(), WrapKind.entries[input.readByte().toInt()], input.readLong(),
                     optional(), input.readLong(), flags and 2 != 0, flags and 4 != 0, flags and 8 != 0, input.readLong(), input.readLong(),
-                    flags and 16 != 0,
+                    flags and 16 != 0, date(), date(),
                 )
                 node to if (flags and 32 != 0) String(short(), Charsets.UTF_8) else null
             }

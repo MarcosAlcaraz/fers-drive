@@ -329,4 +329,61 @@ class CopyTest : WriteTestBase() {
         settle()
         assertEquals(setOf("secreto mio.txt", "secreto de ana.txt"), find(e).toSet())
     }
+
+    /** La misma copia como la guardaba la versión anterior de la app: sin fechas. */
+    private fun v1(v2: ByteArray): ByteArray {
+        val b = java.nio.ByteBuffer.wrap(v2)
+        val out = java.io.ByteArrayOutputStream()
+        fun keep(n: Int) = ByteArray(n).also {
+            b.get(it)
+            out.write(it)
+        }
+        fun optional() = if (keep(1)[0].toInt() != 0) keep(16) else null
+        fun short() = keep(2).let { keep((it[0].toInt() and 0xff shl 8) or (it[1].toInt() and 0xff)) }
+        assertEquals(2, b.get().toInt())
+        out.write(1)
+        keep(16 + 16 + 8)
+        repeat(java.nio.ByteBuffer.wrap(keep(4)).int) {
+            keep(16)
+            optional()
+            val flags = keep(1)[0].toInt()
+            short()
+            short()
+            keep(1 + 8)
+            optional()
+            keep(8 * 3)
+            b.position(b.position() + 16)
+            if (flags and 32 != 0) short()
+        }
+        keep(b.remaining())
+        return out.toByteArray()
+    }
+
+    @Test fun `la copia de la version anterior se consulta sin red y al volver trae las fechas`() = runTest {
+        val f = drive.file(Ids.root, "a.txt")
+        val x = drive.file(Ids.root, "tirado.txt")
+        drive.touch(f).put("createdAt", "2025-12-01T00:00:00Z")
+        drive.touch(x).put("trashedAt", drive.trashedAt)
+        opened().close()
+        settle()
+        val old = v1(host.tree!!)
+        host.tree = old
+        val e = reopened()
+        assertEquals(listOf("a.txt"), e.names())
+        e.openSection(Section.TRASH)
+        settle()
+        assertEquals(listOf("tirado.txt"), e.names())
+        assertNull(e.ui.value.rows.single().trashedAt)
+        assertTrue("no se pierde hasta tener otra", host.tree!!.contentEquals(old))
+        drive.offline = false
+        e.refresh()
+        settle()
+        assertTrue(e.ui.value.rows.single().trashedAt != null)
+        e.close()
+        settle()
+        val s = Snapshot.decode(host.tree!!)!!
+        assertEquals(2, host.tree!![0].toInt())
+        assertTrue(s.since > 0 && s.nodes.single { it.first.id == f }.first.createdAt > 0)
+        assertNull(Snapshot.decode(old.copyOf().also { it[0] = 3 }))
+    }
 }

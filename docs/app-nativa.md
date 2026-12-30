@@ -19,7 +19,7 @@ Coste asumido: dos interfaces que mantener, una APK nueva por cada cambio visual
 | **1. Cifrado, inicio de sesión y desbloqueo** | 1a, 1b y 1c (abajo) | Todo lo demás |
 | **2. Explorador** | 2a, 2b y 2c (abajo): carpetas, subidas, descargas y búsqueda, el uso diario | Vista previa, compartir, papelera, versiones, ajustes, administración |
 | **3. Vista previa** | Fotos, vídeo, PDF y texto (hecha; falta probarla en teléfonos) | Compartir, papelera, versiones, ajustes, administración |
-| **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera, versiones y ajustes (con el cambio de contraseña) | Administración |
+| **4. Compartir y gestión** | Compartir con usuarios, enlaces, solicitudes de archivos, papelera y versiones (4a, hecha; falta probarla en teléfonos) y ajustes (con el cambio de contraseña) | Administración |
 | **5. Administración** | Panel de administración | Solo la comprobación de Turnstile |
 | **6. Extras** | Sin conexión y copia automática de fotos | Solo la comprobación de Turnstile |
 
@@ -53,7 +53,7 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 | **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves (p. ej. mover algo fuera de una carpeta compartida) se hace en la web |
 | **2c** (hecha; falta probarla en teléfonos) | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
 
-Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir, versiones, papelera y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
+Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
 
 ### 3. Vista previa (hecha; falta probarla en teléfonos)
 
