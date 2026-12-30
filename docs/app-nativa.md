@@ -50,15 +50,21 @@ Paquete `crypto` de la app, equivalente a `packages/crypto`: mismos formatos, mi
 | Entrega | Contenido |
 | --- | --- |
 | **2a** (hecha; falta probarla en teléfonos) | Desbloqueo nativo, sincronización del árbol propio, nombres descifrados, recorrer «Mi unidad», descargar, abrir con y enviar a otra app |
-| **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves (p. ej. mover algo fuera de una carpeta compartida) se hace en la web |
+| **2b** (hecha; falta probarla en teléfonos) | Crear, renombrar, mover, mandar a la papelera, destacar, copiar, selección múltiple y subidas, también en segundo plano (con ellas, el servicio en primer plano para descargas largas). Lo que exige cambiar claves llegó con la 4b |
 | **2c** (hecha; falta probarla en teléfonos) | Compartido conmigo, búsqueda, recientes, destacados, miniaturas y caché cifrada del árbol; pasa a ser la pantalla por defecto |
 
-Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador: aceptar a quien comparte y lo recibido por solicitudes, compartir, versiones, papelera y cambios de claves. Cómo funciona: [android.md](android.md#explorador-nativo).
+Desde 2c es la pantalla por defecto, también al actualizar, salvo para quien lo hubiera apagado; se apaga en Ajustes → «Explorador nativo» y entonces todo va por la web, como antes. Lo que aún no es nativo se abre en la web, en su sitio, y atrás vuelve al explorador. Cómo funciona: [android.md](android.md#explorador-nativo).
 
 ### 3. Vista previa (hecha; falta probarla en teléfonos)
 
 - Fotos, vídeo, audio, PDF y texto en un visor propio, con paso de uno a otro y las acciones del explorador. Lo demás enseña una ficha con «Abrir con…» y «Ver en la web».
 - Las imágenes y los PDF se decodifican en un proceso aislado; el vídeo, con Media3 y los códecs del teléfono. Cómo funciona: [android.md](android.md#visor-nativo).
+
+### 4b. Compartir y rotar claves (hecho; falta probarlo en teléfonos)
+
+- Compartir con personas, enlaces públicos y solicitudes de archivos en un diálogo propio; aceptar a quien comparte y lo recibido.
+- Rotación de claves nativa, que se retoma tras un corte y convive con la web. Cómo funciona: [android.md](android.md#compartir-y-rotar-claves).
+- Las importaciones desde USB siguen en la web hasta la fase 5.
 
 ## Decisiones
 
@@ -87,4 +93,4 @@ La comprobación contra robots de Cloudflare solo funciona dentro de una página
 
 ## Pendiente del cifrado para fases posteriores
 
-Se añade cuando lo necesite su pantalla: contenido de miniaturas y vistas previas (fase 2 o 3; la derivación de su clave ya está), aceptar archivos recibidos y rotación de claves (fase 4), y aceptar importaciones desde USB (fase 5; abrir su clave sellada ya está).
+Se añade cuando lo necesite su pantalla: contenido de miniaturas y vistas previas (fase 2 o 3; la derivación de su clave ya está), y aceptar importaciones desde USB (fase 5; abrir su clave sellada ya está).
