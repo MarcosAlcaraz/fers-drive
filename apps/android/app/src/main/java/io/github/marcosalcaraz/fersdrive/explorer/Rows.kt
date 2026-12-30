@@ -80,6 +80,8 @@ class Row(
     internal val path: Any?,
     /** Se puede compartir: es mío y está aceptado. */
     val canShare: Boolean = false,
+    /** Llegó por una solicitud y aún no se ha aceptado. */
+    val received: Boolean = false,
 ) {
     /** De qué son sus metadatos exactos: nodo, camino de claves y versión. */
     val metaKey: MetaKey? = if (path != null && version != null) MetaKey(path, version) else null

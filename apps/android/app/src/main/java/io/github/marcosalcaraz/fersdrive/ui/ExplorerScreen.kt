@@ -151,7 +151,8 @@ internal class Actions(val controller: AppController, val accountId: String, val
     fun webChange(item: Id?) = if (item == null) webFolder() else web("${folderPath()}#select=$item")
 
     fun open(row: FileRow) = when {
-        // Recibido sin aceptar: solo la web tiene cómo abrirlo.
+        row.received -> explorer.people.accept(row.id)
+        // Importado sin aceptar: solo la web tiene cómo abrirlo.
         row.name == NodeName.Sealed -> webItem(row, select = true)
         row.trashed -> webItem(row, select = true)
         row.folder -> explorer.openFolder(row.id)
@@ -845,6 +846,7 @@ internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean
                 if (row.foreign) item(R.drawable.ic_copy, R.string.explorer_copy_to_mine) { actions.copyToMine(listOf(row)) }
             }
             if (readable && synced && row.canShare) item(R.drawable.ic_share_2, R.string.sharing_action) { actions.share(row) }
+            if (synced && row.received) item(R.drawable.ic_inbox, R.string.requests_accept) { actions.explorer.people.accept(row.id) }
             if (!synced) Unit
             else if (row.starred) item(R.drawable.ic_star_off, R.string.explorer_unstar) { actions.explorer.changes.star(listOf(row.id), false) }
             else item(R.drawable.ic_star, R.string.explorer_star) { actions.explorer.changes.star(listOf(row.id), true) }

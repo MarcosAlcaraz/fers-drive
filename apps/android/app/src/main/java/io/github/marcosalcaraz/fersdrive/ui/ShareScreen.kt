@@ -72,7 +72,13 @@ import io.github.marcosalcaraz.fersdrive.explorer.DroppedGrant
 import io.github.marcosalcaraz.fersdrive.explorer.Identified
 import io.github.marcosalcaraz.fersdrive.explorer.LINK_MAX_DOWNLOADS
 import io.github.marcosalcaraz.fersdrive.explorer.OwnerLink
+import io.github.marcosalcaraz.fersdrive.explorer.OwnerRequest
 import io.github.marcosalcaraz.fersdrive.explorer.PersonUi
+import io.github.marcosalcaraz.fersdrive.explorer.REQUEST_MAX_BYTES
+import io.github.marcosalcaraz.fersdrive.explorer.REQUEST_MAX_FILES
+import io.github.marcosalcaraz.fersdrive.explorer.REQUEST_MIN_BYTES
+import io.github.marcosalcaraz.fersdrive.explorer.RequestOptions
+import io.github.marcosalcaraz.fersdrive.explorer.RequestUi
 import io.github.marcosalcaraz.fersdrive.explorer.Secret
 import io.github.marcosalcaraz.fersdrive.explorer.ShareDone
 import io.github.marcosalcaraz.fersdrive.explorer.ShareNote
@@ -88,6 +94,7 @@ import java.time.Instant
 /** Como la web. */
 private const val MAX_USERNAME = 32
 private const val MAX_PASSWORD = 256
+private const val MAX_TITLE = 200
 private const val NOTE_MS = 10_000L
 private const val STRANGERS = 5
 
@@ -123,6 +130,7 @@ internal fun ShareScreen(actions: Actions) {
                         Add(actions, ui)
                         People(actions, ui) { confirm = it }
                         Links(actions, ui, { editing = it }) { confirm = it }
+                        if (ui.folder) Requests(actions, ui) { confirm = it }
                     } else if (ui.busy == null) TextButton(onClick = people::reload) { Text(stringResource(R.string.retry)) }
                 }
             }
@@ -175,6 +183,7 @@ private fun doneText(d: ShareDone): String? = when (d.task) {
     ShareTask.LINK -> stringResource(R.string.links_created)
     ShareTask.LINK_EDIT -> stringResource(R.string.links_updated)
     ShareTask.LINK_REVOKE -> stringResource(R.string.links_revoked)
+    ShareTask.REQUEST -> stringResource(R.string.requests_created)
     else -> null
 }
 
@@ -567,6 +576,85 @@ private fun EditLink(l: OwnerLink, onClose: () -> Unit, onDone: (To<Secret?>?, T
     )
 }
 
+// --- Solicitudes ---------------------------------------------------------------------------
+
+@Composable
+private fun Requests(actions: Actions, ui: ShareUi, ask: (Confirm) -> Unit) {
+    val people = actions.explorer.people
+    val dates = rememberDates()
+    HorizontalDivider()
+    Heading(R.string.requests_title, R.drawable.ic_inbox)
+    Hint(stringResource(R.string.requests_hint))
+    if (ui.received > 0) Hint(pluralStringResource(R.plurals.requests_pending, ui.received, ui.received))
+    for (r in ui.requests) key(r.request.id) { RequestRow(actions, ui, r, ask) }
+    var title by remember(ui.id) { mutableStateOf("") }
+    var days by remember(ui.id) { mutableStateOf(7) }
+    var files by remember(ui.id) { mutableStateOf("20") }
+    var mb by remember(ui.id) { mutableStateOf("1000") }
+    var askName by remember(ui.id) { mutableStateOf(true) }
+    LaunchedEffect(ui.done) { if (ui.done?.task == ShareTask.REQUEST) title = "" }
+    val maxFiles = files.toLongOrNull()?.takeIf { it in 1..REQUEST_MAX_FILES }
+    val maxBytes = mb.toLongOrNull()?.times(1_000_000)?.takeIf { it in REQUEST_MIN_BYTES..REQUEST_MAX_BYTES }
+    OutlinedTextField(
+        value = title,
+        onValueChange = { title = it.take(MAX_TITLE) },
+        label = { Text(stringResource(R.string.requests_name)) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Field(R.string.links_expiry) {
+        Choice(stringResource(R.string.links_expiry), listOf(1, 7, 30, 90).map { it to days(it) }, days) { days = it }
+    }
+    NumberField(stringResource(R.string.requests_max_files), files, maxFiles != null) { files = it }
+    NumberField(stringResource(R.string.requests_max_size, dates.bytes(maxBytes ?: 0)), mb, maxBytes != null) { mb = it }
+    Check(R.string.requests_ask_name, askName) { askName = it }
+    Button(
+        onClick = { people.createRequest(RequestOptions(title.trim(), askName, inDays(days)!!, maxFiles!!, maxBytes!!)) },
+        enabled = ui.busy == null && title.isNotBlank() && maxFiles != null && maxBytes != null,
+    ) { Text(stringResource(R.string.requests_create)) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RequestRow(actions: Actions, ui: ShareUi, item: RequestUi, ask: (Confirm) -> Unit) {
+    val people = actions.explorer.people
+    val r = item.request
+    val dates = rememberDates()
+    val state = r.state(Instant.now())
+    val open = state == OwnerRequest.State.OPEN
+    val free = ui.busy == null
+    val url = ui.urls[r.id]
+    Alert {
+        Text(item.title ?: stringResource(R.string.explorer_unreadable), style = MaterialTheme.typography.titleSmall)
+        Text(
+            listOf(
+                stringResource(
+                    when (state) {
+                        OwnerRequest.State.OPEN -> R.string.requests_open
+                        OwnerRequest.State.CLOSED -> R.string.requests_closed
+                        OwnerRequest.State.EXPIRED -> R.string.requests_expired
+                    },
+                ),
+                stringResource(R.string.requests_received, r.usedFiles, r.maxFiles),
+                stringResource(R.string.requests_until, dates.format(r.expiresAt.toEpochMilli())),
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (url != null && open) Url(actions, url)
+        val close = Confirm(
+            stringResource(R.string.requests_confirm_close), stringResource(R.string.requests_confirm_close_text), stringResource(R.string.requests_close),
+        ) { people.closeRequest(r) }
+        val delete = Confirm(
+            stringResource(R.string.requests_confirm_delete), stringResource(R.string.requests_confirm_delete_text), stringResource(R.string.requests_delete),
+        ) { people.deleteRequest(r) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (open && url == null) TextButton(onClick = { people.showRequest(r) }, enabled = free) { Text(stringResource(R.string.links_show)) }
+            if (open) TextButton(onClick = { ask(close) }, enabled = free) { Text(stringResource(R.string.requests_close)) }
+            TextButton(onClick = { ask(delete) }, enabled = free) { Text(stringResource(R.string.requests_delete), color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
 // --- Avisos fuera del diálogo --------------------------------------------------------------
 
 /** Quien comparte conmigo y está sin aceptar, con su huella: lo que se acepta es lo que se lee aquí. */
@@ -643,7 +731,8 @@ private fun noteText(n: ShareNote): String = when {
     n.running -> stringResource(R.string.explorer_change_running)
     n.error != null -> listOfNotNull(n.name, workError(n.error)).joinToString(": ")
     n.task == ShareTask.LEAVE -> stringResource(R.string.sharing_left)
-    else -> stringResource(R.string.sharing_accepted, n.name.orEmpty())
+    n.task == ShareTask.OWNER -> stringResource(R.string.sharing_accepted, n.name.orEmpty())
+    else -> stringResource(R.string.requests_accepted)
 }
 
 @Composable

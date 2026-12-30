@@ -1104,6 +1104,7 @@ class Explorer(
                 sortKey = text?.let(host::sortKey),
                 path = t.pathOf(n),
                 canShare = !n.foreign && n.parent != null && !n.trashed && n.wrapKind == WrapKind.PARENT,
+                received = !n.foreign && n.wrapKind == WrapKind.SEALED_REQUEST,
             )
         }
     }

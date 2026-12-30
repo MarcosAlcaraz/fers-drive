@@ -30,7 +30,7 @@ class Stranger(val owner: Owner, val trust: Identified) {
     val fingerprint = owner.fingerprint
 }
 
-enum class ShareTask { LOAD, FIND, ADD, ROLE, REMOVE, ROTATE, VERIFY, LINK, LINK_SHOW, LINK_EDIT, LINK_REVOKE, LEAVE, OWNER }
+enum class ShareTask { LOAD, FIND, ADD, ROLE, REMOVE, ROTATE, VERIFY, LINK, LINK_SHOW, LINK_EDIT, LINK_REVOKE, REQUEST, REQUEST_SHOW, REQUEST_CLOSE, REQUEST_DELETE, LEAVE, OWNER, RECEIVED }
 
 /** Alguien con acceso, y qué se sabe de sus claves. */
 class PersonUi(val share: OutShare, val trust: Identified) {
@@ -41,6 +41,8 @@ class PersonUi(val share: OutShare, val trust: Identified) {
 class Candidate(val who: Owner, val trust: Identified) {
     val fingerprint = who.fingerprint
 }
+
+class RequestUi(val request: OwnerRequest, val title: String?)
 
 /** Lo último que salió bien. */
 class ShareDone(val task: ShareTask, val name: String? = null, val quarantined: Int = 0)
@@ -58,8 +60,11 @@ data class ShareUi(
     val inherited: List<OutShare> = emptyList(),
     val candidate: Candidate? = null,
     val links: List<OwnerLink> = emptyList(),
-    /** Direcciones que se han pedido ver, por enlace. */
+    val requests: List<RequestUi> = emptyList(),
+    /** Direcciones que se han pedido ver, por enlace o solicitud. */
     val urls: Map<Id, Secret> = emptyMap(),
+    /** Recibidos en esta carpeta y sin aceptar. */
+    val received: Int = 0,
     val rotationPending: Boolean = false,
     /** Lo ilegible que impide cambiar las claves mientras no se aparte. */
     val blocked: Set<Id> = emptySet(),
@@ -72,7 +77,7 @@ data class ShareUi(
 class ShareNote(val task: ShareTask, val name: String?, val running: Boolean, val error: String? = null)
 
 /**
- * Compartir en la pantalla: el diálogo y los avisos de rotaciones a medias. Vive
+ * Compartir en la pantalla: el diálogo, los avisos de rotaciones a medias y lo recibido por solicitudes. Vive
  * con el explorador, así que sobrevive a la actividad; lo secreto solo está mientras se ve el diálogo. Desde
  * el hilo principal.
  */
@@ -152,16 +157,19 @@ internal class Sharing(
     }
 
     private suspend fun reload(s: Session) {
+        val folder = _ui.value?.folder == true
         val shares = io { link.api.shares(s.id) }
         val links = io { link.api.links(s.id) }
+        val requests = if (folder) io { link.api.requests() }.filter { it.folder == s.id } else emptyList()
         if (shares.direct.any { it.node != s.id } || links.any { it.node != s.id }) throw LoginError("bad_response")
-        val (people, mine) = work {
-            shares.direct.map { PersonUi(it, floors.check(it.grantee)) } to (s.id in floors.intents)
+        val titles = requests.map { RequestUi(it, ops.titleOf(it)) }
+        val (people, mine, received) = work {
+            Triple(shares.direct.map { PersonUi(it, floors.check(it.grantee)) }, s.id in floors.intents, received().count { it.parent == s.id })
         }
-        val here = links.map { it.id }
+        val here = links.map { it.id } + requests.map { it.id }
         set(s) {
             copy(
-                loaded = true, people = people, inherited = shares.inherited, links = links,
+                loaded = true, people = people, inherited = shares.inherited, links = links, requests = titles, received = received,
                 rotationPending = shares.rotationPending || mine, urls = urls.filterKeys { it in here },
             )
         }
@@ -254,6 +262,28 @@ internal class Sharing(
         ShareDone(ShareTask.LINK_REVOKE)
     }
 
+    fun createRequest(o: RequestOptions) = act(ShareTask.REQUEST) { s ->
+        val (id, url) = ops.createRequest(s.id, o)
+        set(s) { copy(urls = urls + (id to url)) }
+        ShareDone(ShareTask.REQUEST)
+    }
+
+    fun showRequest(r: OwnerRequest) = act(ShareTask.REQUEST_SHOW) { s ->
+        val url = ops.requestUrl(r)
+        set(s) { copy(urls = urls + (r.id to url)) }
+        null
+    }
+
+    fun closeRequest(r: OwnerRequest) = act(ShareTask.REQUEST_CLOSE) {
+        ops.closeRequest(r)
+        null
+    }
+
+    fun deleteRequest(r: OwnerRequest) = act(ShareTask.REQUEST_DELETE) {
+        ops.deleteRequest(r)
+        null
+    }
+
     // --- Sin diálogo -----------------------------------------------------------------------
 
     private val _note = MutableStateFlow<ShareNote?>(null)
@@ -285,6 +315,13 @@ internal class Sharing(
 
     fun acceptOwner(s: Stranger) = aside(ShareTask.OWNER, s.owner.username) { ops.acceptOwner(s.owner, s.trust.previous) }
 
+    /** «Aceptar primero»: uno recibido por una solicitud. */
+    fun accept(id: Id) = aside(ShareTask.RECEIVED, null) {
+        link.freshen(force = true)
+        refused.remove(id)
+        ops.adopt(id, io { link.api.requests() })
+    }
+
     // --- Tras sincronizar ------------------------------------------------------------------
 
     private val _pending = MutableStateFlow(PendingUi())
@@ -295,12 +332,16 @@ internal class Sharing(
     private var asked = false
     private var resuming: Job? = null
 
-    /** Tras cada sincronización: retoma lo que anotó cualquiera de mis dispositivos. */
+    /** Recibidos que no se pudieron aceptar, tal como estaban. */
+    private val refused = HashMap<Id, Long>()
+
+    /** Tras cada sincronización: retoma lo que anotó cualquiera de mis dispositivos y acepta lo recibido. */
     fun synced() {
         if (resuming?.isActive == true) return
         resuming = scope.launch {
             try {
                 resume()
+                receive()
             } catch (e: Exception) {
                 // Sin red, en la próxima.
                 if (link.errorOf(e).status == 401) link.lost()
@@ -326,6 +367,26 @@ internal class Sharing(
     private suspend fun named(id: Id) = work {
         val n = node(id)
         Named(id, if (n == null) NodeName.Unreadable else decryptNames(listOf(n)).let { peekName(n) }, n?.folder == true)
+    }
+
+    private suspend fun receive() {
+        val waiting = work {
+            val gone = floors.prefs.gone
+            if (!floors.fresh) emptyList() else received().filter { refused[it.id] != it.changeSeq && it.wrapRef?.toString() !in gone }
+        }
+        if (waiting.isEmpty()) return
+        val known = io { link.api.requests() }
+        for (n in waiting) {
+            // De uno en uno: entre medias caben los cambios del usuario.
+            try {
+                changes.exclusive { ops.adopt(n.id, known) }
+            } catch (e: Exception) {
+                val error = link.errorOf(e)
+                if (error.status == 401) throw e
+                if (uncertain(e)) return
+                if (error.code !in AGAIN) refused[n.id] = n.changeSeq
+            }
+        }
     }
 
     fun dismissPending() {
@@ -354,5 +415,8 @@ internal class Sharing(
     private companion object {
         /** `usernameSchema` de la web. */
         val USERNAME = Regex("^[a-z0-9][a-z0-9._-]{2,31}$")
+
+        /** Se arreglan solos, sin que cambie el archivo. */
+        val AGAIN = setOf("rotation_pending", "rotation_pending_owner", "stale_key", "keyring_stale", "too_many_requests", "rate_limited")
     }
 }

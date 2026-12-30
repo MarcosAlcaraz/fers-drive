@@ -6,7 +6,9 @@ import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Identity
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.crypto.KdfParams
+import io.github.marcosalcaraz.fersdrive.crypto.RequestFragment
 import io.github.marcosalcaraz.fersdrive.crypto.decodeFragment
+import io.github.marcosalcaraz.fersdrive.crypto.decryptRequestTitle
 import io.github.marcosalcaraz.fersdrive.crypto.deriveLinkKeys
 import io.github.marcosalcaraz.fersdrive.crypto.encodeFragment
 import io.github.marcosalcaraz.fersdrive.crypto.sealNodeKeyForUser
@@ -289,10 +291,13 @@ class SharingTest : WriteTestBase() {
         val url = e.sheet().urls.getValue(l.id)
         assertNull(act(e) { editLink(l, To(Secret("otra-clave-larga")), null, null) })
         assertNull(act(e) { showLink(e.sheet().links.single()) })
+        assertNull(act(e) { createRequest(RequestOptions("Título secreto", true, Instant.now().plusSeconds(9999), 5, 1_000_000)) })
+        val req = e.sheet().urls.getValue(e.sheet().requests.single().request.id)
         val all = (seen + s.bodies).joinToString("\n")
-        for (x in listOf(fragment(url), password, "otra-clave-larga")) assertFalse(x in all)
+        val secret = RequestFragment.decode(fragment(req)).reqSecret
+        for (x in listOf(fragment(url), fragment(req), encodeB64Url(secret), password, "otra-clave-larga", "Título secreto")) assertFalse(x in all)
         // Ni en lo que acabaría en un registro.
-        for (x in listOf(url.toString(), e.sheet().toString())) assertFalse(fragment(url) in x)
+        for (x in listOf(url.toString(), e.sheet().toString())) assertFalse(fragment(url) in x || fragment(req) in x)
         // Al cerrar o bloquear, fuera.
         e.hide()
         assertNull(e.people.ui.value)
@@ -360,6 +365,122 @@ class SharingTest : WriteTestBase() {
         e.changes.move(listOf(file), Ids.root, "f.txt", null)
         pass(10)
         assertEquals(1L, drive.epochOf(file))
+    }
+
+    // --- Solicitudes -----------------------------------------------------------------------
+
+    private fun TestScope.request(e: Explorer): Id {
+        assertNull(act(e) { createRequest(RequestOptions("Facturas", true, Instant.now().plusSeconds(99999), 5, 1_000_000)) })
+        return e.sheet().requests.last().request.id
+    }
+
+    @Test fun `lo recibido por una solicitud se acepta con una clave nueva`() = runTest {
+        val e = shared()
+        val r = request(e)
+        assertEquals("Facturas", e.sheet().requests.single().title)
+        val url = e.sheet().urls.getValue(r)
+        assertTrue(url.value.startsWith("https://drive.test/r/$r#"))
+        // Quien la abre lee el título con el fragmento.
+        val f = RequestFragment.decode(fragment(url))
+        assertEquals("Facturas", with(drive) { decryptRequestTitle(f.reqSecret, r, s.requests.getValue(r).bytes("encTitle")) })
+        val id = s.receive(r, "factura.pdf", "Ana", ByteArray(9) { 3 })
+        val old = drive.nk.getValue(id)
+        e.pull()
+        pass(5)
+        assertEquals("parent", drive.nodes.getValue(id).getString("wrapKind"))
+        assertFalse(old.contentEquals(drive.nk.getValue(id)))
+        assertEquals("factura.pdf", drive.nameOf(id))
+        assertArrayEquals(ByteArray(9) { 3 }, drive.contentOf(id))
+        e.openFolder(a)
+        pass(1)
+        assertEquals(setOf("f.txt", "factura.pdf"), e.names().toSet())
+    }
+
+    @Test fun `un si con otra clave no se da por aceptado`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val id = s.receive(r, "x.pdf")
+        drive.before = { if (it == "POST /api/nodes/$id/adopt") FakeServer.ok(drive.nodes.getValue(id).toString()) else null }
+        e.people.accept(id)
+        pass(5)
+        assertEquals("adopt_unverified", e.people.note.value?.error)
+        assertEquals("sealed_request", drive.nodes.getValue(id).getString("wrapKind"))
+    }
+
+    @Test fun `una aceptacion cuya respuesta se pierde vale si llego`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val id = s.receive(r, "x.pdf")
+        drive.lose = { it == "POST /api/nodes/$id/adopt" }
+        e.people.accept(id)
+        pass(5)
+        assertNull(e.people.note.value?.error)
+        assertEquals("x.pdf", drive.nameOf(id))
+    }
+
+    @Test fun `no se acepta nada de otra carpeta, de una solicitud borrada ni con una rotacion pendiente`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val b = drive.folder(Ids.root, "B")
+        val moved = s.receive(r, "movido.pdf").also { drive.nodes.getValue(it).put("parentId", b.toString()) }
+        val fine = s.receive(r, "bien.pdf")
+        drive.pending = setOf(a)
+        e.people.accept(moved)
+        pass(5)
+        assertEquals("request_pending", e.people.note.value?.error)
+        e.people.accept(fine)
+        pass(5)
+        assertEquals("rotation_pending_owner", e.people.note.value?.error)
+        drive.pending = emptySet()
+        s.editKeyring { addGone(r) }
+        e.people.accept(fine)
+        pass(5)
+        assertEquals("forbidden", e.people.note.value?.error)
+        for (id in listOf(moved, fine)) assertEquals("sealed_request", drive.nodes.getValue(id).getString("wrapKind"))
+    }
+
+    @Test fun `borrar una solicitud acepta antes lo recibido`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val id = s.receive(r, "x.pdf")
+        assertNull(act(e) { deleteRequest(e.sheet().requests.single().request) })
+        assertEquals("x.pdf", drive.nameOf(id))
+        assertTrue(s.requests.isEmpty() && e.sheet().requests.isEmpty())
+        assertTrue(r.toString() in s.prefs.gone)
+    }
+
+    @Test fun `una solicitud con algo sin aceptar no se borra ni se olvida`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val id = s.receive(r, "x.pdf")
+        var hide = true
+        drive.before = {
+            // Llega otro justo entre aceptar y borrar.
+            if (it == "DELETE /api/requests/$r" && hide) {
+                hide = false
+                s.receive(r, "tarde.pdf")
+            }
+            null
+        }
+        assertEquals("request_pending", act(e) { deleteRequest(e.sheet().requests.single().request) })
+        assertFalse(r.toString() in s.prefs.gone)
+        e.pull()
+        pass(5)
+        assertEquals(setOf("f.txt", "x.pdf", "tarde.pdf"), drive.childrenOf(a).map(drive::nameOf).toSet())
+        assertNotNull(id)
+    }
+
+    @Test fun `rotar conserva la solicitud y lo recibido`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val fragment = fragment(e.sheet().urls.getValue(r))
+        assertNull(act(e) { rotate() })
+        assertNull(act(e) { showRequest(e.sheet().requests.single().request) })
+        assertEquals(fragment, fragment(e.sheet().urls.getValue(r)))
+        val id = s.receive(r, "x.pdf")
+        e.pull()
+        pass(5)
+        assertEquals("x.pdf", drive.nameOf(id))
     }
 
     // --- Aceptar y salir -------------------------------------------------------------------

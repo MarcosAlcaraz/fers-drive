@@ -1,25 +1,40 @@
 package io.github.marcosalcaraz.fersdrive.explorer
 
+import io.github.marcosalcaraz.fersdrive.crypto.BoxKeyPair
+import io.github.marcosalcaraz.fersdrive.crypto.CryptoError
 import io.github.marcosalcaraz.fersdrive.crypto.Grant
 import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.KEY_BYTES
 import io.github.marcosalcaraz.fersdrive.crypto.KdfParams
 import io.github.marcosalcaraz.fersdrive.crypto.LinkOwnerCopy
+import io.github.marcosalcaraz.fersdrive.crypto.RequestFragment
+import io.github.marcosalcaraz.fersdrive.crypto.RotationNode
+import io.github.marcosalcaraz.fersdrive.crypto.RotationVersion
+import io.github.marcosalcaraz.fersdrive.crypto.decryptRequestTitle
 import io.github.marcosalcaraz.fersdrive.crypto.deriveLinkKeys
 import io.github.marcosalcaraz.fersdrive.crypto.encodeFragment
+import io.github.marcosalcaraz.fersdrive.crypto.encryptRequestTitle
 import io.github.marcosalcaraz.fersdrive.crypto.memzero
 import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
+import io.github.marcosalcaraz.fersdrive.crypto.rekeySealedFile
+import io.github.marcosalcaraz.fersdrive.crypto.requestAuth
+import io.github.marcosalcaraz.fersdrive.crypto.requestFragmentSecret
 import io.github.marcosalcaraz.fersdrive.crypto.sealNodeKeyForUser
 import io.github.marcosalcaraz.fersdrive.crypto.signGrant
 import io.github.marcosalcaraz.fersdrive.crypto.signPublicKeyFromSeed
 import io.github.marcosalcaraz.fersdrive.crypto.unwrapLinkOwnerCopy
+import io.github.marcosalcaraz.fersdrive.crypto.unwrapRequestOwnerKey
 import io.github.marcosalcaraz.fersdrive.crypto.verifyGrant
 import io.github.marcosalcaraz.fersdrive.crypto.wrapLinkNodeKey
 import io.github.marcosalcaraz.fersdrive.crypto.wrapLinkOwnerCopy
+import io.github.marcosalcaraz.fersdrive.crypto.wrapRequestOwnerKey
 import io.github.marcosalcaraz.fersdrive.login.LoginError
+import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 
 /** Una dirección con la clave en su fragmento, o una contraseña: nunca se escribe sola en un registro. */
@@ -27,8 +42,11 @@ class Secret(val value: String) {
     override fun toString() = "Secret"
 }
 
+/** Lo que se pide de una solicitud nueva. */
+class RequestOptions(val title: String, val askName: Boolean, val expiresAt: Instant, val maxFiles: Long, val maxBytes: Long)
+
 /**
- * Compartir con personas y enlaces públicos, como en `apps/web/src/drive/store.ts`.
+ * Compartir con personas, enlaces públicos y solicitudes de archivos, como en `apps/web/src/drive/store.ts`.
  * Quien pierde el acceso queda anotado en el llavero antes de quitárselo, y quien lo gana, antes de dárselo:
  * lo que se corte lo termina una rotación. Desde el hilo principal y con el turno de los cambios
  * (`Changes.exclusive`). [origin] es el del servidor que añadió el usuario, no lo que diga una respuesta.
@@ -301,4 +319,152 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
 
     /** Lo borra, no vuelve a usarse aunque el servidor lo traiga, y cambia las claves: quien tuvo la dirección las conocía. */
     suspend fun revokeLink(l: OwnerLink): Rotated = revoke(l.node, l.id, forever = true) { link.api.removeLink(l.id) }
+
+    // --- Solicitudes -----------------------------------------------------------------------
+
+    /** La clave privada de una solicitud mía no borrada aquí, y de las claves vigentes de su carpeta. */
+    private fun <T> DriveTree.requestKey(r: OwnerRequest, block: (BoxKeyPair) -> T): T {
+        if (r.id.toString() in floors.prefs.gone) throw TreeError("forbidden")
+        val pair = useKey(r.folder) { _, n ->
+            if (n.foreign || !n.folder || n.epoch != r.epoch) throw TreeError("stale_key")
+            useAccount { mk, _ -> unwrapRequestOwnerKey(mk, r.ownerKey, r.id, r.folder, n.epoch, r.pkReq) }
+        }
+        try {
+            return block(pair)
+        } finally {
+            memzero(pair.secretKey)
+        }
+    }
+
+    /** null si no se puede leer. */
+    suspend fun titleOf(r: OwnerRequest): String? = work {
+        try {
+            requestKey(r) { pair ->
+                val secret = requestFragmentSecret(pair.secretKey)
+                try {
+                    decryptRequestTitle(secret, r.id, r.encTitle)
+                } finally {
+                    memzero(secret)
+                }
+            }
+        } catch (_: CryptoError) {
+            null
+        } catch (_: TreeError) {
+            null
+        }
+    }
+
+    suspend fun requestUrl(r: OwnerRequest): Secret {
+        link.freshen()
+        return work { requestKey(r) { pair -> requestUrl(r.id, pair) } }
+    }
+
+    private fun requestUrl(id: Id, pair: BoxKeyPair): Secret {
+        val secret = requestFragmentSecret(pair.secretKey)
+        try {
+            return url('r', id, RequestFragment(pair.publicKey, secret).encode())
+        } finally {
+            memzero(secret)
+        }
+    }
+
+    suspend fun createRequest(folder: Id, o: RequestOptions): Pair<Id, Secret> {
+        ready(folder)
+        val id = Id.random()
+        val pair = BoxKeyPair.generate()
+        try {
+            val new = work {
+                assertSharable(folder)
+                useKey(folder) { _, n ->
+                    if (!n.folder) throw TreeError("forbidden")
+                    val secret = requestFragmentSecret(pair.secretKey)
+                    try {
+                        useAccount { mk, _ ->
+                            NewRequest(
+                                id, folder, n.epoch, pair.publicKey, wrapRequestOwnerKey(mk, pair.secretKey, id, folder, n.epoch),
+                                encryptRequestTitle(secret, id, o.title), requestAuth(secret),
+                            )
+                        }
+                    } finally {
+                        memzero(secret)
+                    }
+                }
+            }
+            try {
+                io { link.api.createRequest(new, o.askName, o.expiresAt, o.maxFiles, o.maxBytes) }
+            } catch (e: Exception) {
+                if (!uncertain(e) || io { link.api.requests() }.none { it.id == id }) throw e
+            }
+            return id to requestUrl(id, pair)
+        } finally {
+            memzero(pair.secretKey)
+        }
+    }
+
+    suspend fun closeRequest(r: OwnerRequest) = io { link.api.closeRequest(r.id) }
+
+    /** La cierra, acepta lo que falte (después ya no se podría abrir) y la borra. */
+    suspend fun deleteRequest(r: OwnerRequest) {
+        io { link.api.closeRequest(r.id) }
+        link.freshen(force = true)
+        for (n in work { received() }) if (n.wrapRef == r.id) adopt(n.id, listOf(r))
+        link.resync()
+        if (work { received().any { it.wrapRef == r.id } }) throw TreeError("request_pending")
+        keyring.update { addGone(r.id) }
+        try {
+            io { link.api.removeRequest(r.id) }
+        } catch (e: LoginError) {
+            if (e.status == 404) return
+            // Aún tenía algo: sin esto, ya no se podría aceptar.
+            if (e.code == "request_pending") keyring.update { dropGone(r.id) }
+            throw e
+        }
+    }
+
+    /**
+     * Acepta un archivo recibido como una rotación suya: la clave la eligió quien lo envió, así que se cambia
+     * por una nueva. Solo un archivo suelto con una versión, de una solicitud mía de esa misma carpeta, y con
+     * la carpeta al día; lo demás se queda como está.
+     */
+    suspend fun adopt(id: Id, known: List<OwnerRequest>) {
+        val n = work { node(id) } ?: throw LoginError("not_found")
+        if (n.foreign || n.wrapKind != WrapKind.SEALED_REQUEST) return
+        val parent = n.parent ?: throw TreeError("request_pending")
+        val r = known.firstOrNull { it.id == n.wrapRef && it.folder == parent } ?: throw TreeError("request_pending")
+        rotations.ensureWritable(parent)
+        val versions = io { link.api.versions(id) }
+        val (body, out) = work {
+            val now = node(id)
+            // Cambió mientras tanto: la próxima vez.
+            if (now == null || !now.sameKeyPath(n) || now.folder || hasChildren(id) || versions.size != 1) throw TreeError("request_pending")
+            if (now.epoch < floors.floor(id)) throw TreeError("key_rollback")
+            assertWritable(parent)
+            useKey(parent) { parentNk, folder ->
+                requestKey(r) { pair ->
+                    val sealed = RotationNode(id, parent, now.epoch, now.wrappedKey, now.encMeta, now.wrapKind, now.wrapRef)
+                    val out = rekeySealedFile(pair, r.id, sealed, parentNk, versions.map { RotationVersion(it.id, id, it.wrappedCvk) })
+                    JSONObject().put("keyEpoch", now.epoch).put("parentKeyEpoch", folder.epoch)
+                        .put("wrappedKey", encodeB64Url(out.wrappedKey)).put("encMeta", encodeB64Url(out.encMeta))
+                        .put("versions", JSONArray(out.versions.map { JSONObject().put("id", it.id.toString()).put("wrappedCvk", encodeB64Url(it.wrappedCvk)) })) to out
+                }
+            }
+        }
+        fun landed(a: DriveNode?) = a != null && a.id == id && a.parent == parent && a.wrapKind == WrapKind.PARENT && a.epoch == out.keyEpoch &&
+            a.wrappedKey.contentEquals(out.wrappedKey) && a.encMeta.contentEquals(out.encMeta)
+        val answer = try {
+            io { link.api.adopt(id, body) }
+        } catch (e: Exception) {
+            if (!uncertain(e)) throw e
+            link.resync()
+            if (!work { landed(node(id)) }) throw e
+            return
+        }
+        // Un sí con otra cosa no vale: podría seguir sirviendo la clave que eligió otro.
+        if (!landed(answer)) {
+            link.resync()
+            throw TreeError("adopt_unverified")
+        }
+        work { upsert(answer) }
+        link.changed()
+    }
 }
