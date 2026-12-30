@@ -72,6 +72,9 @@ interface ExplorerHost {
     /** El servidor ya no acepta la sesión con la que se abrió. */
     fun sessionLost()
 
+    /** El servidor de la cuenta, tal como se añadió; nunca lo que diga una respuesta. */
+    val origin: String
+
     /** «Copia de …» en el idioma de la app; desde cualquier hilo. */
     fun copyName(name: String): String
 
@@ -298,7 +301,7 @@ class Explorer(
     private val keyring = Keyring(link)
     internal val rotations: Rotations = Rotations(link, keyring)
     internal val changes: Changes = Changes(link, rotations, scope, host::copyName)
-    internal val people: Sharing = Sharing(link, ShareOps(link, keyring, rotations), rotations, changes, scope)
+    internal val people: Sharing = Sharing(link, ShareOps(link, keyring, rotations, host.origin), rotations, changes, scope)
     internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
     private val _viewer = MutableStateFlow<Viewer?>(null)
 

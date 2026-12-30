@@ -5,13 +5,18 @@ import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.Identity
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
+import io.github.marcosalcaraz.fersdrive.crypto.KdfParams
 import io.github.marcosalcaraz.fersdrive.crypto.decodeFragment
+import io.github.marcosalcaraz.fersdrive.crypto.deriveLinkKeys
 import io.github.marcosalcaraz.fersdrive.crypto.encodeFragment
 import io.github.marcosalcaraz.fersdrive.crypto.sealNodeKeyForUser
+import io.github.marcosalcaraz.fersdrive.crypto.unwrapLinkNodeKey
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 /** Compartir con personas, enlaces y solicitudes, con el servidor de `FakeSharing`. */
 class SharingTest : WriteTestBase() {
@@ -218,9 +224,10 @@ class SharingTest : WriteTestBase() {
             e.people.open(id, "x", false)
             pass(1)
             drive.before = { if (it.startsWith("POST")) error("no debía llegar") else null }
-            act(e) { rotate() }
+            act(e) { createLink("", null, null) }
             assertNotNull(e.sheet().error)
         }
+        assertTrue(s.links.isEmpty())
     }
 
     @Test fun `cerrar el dialogo no corta la rotacion y su fallo se dice`() = runTest {
@@ -236,6 +243,123 @@ class SharingTest : WriteTestBase() {
         assertEquals("too_large", e.people.note.value?.error)
         assertTrue(a in s.prefs.rotations)
         assertFalse(e.busy)
+    }
+
+    // --- Enlaces ---------------------------------------------------------------------------
+
+    private fun fragment(url: Secret) = url.value.substringAfter('#')
+
+    /** Lo que ve quien abre la dirección. */
+    private fun visit(url: Secret, password: String? = null) = with(drive) {
+        val id = Id.parse(url.value.substringAfter("/s/").substringBefore('#'))
+        val l = s.links.getValue(id)
+        val kdf = l.optJSONObject("password")?.let { KdfParams(it.getLong("memKiB"), it.getLong("iterations"), it.bytes("salt")) }
+        val keys = deriveLinkKeys(decodeFragment(fragment(url)), password, kdf)
+        if (encodeB64Url(keys.linkAuth) != l.getString("linkAuth")) null
+        else unwrapLinkNodeKey(keys.kLink, l.bytes("wrappedNk"), id, l.id("nodeId"))
+    }
+
+    @Test fun `un enlace abre la carpeta con su direccion y su contraseña`() = runTest {
+        val e = shared()
+        val until = Instant.parse("2030-01-01T00:00:00Z")
+        assertNull(act(e) { createLink("contraseña", until, 3) })
+        val l = e.sheet().links.single()
+        val url = e.sheet().urls.getValue(l.id)
+        assertTrue(url.value.startsWith("https://drive.test/s/${l.id}#"))
+        assertTrue(l.hasPassword)
+        assertEquals(until, l.expiresAt)
+        assertEquals(3L, l.maxDownloads)
+        assertArrayEquals(drive.nk.getValue(a), visit(url, "contraseña"))
+        // Tal como la escribiría otro sistema (NFD).
+        assertArrayEquals(drive.nk.getValue(a), visit(url, "contrasen\u0303a"))
+        assertNull(visit(url, "otra"))
+        assertEquals(KeyringPrefs.GrantRecord(a, "link:${l.id}"), s.prefs.grants[l.id])
+    }
+
+    @Test fun `ni el fragmento ni la contraseña salen del telefono`() = runTest {
+        val seen = ArrayList<String>()
+        drive.before = {
+            seen += it
+            null
+        }
+        val e = shared()
+        val password = "una-clave-larga"
+        assertNull(act(e) { createLink(password, null, null) })
+        val l = e.sheet().links.single()
+        val url = e.sheet().urls.getValue(l.id)
+        assertNull(act(e) { editLink(l, To(Secret("otra-clave-larga")), null, null) })
+        assertNull(act(e) { showLink(e.sheet().links.single()) })
+        val all = (seen + s.bodies).joinToString("\n")
+        for (x in listOf(fragment(url), password, "otra-clave-larga")) assertFalse(x in all)
+        // Ni en lo que acabaría en un registro.
+        for (x in listOf(url.toString(), e.sheet().toString())) assertFalse(fragment(url) in x)
+        // Al cerrar o bloquear, fuera.
+        e.hide()
+        assertNull(e.people.ui.value)
+    }
+
+    @Test fun `editar un enlace conserva su direccion y solo cambia lo pedido`() = runTest {
+        val e = shared()
+        val until = Instant.parse("2030-01-01T00:00:00Z")
+        assertNull(act(e) { createLink("", until, null) })
+        val l = e.sheet().links.single()
+        val url = e.sheet().urls.getValue(l.id)
+        assertNull(act(e) { editLink(l, null, null, To(9)) })
+        assertEquals(9L, e.sheet().links.single().maxDownloads)
+        assertEquals(until, e.sheet().links.single().expiresAt)
+        assertArrayEquals(drive.nk.getValue(a), visit(url))
+        assertNull(act(e) { editLink(e.sheet().links.single(), To(Secret("nueva")), To(null), null) })
+        assertNull(e.sheet().links.single().expiresAt)
+        assertArrayEquals(drive.nk.getValue(a), visit(url, "nueva"))
+        assertNull(act(e) { editLink(e.sheet().links.single(), To(null), null, null) })
+        assertFalse(e.sheet().links.single().hasPassword)
+        assertArrayEquals(drive.nk.getValue(a), visit(url))
+    }
+
+    @Test fun `revocar un enlace cambia las claves y no vuelve aunque el servidor lo traiga`() = runTest {
+        val e = shared()
+        share(e, "leo")
+        assertNull(act(e) { createLink("", null, null) })
+        val l = e.sheet().links.single()
+        val copy = JSONObject(s.links.getValue(l.id).toString())
+        assertNull(act(e) { revokeLink(l) })
+        assertEquals(1, s.rotations)
+        assertTrue(l.id.toString() in s.prefs.gone)
+        assertFalse(l.id in s.prefs.grants)
+        assertTrue(s.canRead(leo, file))
+        // Resucitado, incluso con la epoch de ahora: ni se enseña, ni se edita, ni se re-envuelve.
+        s.links[l.id] = copy.put("keyEpoch", 1)
+        assertNull(act(e) { reload() })
+        val back = e.sheet().links.single()
+        assertEquals("forbidden", act(e) { showLink(back) })
+        assertEquals("forbidden", act(e) { editLink(back, To(Secret("x")), null, null) })
+        assertNull(act(e) { rotate() })
+        assertTrue(s.links.isEmpty())
+    }
+
+    @Test fun `un enlace de unas claves anteriores no se enseña`() = runTest {
+        val e = shared()
+        assertNull(act(e) { createLink("", null, null) })
+        val l = e.sheet().links.single()
+        val copy = JSONObject(s.links.getValue(l.id).toString())
+        assertNull(act(e) { rotate() })
+        // Tras rotar sigue valiendo con la misma dirección.
+        val url = run {
+            assertNull(act(e) { showLink(e.sheet().links.single()) })
+            e.sheet().urls.getValue(l.id)
+        }
+        assertArrayEquals(drive.nk.getValue(a), visit(url))
+        s.links[l.id] = copy
+        assertNull(act(e) { reload() })
+        assertEquals("stale_key", act(e) { showLink(e.sheet().links.single()) })
+    }
+
+    @Test fun `sacar algo de una carpeta con enlace lo rota`() = runTest {
+        val e = shared()
+        assertNull(act(e) { createLink("", null, null) })
+        e.changes.move(listOf(file), Ids.root, "f.txt", null)
+        pass(10)
+        assertEquals(1L, drive.epochOf(file))
     }
 
     // --- Aceptar y salir -------------------------------------------------------------------

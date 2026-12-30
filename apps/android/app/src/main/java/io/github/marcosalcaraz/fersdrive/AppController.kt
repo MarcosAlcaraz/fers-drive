@@ -486,6 +486,9 @@ class AppController(val app: Application) {
         if (android.os.Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
     }
 
+    /** Un enlace, a la app que se elija. */
+    fun sendText(text: String) = launchChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), R.string.share_with)
+
     suspend fun sealKeys(account: Account, user: SignedIn): ByteArray? =
         withContext(vaultIo) { vault.seal(account.id, account.origin, user) }
 

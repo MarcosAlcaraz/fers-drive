@@ -650,6 +650,7 @@ class FakeSink(val mode: SaveMode, val name: String, val mime: String) : FileSin
 
 class FakeExplorerHost(private val drive: FakeDrive) : ExplorerHost {
     override var locked = false
+    override val origin = "https://drive.test"
     var stored: AccountKeys? = null
     var sealed: Triple<ByteArray, ByteArray, ByteArray>? = null
     var storedBytes: ByteArray? = null

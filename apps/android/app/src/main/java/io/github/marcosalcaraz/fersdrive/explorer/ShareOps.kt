@@ -3,21 +3,37 @@ package io.github.marcosalcaraz.fersdrive.explorer
 import io.github.marcosalcaraz.fersdrive.crypto.Grant
 import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.KEY_BYTES
+import io.github.marcosalcaraz.fersdrive.crypto.KdfParams
+import io.github.marcosalcaraz.fersdrive.crypto.LinkOwnerCopy
+import io.github.marcosalcaraz.fersdrive.crypto.deriveLinkKeys
+import io.github.marcosalcaraz.fersdrive.crypto.encodeFragment
+import io.github.marcosalcaraz.fersdrive.crypto.memzero
+import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.crypto.sealNodeKeyForUser
 import io.github.marcosalcaraz.fersdrive.crypto.signGrant
 import io.github.marcosalcaraz.fersdrive.crypto.signPublicKeyFromSeed
+import io.github.marcosalcaraz.fersdrive.crypto.unwrapLinkOwnerCopy
 import io.github.marcosalcaraz.fersdrive.crypto.verifyGrant
+import io.github.marcosalcaraz.fersdrive.crypto.wrapLinkNodeKey
+import io.github.marcosalcaraz.fersdrive.crypto.wrapLinkOwnerCopy
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.time.Instant
+
+/** Una dirección con la clave en su fragmento, o una contraseña: nunca se escribe sola en un registro. */
+class Secret(val value: String) {
+    override fun toString() = "Secret"
+}
 
 /**
- * Compartir con personas, como en `apps/web/src/drive/store.ts`.
+ * Compartir con personas y enlaces públicos, como en `apps/web/src/drive/store.ts`.
  * Quien pierde el acceso queda anotado en el llavero antes de quitárselo, y quien lo gana, antes de dárselo:
  * lo que se corte lo termina una rotación. Desde el hilo principal y con el turno de los cambios
- * (`Changes.exclusive`).
+ * (`Changes.exclusive`). [origin] es el del servidor que añadió el usuario, no lo que diga una respuesta.
  */
-internal class ShareOps(private val link: DriveLink, private val keyring: Keyring, private val rotations: Rotations) {
+internal class ShareOps(private val link: DriveLink, private val keyring: Keyring, private val rotations: Rotations, private val origin: String) {
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }
     private suspend fun <T> io(block: () -> T): T = withContext(link.io) { block() }
 
@@ -190,4 +206,99 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
     } catch (e: Exception) {
         if (link.errorOf(e).status == 401) throw e else Unit
     }
+
+    // --- Enlaces ---------------------------------------------------------------------------
+
+    private fun url(kind: Char, id: Id, fragment: String) = Secret("$origin/$kind/$id#$fragment")
+
+    /**
+     * Claves de un enlace para la NK de ahora, siempre de [secret], que borra quien llama. Argon2id va fuera
+     * del hilo del árbol.
+     */
+    private suspend fun credentials(node: Id, id: Id, secret: ByteArray, password: Secret?): LinkCredentials {
+        val kdf = if (password == null) null else KdfParams.new()
+        val keys = io { deriveLinkKeys(secret, password?.value, kdf) }
+        try {
+            return work {
+                assertSharable(node)
+                useKey(node) { nk, n ->
+                    useAccount { mk, _ ->
+                        LinkCredentials(
+                            n.epoch,
+                            wrapLinkNodeKey(keys.kLink, nk, id, node),
+                            wrapLinkOwnerCopy(mk, LinkOwnerCopy(secret, keys.kLink), id, node, n.epoch),
+                            keys.linkAuth.copyOf(),
+                            kdf,
+                        )
+                    }
+                }
+            }
+        } finally {
+            memzero(keys.kLink, keys.linkAuth)
+        }
+    }
+
+    /** Crea un enlace de solo lectura y da su dirección. */
+    suspend fun createLink(node: Id, password: Secret?, expiresAt: Instant?, maxDownloads: Long?): Pair<Id, Secret> {
+        ready(node)
+        val id = Id.random()
+        keyring.update { grants[id] = KeyringPrefs.GrantRecord(node, "link:$id") }
+        val secret = randomBytes(KEY_BYTES)
+        try {
+            giving(id, {
+                val c = credentials(node, id, secret, password)
+                io { link.api.createLink(node, id, c, expiresAt, maxDownloads) }
+                Unit
+            }) { if (io { link.api.links(node) }.any { it.id == id }) Unit else null }
+            val url = url('s', id, encodeFragment(secret))
+            settle()
+            return id to url
+        } finally {
+            memzero(secret)
+        }
+    }
+
+    /** El secreto de un enlace mío: no revocado aquí y de las claves vigentes. Quien lo recibe lo borra. */
+    private fun DriveTree.linkSecret(l: OwnerLink): ByteArray {
+        if (l.id.toString() in floors.prefs.gone) throw TreeError("forbidden")
+        // Pasa por los suelos: una carpeta revertida no vale para comparar.
+        return useKey(l.node) { _, n ->
+            if (n.foreign || n.epoch != l.epoch) throw TreeError("stale_key")
+            useAccount { mk, _ ->
+                val copy = unwrapLinkOwnerCopy(mk, l.ownerCopy, l.id, l.node, n.epoch)
+                memzero(copy.kLink)
+                copy.linkSecret
+            }
+        }
+    }
+
+    suspend fun linkUrl(l: OwnerLink): Secret {
+        link.freshen()
+        return work {
+            val secret = linkSecret(l)
+            try {
+                url('s', l.id, encodeFragment(secret))
+            } finally {
+                memzero(secret)
+            }
+        }
+    }
+
+    /** Lo que venga a null queda como estaba. La dirección no cambia. */
+    suspend fun updateLink(l: OwnerLink, password: To<Secret?>?, expiresAt: To<Instant?>?, maxDownloads: To<Long?>?) {
+        var credentials: LinkCredentials? = null
+        if (password != null) {
+            ready(l.node)
+            val secret = work { linkSecret(l) }
+            try {
+                credentials = credentials(l.node, l.id, secret, password.value)
+            } finally {
+                memzero(secret)
+            }
+        } else if (expiresAt == null && maxDownloads == null) return
+        io { link.api.updateLink(l.id, expiresAt, maxDownloads, credentials) }
+    }
+
+    /** Lo borra, no vuelve a usarse aunque el servidor lo traiga, y cambia las claves: quien tuvo la dirección las conocía. */
+    suspend fun revokeLink(l: OwnerLink): Rotated = revoke(l.node, l.id, forever = true) { link.api.removeLink(l.id) }
 }

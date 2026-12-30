@@ -345,6 +345,7 @@ class Explorers(private val controller: AppController, private val vault: KeyVau
             controller.onSaved(account.id, session, s.mode, s.uri ?: return, s.target.displayName, s.mime, s.target::abort)
         }
 
+        override val origin get() = account.origin
         override fun sessionLost() = controller.onExplorerSessionLost(account)
 
         override fun copyName(name: String) = controller.app.getString(R.string.explorer_copy_name, name)

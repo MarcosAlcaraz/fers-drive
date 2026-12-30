@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,6 +58,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -67,17 +70,24 @@ import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.explorer.Candidate
 import io.github.marcosalcaraz.fersdrive.explorer.DroppedGrant
 import io.github.marcosalcaraz.fersdrive.explorer.Identified
+import io.github.marcosalcaraz.fersdrive.explorer.LINK_MAX_DOWNLOADS
+import io.github.marcosalcaraz.fersdrive.explorer.OwnerLink
 import io.github.marcosalcaraz.fersdrive.explorer.PersonUi
+import io.github.marcosalcaraz.fersdrive.explorer.Secret
 import io.github.marcosalcaraz.fersdrive.explorer.ShareDone
 import io.github.marcosalcaraz.fersdrive.explorer.ShareNote
 import io.github.marcosalcaraz.fersdrive.explorer.ShareTask
 import io.github.marcosalcaraz.fersdrive.explorer.ShareUi
 import io.github.marcosalcaraz.fersdrive.explorer.Stranger
+import io.github.marcosalcaraz.fersdrive.explorer.To
 import io.github.marcosalcaraz.fersdrive.explorer.Trust
 import kotlinx.coroutines.delay
+import java.time.Duration
+import java.time.Instant
 
 /** Como la web. */
 private const val MAX_USERNAME = 32
+private const val MAX_PASSWORD = 256
 private const val NOTE_MS = 10_000L
 private const val STRANGERS = 5
 
@@ -88,6 +98,7 @@ internal fun ShareScreen(actions: Actions) {
     val state by people.ui.collectAsState()
     val ui = state ?: return
     var confirm by remember(ui.id) { mutableStateOf<Confirm?>(null) }
+    var editing by remember(ui.id) { mutableStateOf<OwnerLink?>(null) }
     Dialog(onDismissRequest = people::hide, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -111,6 +122,7 @@ internal fun ShareScreen(actions: Actions) {
                     if (ui.loaded) {
                         Add(actions, ui)
                         People(actions, ui) { confirm = it }
+                        Links(actions, ui, { editing = it }) { confirm = it }
                     } else if (ui.busy == null) TextButton(onClick = people::reload) { Text(stringResource(R.string.retry)) }
                 }
             }
@@ -129,6 +141,7 @@ internal fun ShareScreen(actions: Actions) {
                 dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) } },
             )
         }
+        editing?.let { l -> EditLink(l, { editing = null }) { password, until, max -> people.editLink(l, password, until, max) } }
     }
 }
 
@@ -139,7 +152,7 @@ private class Confirm(val title: String, val text: String, val action: String, v
 private fun Status(ui: ShareUi) {
     val error = ui.error
     val text = when {
-        ui.busy == ShareTask.REMOVE || ui.busy == ShareTask.ROTATE -> stringResource(R.string.sharing_rotating)
+        ui.busy == ShareTask.REMOVE || ui.busy == ShareTask.ROTATE || ui.busy == ShareTask.LINK_REVOKE -> stringResource(R.string.sharing_rotating)
         error != null -> workError(error)
         else -> ui.done?.let { doneText(it) }
     } ?: return
@@ -159,6 +172,9 @@ private fun doneText(d: ShareDone): String? = when (d.task) {
     ShareTask.ROTATE ->
         if (d.quarantined > 0) pluralStringResource(R.plurals.sharing_rotated_quarantined, d.quarantined, d.quarantined)
         else stringResource(R.string.sharing_rotated)
+    ShareTask.LINK -> stringResource(R.string.links_created)
+    ShareTask.LINK_EDIT -> stringResource(R.string.links_updated)
+    ShareTask.LINK_REVOKE -> stringResource(R.string.links_revoked)
     else -> null
 }
 
@@ -373,6 +389,182 @@ private fun PersonRow(actions: Actions, ui: ShareUi, p: PersonUi, ask: (Confirm)
             if (p.trust.trust == Trust.PINNED) Check(R.string.sharing_compared, p.trust.verified, free) { people.setVerified(p, it) }
         }
     }
+}
+
+// --- Enlaces -------------------------------------------------------------------------------
+
+/** La dirección, con la clave tras «#»: copiar la marca como secreto y enviar la da a la app que se elija. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Url(actions: Actions, url: Secret) = Column(Modifier.fillMaxWidth()) {
+    val label = stringResource(R.string.links_url)
+    Text(
+        url.value,
+        Modifier.fillMaxWidth().semantics { contentDescription = label },
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        fontFamily = FontFamily.Monospace,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { actions.controller.copySecret(url.value) }) { Text(stringResource(R.string.copy)) }
+        TextButton(onClick = { actions.controller.sendText(url.value) }) { Text(stringResource(R.string.links_send)) }
+    }
+}
+
+private fun inDays(days: Int): Instant? = if (days == 0) null else Instant.now().plus(Duration.ofDays(days.toLong())).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+
+@Composable
+private fun days(n: Int) = if (n == 0) stringResource(R.string.links_never) else pluralStringResource(R.plurals.links_days, n, n)
+
+@Composable
+private fun Field(label: Int, control: @Composable () -> Unit) = Column {
+    Text(stringResource(label), style = MaterialTheme.typography.labelLarge)
+    control()
+}
+
+@Composable
+private fun NumberField(label: String, value: String, valid: Boolean, onChange: (String) -> Unit) = OutlinedTextField(
+    value = value,
+    onValueChange = { text -> onChange(text.filter(Char::isDigit).take(9)) },
+    label = { Text(label) },
+    isError = !valid,
+    singleLine = true,
+    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    modifier = Modifier.fillMaxWidth(),
+)
+
+@Composable
+private fun PasswordField(label: Int, value: String, onChange: (String) -> Unit) = OutlinedTextField(
+    value = value,
+    onValueChange = { onChange(it.take(MAX_PASSWORD)) },
+    label = { Text(stringResource(label)) },
+    singleLine = true,
+    visualTransformation = PasswordVisualTransformation(),
+    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+    modifier = Modifier.fillMaxWidth(),
+)
+
+/** Vacío es sin tope; null, un número que no vale. */
+private fun limitOf(text: String): To<Long?>? =
+    if (text.isEmpty()) To(null) else text.toLongOrNull()?.takeIf { it in 1..LINK_MAX_DOWNLOADS }?.let { To(it) }
+
+@Composable
+private fun Links(actions: Actions, ui: ShareUi, edit: (OwnerLink) -> Unit, ask: (Confirm) -> Unit) {
+    val people = actions.explorer.people
+    HorizontalDivider()
+    Heading(R.string.links_title, R.drawable.ic_external_link)
+    Hint(stringResource(R.string.links_hint))
+    for (l in ui.links) key(l.id) { LinkRow(actions, ui, l, edit, ask) }
+    // Ni la contraseña ni lo demás se guardan con el estado de la actividad.
+    var days by remember(ui.id) { mutableStateOf(0) }
+    var password by remember(ui.id) { mutableStateOf("") }
+    var max by remember(ui.id) { mutableStateOf("") }
+    LaunchedEffect(ui.done) { if (ui.done?.task == ShareTask.LINK) password = "" }
+    val limit = limitOf(max)
+    Field(R.string.links_expiry) {
+        Choice(stringResource(R.string.links_expiry), listOf(0, 1, 7, 30).map { it to days(it) }, days) { days = it }
+    }
+    PasswordField(R.string.links_password, password) { password = it }
+    NumberField(stringResource(R.string.links_max), max, limit != null) { max = it }
+    Button(onClick = { people.createLink(password, inDays(days), limit!!.value) }, enabled = ui.busy == null && limit != null) {
+        Text(stringResource(R.string.links_create))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LinkRow(actions: Actions, ui: ShareUi, l: OwnerLink, edit: (OwnerLink) -> Unit, ask: (Confirm) -> Unit) {
+    val people = actions.explorer.people
+    val dates = rememberDates()
+    val ended = l.ended(Instant.now())
+    val free = ui.busy == null
+    val url = ui.urls[l.id]
+    Alert {
+        if (ended != null) Text(
+            stringResource(if (ended == OwnerLink.Ended.EXPIRED) R.string.links_expired else R.string.links_exhausted),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Text(
+            listOfNotNull(
+                if (l.hasPassword) stringResource(R.string.links_with_password) else null,
+                l.expiresAt?.let { stringResource(R.string.links_expires, dates.format(it.toEpochMilli())) } ?: stringResource(R.string.links_no_expiry),
+                l.maxDownloads?.let { stringResource(R.string.links_downloads_of, l.downloads, it) }
+                    ?: pluralStringResource(R.plurals.links_downloads, l.downloads.coerceAtMost(1_000_000).toInt(), l.downloads),
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (ended != null) Hint(stringResource(R.string.links_ended_hint))
+        if (url != null) Url(actions, url)
+        val revoke = Confirm(
+            stringResource(R.string.links_confirm_revoke),
+            stringResource(R.string.links_confirm_revoke_text),
+            stringResource(R.string.links_revoke),
+        ) { people.revokeLink(l) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (url == null && ended == null) TextButton(onClick = { people.showLink(l) }, enabled = free) { Text(stringResource(R.string.links_show)) }
+            TextButton(onClick = { edit(l) }, enabled = free) { Text(stringResource(R.string.links_edit)) }
+            TextButton(onClick = { ask(revoke) }, enabled = free) {
+                Text(stringResource(if (ended != null) R.string.links_revoke_rotate else R.string.links_revoke), color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+private enum class PasswordEdit { KEEP, NEW, REMOVE }
+
+@Composable
+private fun EditLink(l: OwnerLink, onClose: () -> Unit, onDone: (To<Secret?>?, To<Instant?>?, To<Long?>?) -> Unit) {
+    var days by remember { mutableStateOf<Int?>(null) }
+    var mode by remember { mutableStateOf(PasswordEdit.KEEP) }
+    var password by remember { mutableStateOf("") }
+    val before = l.maxDownloads?.toString().orEmpty()
+    var max by remember { mutableStateOf(before) }
+    val limit = limitOf(max)
+    val keep = stringResource(R.string.links_keep)
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(stringResource(R.string.links_edit)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+                Field(R.string.links_expiry) {
+                    Choice(stringResource(R.string.links_expiry), listOf<Pair<Int?, String>>(null to keep) + listOf(0, 1, 7, 30).map { it to days(it) }, days) { days = it }
+                }
+                Field(R.string.links_password_change) {
+                    Choice(
+                        stringResource(R.string.links_password_change),
+                        listOfNotNull(
+                            PasswordEdit.KEEP to keep,
+                            PasswordEdit.NEW to stringResource(R.string.links_password_new),
+                            if (l.hasPassword) PasswordEdit.REMOVE to stringResource(R.string.links_password_remove) else null,
+                        ),
+                        mode,
+                    ) { mode = it }
+                }
+                if (mode == PasswordEdit.NEW) PasswordField(R.string.links_password_field, password) { password = it }
+                NumberField(stringResource(R.string.links_max), max, limit != null) { max = it }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onClose()
+                    onDone(
+                        when (mode) {
+                            PasswordEdit.KEEP -> null
+                            PasswordEdit.NEW -> To(Secret(password))
+                            PasswordEdit.REMOVE -> To(null)
+                        },
+                        days?.let { To(inDays(it)) },
+                        limit.takeIf { max != before },
+                    )
+                },
+                enabled = limit != null && (mode != PasswordEdit.NEW || password.isNotEmpty()) && (mode != PasswordEdit.KEEP || days != null || max != before),
+            ) { Text(stringResource(R.string.explorer_save)) }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 // --- Avisos fuera del diálogo --------------------------------------------------------------

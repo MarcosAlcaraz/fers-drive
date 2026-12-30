@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 
 /** Lo que hay que contar de las rotaciones retomadas. */
 data class PendingUi(
@@ -29,7 +30,7 @@ class Stranger(val owner: Owner, val trust: Identified) {
     val fingerprint = owner.fingerprint
 }
 
-enum class ShareTask { LOAD, FIND, ADD, ROLE, REMOVE, ROTATE, VERIFY, LEAVE, OWNER }
+enum class ShareTask { LOAD, FIND, ADD, ROLE, REMOVE, ROTATE, VERIFY, LINK, LINK_SHOW, LINK_EDIT, LINK_REVOKE, LEAVE, OWNER }
 
 /** Alguien con acceso, y qué se sabe de sus claves. */
 class PersonUi(val share: OutShare, val trust: Identified) {
@@ -56,6 +57,9 @@ data class ShareUi(
     val people: List<PersonUi> = emptyList(),
     val inherited: List<OutShare> = emptyList(),
     val candidate: Candidate? = null,
+    val links: List<OwnerLink> = emptyList(),
+    /** Direcciones que se han pedido ver, por enlace. */
+    val urls: Map<Id, Secret> = emptyMap(),
     val rotationPending: Boolean = false,
     /** Lo ilegible que impide cambiar las claves mientras no se aparte. */
     val blocked: Set<Id> = emptySet(),
@@ -69,7 +73,7 @@ class ShareNote(val task: ShareTask, val name: String?, val running: Boolean, va
 
 /**
  * Compartir en la pantalla: el diálogo y los avisos de rotaciones a medias. Vive
- * con el explorador, así que sobrevive a la actividad. Desde
+ * con el explorador, así que sobrevive a la actividad; lo secreto solo está mientras se ve el diálogo. Desde
  * el hilo principal.
  */
 internal class Sharing(
@@ -149,14 +153,16 @@ internal class Sharing(
 
     private suspend fun reload(s: Session) {
         val shares = io { link.api.shares(s.id) }
-        if (shares.direct.any { it.node != s.id }) throw LoginError("bad_response")
+        val links = io { link.api.links(s.id) }
+        if (shares.direct.any { it.node != s.id } || links.any { it.node != s.id }) throw LoginError("bad_response")
         val (people, mine) = work {
             shares.direct.map { PersonUi(it, floors.check(it.grantee)) } to (s.id in floors.intents)
         }
+        val here = links.map { it.id }
         set(s) {
             copy(
-                loaded = true, people = people, inherited = shares.inherited,
-                rotationPending = shares.rotationPending || mine,
+                loaded = true, people = people, inherited = shares.inherited, links = links,
+                rotationPending = shares.rotationPending || mine, urls = urls.filterKeys { it in here },
             )
         }
     }
@@ -221,9 +227,31 @@ internal class Sharing(
     }
 
     private fun rotated(s: Session, r: Rotated) {
-        set(s) { copy(dropped = r.dropped, blocked = emptySet()) }
+        set(s) { copy(dropped = r.dropped, blocked = emptySet(), urls = emptyMap()) }
         // Lo que se avisaba de este ya está hecho.
         _pending.value = _pending.value.run { copy(unconfirmed = unconfirmed.filter { it.id != s.id }, failed = failed.filter { it.first.id != s.id }) }
+    }
+
+    fun createLink(password: String, expiresAt: Instant?, maxDownloads: Long?) = act(ShareTask.LINK) { s ->
+        val (id, url) = ops.createLink(s.id, password.ifEmpty { null }?.let(::Secret), expiresAt, maxDownloads)
+        set(s) { copy(urls = urls + (id to url)) }
+        ShareDone(ShareTask.LINK)
+    }
+
+    fun showLink(l: OwnerLink) = act(ShareTask.LINK_SHOW) { s ->
+        val url = ops.linkUrl(l)
+        set(s) { copy(urls = urls + (l.id to url)) }
+        null
+    }
+
+    fun editLink(l: OwnerLink, password: To<Secret?>?, expiresAt: To<Instant?>?, maxDownloads: To<Long?>?) = act(ShareTask.LINK_EDIT) {
+        ops.updateLink(l, password, expiresAt, maxDownloads)
+        ShareDone(ShareTask.LINK_EDIT)
+    }
+
+    fun revokeLink(l: OwnerLink) = act(ShareTask.LINK_REVOKE) { s ->
+        rotated(s, ops.revokeLink(l))
+        ShareDone(ShareTask.LINK_REVOKE)
     }
 
     // --- Sin diálogo -----------------------------------------------------------------------
