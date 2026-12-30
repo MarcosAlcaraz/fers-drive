@@ -825,12 +825,18 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     }
 
     /**
-     * De lo que se pidió eliminar, lo que ya no existe, por cada petición. Si [synced] y lo que se pidió sigue
-     * ahí, no se eliminó: nada. Lo que otro dispositivo sacó antes sigue siendo mío y conserva lo suyo.
+     * De lo que se pidió eliminar, lo que ya no existe, por cada petición. Lo que sigue ahí no sale: aún podría
+     * llegar. Tampoco lo que se restauró y ahora no se ve. Lo que otro dispositivo sacó antes sigue siendo mío y
+     * conserva lo suyo.
      */
     fun purgedSince(): Map<Id, Set<Id>> =
         if (!synced || !floors.fresh) emptyMap()
-        else floors.purging.mapValues { (root, ids) -> if (node(root) != null) emptySet() else ids.filterTo(HashSet()) { node(it) == null } }
+        else floors.purging.filterKeys { node(it) == null && it !in floors.restored }.mapValues { (_, ids) -> ids.filterTo(HashSet()) { node(it) == null } }
+
+    /** Tras sincronizar: de lo que se pidió eliminar y sigue ahí, qué se restauró. */
+    fun seePurging() {
+        if (synced) for (root in floors.purging.keys) node(root)?.let { floors.seen(root, !it.trashed) }
+    }
 
     /** Lo que el servidor acaba de confirmar que eliminó: [id] y lo que contenía. */
     fun purged(id: Id): Set<Id> {

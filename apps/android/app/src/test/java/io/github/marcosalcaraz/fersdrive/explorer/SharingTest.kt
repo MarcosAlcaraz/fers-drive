@@ -494,6 +494,50 @@ class SharingTest : WriteTestBase() {
         assertTrue(r.toString() in s.prefs.gone)
     }
 
+    @Test fun `borrar una solicitud reserva su sitio antes de tocarla, y lo suelta solo si no se borro`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val id = s.receive(r, "x.pdf")
+        fun delete() = act(e) { deleteRequest(e.sheet().requests.single().request) }
+        val reserved = ArrayList<Boolean>()
+        var fail: (String) -> Boolean = { it.endsWith("/adopt") }
+        drive.before = {
+            if (it.endsWith("/close") || it.startsWith("DELETE")) reserved += r.toString() in s.prefs.gone
+            if (fail(it)) FakeServer.error(403, "forbidden") else null
+        }
+        // Falla antes de pedir el borrado: sigue siendo una solicitud como las demás.
+        assertEquals("forbidden", delete())
+        assertEquals(listOf(true), reserved)
+        assertFalse(r.toString() in s.prefs.gone)
+        // El servidor se niega a borrarla.
+        fail = { it.startsWith("DELETE") }
+        assertEquals("forbidden", delete())
+        assertFalse(r.toString() in s.prefs.gone)
+        assertEquals("x.pdf", drive.nameOf(id))
+        // Sin respuesta quizá se borró: no se suelta, y al repetirlo se termina.
+        fail = { it.startsWith("DELETE") && throw java.io.IOException("cut") }
+        assertEquals("network", delete())
+        assertTrue(r.toString() in s.prefs.gone)
+        fail = { false }
+        assertNull(delete())
+        assertTrue(reserved.all { it })
+        assertTrue(s.requests.isEmpty() && r.toString() in s.prefs.gone)
+    }
+
+    @Test fun `una rotacion mientras se borra una solicitud no pierde lo recibido`() = runTest {
+        val e = shared()
+        val r = request(e)
+        val id = s.receive(r, "x.pdf")
+        s.editKeyring { intend(a, "revoke") }
+        act(e) { deleteRequest(e.sheet().requests.single().request) }
+        pass(5)
+        assertEquals(1, s.rotations)
+        e.pull()
+        pass(5)
+        assertEquals("x.pdf", drive.nameOf(id))
+        assertEquals("parent", drive.nodes.getValue(id).getString("wrapKind"))
+    }
+
     @Test fun `una solicitud con algo sin aceptar no se borra ni se olvida`() = runTest {
         val e = shared()
         val r = request(e)

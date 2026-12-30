@@ -653,6 +653,7 @@
     <string name="sharing_unreadable_rename">Its name cannot be decrypted. It stays in place, named “%1$s”. If it came through a file request, the sender’s name may be lost too. Its content, size, type and date do not change.</string>
     <string name="sharing_unreadable_apart">It cannot be decrypted. It goes to your trash and nobody else will have access.</string>
     <string name="sharing_error_gone_full">You have revoked too many links and requests, and forgetting the old ones would let them be reused. Nothing was changed. To make room, change the keys of a folder whose requests you deleted from this phone (for example, by removing someone’s access), or do this from the device where you revoked the others.</string>
+    <string name="explorer_error_purge_unsaved">Not deleted: this phone could not save what it needs to do it safely. Free up some space and try again.</string>
     <string name="explorer_floors_unsaved">The data that protects against key rollback cannot be saved on this phone. Free up some space: meanwhile you can view and download, but not change what is affected.</string>
     <plurals name="sharing_unreadable_apart_with">
         <item quantity="one">It cannot be decrypted. It goes to your trash with the %1$d item inside it, and nobody else will have access.</item>

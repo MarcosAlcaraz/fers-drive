@@ -701,7 +701,7 @@ La app MUST dar por hecha una rotación solo si, al releer del servidor, nodos, 
 - **THEN** esa persona tampoco conserva el acceso
 
 ### Requirement: Lo ilegible al rotar
-Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional y lo demás que aún se lea. La aceptación MUST valer solo para esa lista.
+Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional y lo demás que aún se lea. La aceptación MUST valer solo para esa lista, tal como se enseñó.
 
 #### Scenario: Aparece otro elemento ilegible
 - **WHEN** entre la confirmación y el envío cambia lo que no se puede leer
@@ -749,7 +749,7 @@ El dueño SHALL poder crear, enseñar, copiar, enviar, editar y revocar enlaces,
 - **THEN** la app mira si existe antes de repetir, y no quedan dos
 
 ### Requirement: Solicitudes de archivos en la app
-En sus carpetas, el dueño SHALL poder crear una solicitud con título, caducidad, máximo de archivos y de tamaño, copiar o enviar su enlace, cerrarla y borrarla. Lo recibido SHALL aceptarse al sincronizar, o al tocarlo, solo si la solicitud es de la cuenta y su clave lo abre, y con claves nuevas. Una solicitud MUST NOT darse por borrada si quedan archivos suyos sin aceptar.
+En sus carpetas, el dueño SHALL poder crear una solicitud con título, caducidad, máximo de archivos y de tamaño, copiar o enviar su enlace, cerrarla y borrarla. Lo recibido SHALL aceptarse al sincronizar, o al tocarlo, solo si la solicitud es de la cuenta y su clave lo abre, y con claves nuevas. Borrarla MUST anotarse antes de tocarla, y retirarse solo si consta que no se borró. MUST NOT darse por borrada con archivos suyos sin aceptar.
 
 #### Scenario: Archivo recibido
 - **WHEN** alguien sube un archivo por una solicitud y la app sincroniza
@@ -786,7 +786,7 @@ El explorador SHALL eliminar para siempre uno o varios elementos de la papelera,
 - **THEN** la app sincroniza y elimina solo lo que falta de lo confirmado
 
 ### Requirement: Llavero tras eliminar
-Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
+Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST anotarlo en el teléfono antes de pedirlo, o no eliminar, hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte, sin repetir la petición. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
 
 #### Scenario: Corte al limpiar
 - **WHEN** se elimina una carpeta compartida y la app se cierra antes de guardar el llavero

@@ -110,6 +110,9 @@ class SizeTest : CryptoTestBase() {
                 measureNanoTime {
                     val items = assertThrows(RotationBlocked::class.java) { tree.prepareRotation(plan, plan.root, emptySet()) }.items
                     assertEquals(if (files) 19_999 else 20_000, items.size)
+                    // Y al aceptarla se compara entera, sin que nada sea el mismo objeto.
+                    val again = assertThrows(RotationBlocked::class.java) { tree.prepareRotation(plan, plan.root, emptySet()) }.items
+                    assertEquals(items, again)
                     assertEquals(depth.coerceAtMost(4_000), items.maxOf { it.path.size } - (if (files) 1 else 0))
                 } / 1_000_000
             }

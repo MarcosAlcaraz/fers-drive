@@ -7,20 +7,22 @@ import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.RotationInput
 import io.github.marcosalcaraz.fersdrive.crypto.RotationOutput
 import io.github.marcosalcaraz.fersdrive.crypto.RotationShare
+import io.github.marcosalcaraz.fersdrive.crypto.blake2b
 import io.github.marcosalcaraz.fersdrive.crypto.rotateSubtree
+import io.github.marcosalcaraz.fersdrive.crypto.utf8
 import io.github.marcosalcaraz.fersdrive.crypto.wrapNodeKey
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
+import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 
 /**
  * Algo que no se puede descifrar y qué le pasaría al rotar: se aparta a la papelera, con lo que lleva dentro, o
- * ([apart] = false) se queda en su sitio con un nombre provisional. Dos son iguales si le pasa lo mismo a lo mismo:
- * lo demás solo es para enseñarlo.
+ * ([apart] = false) se queda en su sitio con un nombre provisional, que sale de su id. Dos son iguales si se enseñan
+ * igual y les pasa lo mismo: aceptar una no vale para otro nombre, otra ruta u otro tipo.
  */
 class Unreadable(
     val id: Id,
@@ -28,16 +30,27 @@ class Unreadable(
     val inside: Set<Id>,
     /** El último nombre que se pudo leer aquí. */
     val name: String?,
-    private val within: Place?,
+    val within: Place?,
     val folder: Boolean,
 ) {
     /** Una carpeta y la de encima, null si es «Mi unidad»: lo ilegible de una misma rama la comparte. */
-    class Place(val name: String?, val up: Place?)
+    class Place(val name: String?, val up: Place?) {
+        /** De toda la ruta: compararla nombre a nombre crecería con la profundidad. */
+        private val mark: ByteArray = blake2b(
+            32,
+            byteArrayOf(if (up == null) 0 else 1) + (up?.mark ?: ByteArray(0)) + byteArrayOf(if (name == null) 0 else 1) + utf8(name.orEmpty()),
+        )
+
+        override fun equals(other: Any?) = other is Place && mark.contentEquals(other.mark)
+        override fun hashCode() = mark.contentHashCode()
+    }
 
     /** Dónde está, desde «Mi unidad»; null en lo que tampoco se lea. */
     val path: List<String?> get() = generateSequence(within) { it.up }.take(DriveTree.MAX_DEPTH).map { it.name }.toList().asReversed()
 
-    override fun equals(other: Any?) = other is Unreadable && id == other.id && apart == other.apart && inside == other.inside
+    override fun equals(other: Any?) = other is Unreadable && id == other.id && apart == other.apart && inside == other.inside &&
+        name == other.name && folder == other.folder && within == other.within
+
     override fun hashCode() = id.hashCode()
     override fun toString() = "Unreadable($id)"
 }
@@ -108,7 +121,7 @@ internal class PreparedRotation(
 
     /** Alguien incluido aquí ya no debería estarlo, según el llavero de ahora: lo quitó otro dispositivo, o cambió de claves. */
     fun late(floors: EpochFloors): Boolean {
-        val excluded = floors.prefs.excluded()
+        val excluded = floors.excluded()
         return sent.shares.any { (id, s) -> id in excluded || floors.check(s.who).trust != Trust.PINNED } ||
             sent.links.keys.any { it in excluded } || sent.requests.keys.any { it in excluded }
     }
@@ -141,7 +154,7 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, accepted: Set
     if (!floors.fresh || !synced) throw TreeError("keyring_stale")
     if (plan.nodes.any { it.keyEpoch < floors.floor(it.id) }) throw TreeError("key_rollback")
     val prefs = floors.prefs
-    val excluded = prefs.excluded()
+    val excluded = floors.excluded()
     // Con cualquiera de las dos claves distinta de la fijada no se le renueva nada, aunque la firma cuadre.
     val changed = HashSet<Id>()
     for (s in plan.shares) {

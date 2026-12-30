@@ -673,6 +673,7 @@
     <string name="sharing_unreadable_rename">Su nombre no se puede descifrar. Se queda en su sitio con el nombre «%1$s». Si llegó por una solicitud, puede perderse también el nombre de quien lo envió. El contenido, el tamaño, el tipo y la fecha no cambian.</string>
     <string name="sharing_unreadable_apart">No se puede descifrar. Pasa a tu papelera y nadie más tendrá acceso.</string>
     <string name="sharing_error_gone_full">Has revocado demasiados enlaces y solicitudes, y olvidar los antiguos permitiría reutilizarlos. No se ha cambiado nada. Para hacer sitio, cambia las claves de una carpeta de la que borraste solicitudes desde este teléfono (por ejemplo, quitando un acceso), o hazlo desde el dispositivo donde revocaste los demás.</string>
+    <string name="explorer_error_purge_unsaved">No se ha eliminado: el teléfono no ha podido guardar lo necesario para hacerlo con seguridad. Libera espacio y vuelve a intentarlo.</string>
     <string name="explorer_floors_unsaved">No se pueden guardar en el teléfono los datos que protegen contra una reversión de claves. Libera espacio: mientras tanto puedes ver y descargar, pero no cambiar lo afectado.</string>
     <plurals name="sharing_unreadable_apart_with">
         <item quantity="one">No se puede descifrar. Pasa a tu papelera con %1$d elemento que lleva dentro, y nadie más tendrá acceso.</item>

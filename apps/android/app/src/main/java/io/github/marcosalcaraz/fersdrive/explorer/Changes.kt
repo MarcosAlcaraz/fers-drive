@@ -62,8 +62,8 @@ internal interface DriveLink {
     /** Se guardó uno nuevo desde aquí: la próxima sincronización no tiene que releerlo. */
     fun keyringSaved(version: Long)
 
-    /** Las marcas de epoch, a disco. */
-    suspend fun saveFloors()
+    /** Las marcas de epoch, a disco; ¿están ya? */
+    suspend fun saveFloors(): Boolean
 
     /** Al día para escribir en [id], también sus rotaciones pendientes. Espera a que acabe el cambio en marcha. */
     suspend fun writable(id: Id)
@@ -497,12 +497,31 @@ internal class Changes(
 
     /** Irreversible: solo se pide si aquí también consta en la papelera, justo antes de cada petición. */
     private suspend fun purge(c: Change, id: Id) {
+        // Sin ninguna petición anterior de la que no se sepa nada: un rechazo dice que no se eliminó.
+        var first = false
         try {
             settle(c, id, { t -> t.node(id)?.trashed != true }) {
                 if (work { node(id) }?.trashed != true) return@settle
-                work { purging(id) }
-                link.saveFloors()
-                io { link.api.purge(id) }
+                val noted = work {
+                    first = id !in floors.purging
+                    purging(id)
+                    id in floors.purging
+                }
+                // Si se cortara sin constar en disco, nadie sabría qué olvidar.
+                if (noted && !link.saveFloors()) {
+                    if (first) work { floors.purged(id, emptySet()) }
+                    throw LoginError("purge_unsaved")
+                }
+                try {
+                    io { link.api.purge(id) }
+                } catch (e: Exception) {
+                    // Sin respuesta puede llegar después: la nota se queda, y no se vuelve a pedir sin el usuario.
+                    if (!uncertain(e) && (e as? LoginError)?.run { code == "not_trashed" || first && code != "not_found" } == true) {
+                        work { floors.purged(id, emptySet()) }
+                        link.saveFloors()
+                    }
+                    throw e
+                }
                 work { purged(id) }
                 link.changed()
             }

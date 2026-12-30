@@ -27,7 +27,7 @@ El explorador SHALL eliminar para siempre uno o varios elementos de la papelera,
 - **THEN** la app sincroniza y elimina solo lo que falta de lo confirmado
 
 ### Requirement: Llavero tras eliminar
-Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
+Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST anotarlo en el teléfono antes de pedirlo, o no eliminar, hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte, sin repetir la petición. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
 
 #### Scenario: Corte al limpiar
 - **WHEN** se elimina una carpeta compartida y la app se cierra antes de guardar el llavero

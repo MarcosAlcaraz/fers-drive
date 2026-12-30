@@ -571,6 +571,7 @@ internal fun workError(code: String): String = stringResource(
         "keyring_full" -> R.string.sharing_error_keyring_full
         "damaged" -> R.string.sharing_error_damaged
         "gone_full" -> R.string.sharing_error_gone_full
+        "purge_unsaved" -> R.string.explorer_error_purge_unsaved
         "floors_unsaved" -> R.string.explorer_floors_unsaved
         else -> return errorText(LoginError(code))
     },

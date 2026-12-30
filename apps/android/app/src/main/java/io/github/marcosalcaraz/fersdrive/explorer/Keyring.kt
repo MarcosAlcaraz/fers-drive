@@ -56,7 +56,7 @@ class KeyringPrefs private constructor(
     /** Permisos, enlaces y solicitudes que nunca reciben una clave nueva. */
     fun excluded(): Set<Id> = (rotations.values.flatMap { it.revoked } + _gone).mapNotNullTo(HashSet(), ::parseId)
 
-    /** El servidor dijo que no la borró: aún hay archivos suyos por aceptar. */
+    /** Consta que no llegó a borrarse. */
     fun dropGone(id: Id) {
         _gone -= id.toString()
     }

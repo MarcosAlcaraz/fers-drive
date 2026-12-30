@@ -1088,12 +1088,12 @@ class Explorer(
     }
 
     /** Las marcas siguen pendientes, para el próximo guardado, hasta que se confirma su escritura. */
-    private suspend fun saveFloors(t: DriveTree) {
-        val pending = withContext(work) { t.floors.pendingSave() } ?: return
+    private suspend fun saveFloors(t: DriveTree): Boolean {
+        val pending = withContext(work) { t.floors.pendingSave() } ?: return true
         val ok = host.saveFloors(pending.text)
         withContext(work) { if (ok) t.floors.saved(pending) else t.floors.notSaved() }
         if (_ui.value.floorsUnsaved == ok) _ui.value = _ui.value.copy(floorsUnsaved = !ok)
-        if (ok || savingFloors?.isActive == true) return
+        if (ok || savingFloors?.isActive == true) return ok
         savingFloors = scope.launch {
             var wait = FLOORS_MS
             while (_ui.value.floorsUnsaved) {
@@ -1102,6 +1102,7 @@ class Explorer(
                 saveFloors(t)
             }
         }
+        return false
     }
 
     private var savingFloors: Job? = null

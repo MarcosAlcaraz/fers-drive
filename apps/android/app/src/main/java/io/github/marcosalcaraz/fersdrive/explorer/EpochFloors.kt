@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /** Lo que este teléfono recuerda de una cuenta contra una reversión del servidor: ids y números. */
 class FloorMarks(
@@ -29,8 +30,13 @@ class FloorMarks(
      * epoch, así que con una mayor ya no abren. El llavero solo guarda sus ids. [PURGED]: la eliminé yo.
      */
     val gone: MutableMap<Id, Pair<Id, Long>> = LinkedHashMap(),
-    /** Lo que se pidió eliminar para siempre y qué se olvidará cuando se vea que ya no está. */
+    /**
+     * Lo que se pidió eliminar para siempre y qué se olvidará cuando se vea que ya no está. Sin respuesta se queda:
+     * la petición puede llegar más tarde.
+     */
     val purging: MutableMap<Id, Set<Id>> = LinkedHashMap(),
+    /** De [purging], lo que después se vio fuera de la papelera: si deja de verse, no fue por aquella petición. */
+    val restored: MutableSet<Id> = HashSet(),
 ) {
     /** Sube con cada cambio; [dirty] hasta que se confirma esa escritura con [saved]. */
     var revision = 0L
@@ -65,14 +71,21 @@ class FloorMarks(
     }
 
     fun purge(root: Id, ids: Set<Id>) {
-        if (purging[root] == ids) return
+        if (purging[root] == ids && root !in restored) return
         purging[root] = ids
+        restored -= root
         revision++
     }
 
-    /** Se eliminó de verdad y el llavero ya no lo tiene, o no se eliminó ([gone] vacío). */
+    /** Lo pedido que sigue ahí: [out], si está fuera de la papelera. */
+    fun seen(root: Id, out: Boolean) {
+        if (if (out) restored.add(root) else restored.remove(root)) revision++
+    }
+
+    /** Se eliminó de verdad y el llavero ya no lo tiene, o consta que no se eliminó ([gone] vacío). */
     fun purged(root: Id, gone: Set<Id>) {
         purging -= root
+        restored -= root
         epochs -= gone
         unsaved -= gone
         for ((id, at) in this.gone.entries.toList()) if (at.first in gone) this.gone[id] = at.first to PURGED
@@ -102,6 +115,7 @@ class FloorMarks(
             "grants" to grants.entries.associate { it.key.toString() to it.value },
             "gone" to gone.entries.associate { (id, at) -> id.toString() to linkedMapOf("node" to at.first.toString(), "epoch" to at.second) },
             "purging" to purging.entries.associate { (id, ids) -> id.toString() to ids.map(Id::toString) },
+            "restored" to restored.map(Id::toString),
         ),
     )
 
@@ -134,6 +148,7 @@ class FloorMarks(
                 (o["purging"] as? Map<*, *>).orEmpty().entries.mapNotNull { (id, ids) ->
                     (parseId(id) ?: return@mapNotNull null) to (ids as? List<*>).orEmpty().mapNotNullTo(HashSet<Id>(), ::parseId)
                 }.toMap(LinkedHashMap()),
+                (o["restored"] as? List<*>).orEmpty().mapNotNullTo(HashSet(), ::parseId),
             )
         }
 
@@ -279,7 +294,23 @@ class EpochFloors(private val marks: FloorMarks) {
         return floor(node) > epoch
     }
 
+    /**
+     * Solicitudes que se están borrando: ya constan en `gone`, pero hasta que se acepta lo recibido aún se abren y
+     * se conservan al rotar. Solo en memoria: si se corta, cuentan como borradas y el servidor dirá si lo están.
+     */
+    val deleting: MutableSet<Id> = ConcurrentHashMap.newKeySet()
+
+    /** Enlace revocado o solicitud borrada, que no se abre nunca más. */
+    fun isGone(id: Id) = id.toString() in prefs.gone && id !in deleting
+
+    /** [KeyringPrefs.excluded], salvo lo que se está borrando. */
+    fun excluded(): Set<Id> = prefs.excluded() - deleting
+
+    /** Lo pedido que aún no consta que se eliminara. */
     val purging: Map<Id, Set<Id>> get() = marks.purging
+    val restored: Set<Id> get() = marks.restored
+
+    fun seen(root: Id, out: Boolean) = marks.seen(root, out)
 
     /** Se va a pedir que se elimine [root] con todo lo suyo, [ids]: se anota lo que conste de ello en algún sitio. */
     fun purging(root: Id, ids: Set<Id>) {

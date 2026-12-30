@@ -382,6 +382,9 @@ internal class Sharing(
     /** Lo eliminado para siempre que aún conste en el llavero, antes de avisar de que no se encuentra. */
     private suspend fun tidy() {
         if (work { floors.purging.isEmpty() }) return
+        work { seePurging() }
+        link.saveFloors()
+        if (work { purgedSince().isEmpty() }) return
         try {
             changes.exclusive { changes.tidy() }
         } catch (e: Exception) {
@@ -455,8 +458,7 @@ internal class Sharing(
 
     private suspend fun receive() {
         val waiting = work {
-            val gone = floors.prefs.gone
-            if (!floors.fresh) emptyList() else received().filter { refused[it.id] != it.changeSeq && it.wrapRef?.toString() !in gone }
+            if (!floors.fresh) emptyList() else received().filter { refused[it.id] != it.changeSeq && it.wrapRef?.let(floors::isGone) != true }
         }
         if (waiting.isEmpty()) return
         val known = io { link.api.requests() }

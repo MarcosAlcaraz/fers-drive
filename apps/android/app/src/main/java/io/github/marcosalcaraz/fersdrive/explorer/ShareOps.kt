@@ -31,6 +31,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.wrapLinkOwnerCopy
 import io.github.marcosalcaraz.fersdrive.crypto.wrapRequestOwnerKey
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -367,7 +368,7 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
 
     /** La clave privada de una solicitud mía no borrada aquí, y de las claves vigentes de su carpeta. */
     private fun <T> DriveTree.requestKey(r: OwnerRequest, block: (BoxKeyPair) -> T): T {
-        if (r.id.toString() in floors.prefs.gone) throw TreeError("forbidden")
+        if (floors.isGone(r.id)) throw TreeError("forbidden")
         val pair = useKey(r.folder) { _, n ->
             if (n.foreign || !n.folder || n.epoch != r.epoch) throw TreeError("stale_key")
             useAccount { mk, _ -> unwrapRequestOwnerKey(mk, r.ownerKey, r.id, r.folder, n.epoch, r.pkReq) }
@@ -446,30 +447,73 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
 
     suspend fun closeRequest(r: OwnerRequest) = io { link.api.closeRequest(r.id) }
 
-    /** La cierra, acepta lo que falte (después ya no se podría abrir) y la borra. */
+    /**
+     * La borra, pero antes acepta lo que falte: después ya no se podría abrir. Lo primero es reservar su sitio entre
+     * lo borrado: si no cabe (`gone_full`), no se ha tocado nada, y si se corta, no vuelve a usarse aunque el servidor
+     * la traiga. Solo se retira de ahí si consta que no se borró.
+     */
     suspend fun deleteRequest(r: OwnerRequest) {
         link.freshen(force = true)
-        // Antes de cerrarla: si no cabe, no se toca nada.
-        val spent = work { spentGone().also { floors.prefs.copy().addGone(r.id, it) } }
-        io { link.api.closeRequest(r.id) }
-        for (n in work { received() }) if (n.wrapRef == r.id) adopt(n.id, listOf(r))
-        link.resync()
-        if (work { received().any { it.wrapRef == r.id } }) throw TreeError("request_pending")
-        // Su carpeta y su epoch las dice el servidor. Antes de anotarla: después ya no se abre.
-        val known = work { proves { requestKey(r) { } } }
-        keyring.update { addGone(r.id, spent) }
-        if (known) {
+        val spent = work { spentGone() }
+        val floors = work { floors }
+        // Si ya constaba, quizá se borró: no se acepta nada con ella y decide el servidor.
+        var fresh = false
+        var sent = false
+        try {
+            floors.deleting += r.id
+            keyring.update {
+                if (r.id.toString() !in gone) fresh = true
+                addGone(r.id, spent)
+            }
+            if (!fresh) floors.deleting -= r.id
+            if (!exists { link.api.closeRequest(r.id) }) return
+            var known = false
+            if (fresh) {
+                for (n in work { received() }) if (n.wrapRef == r.id) adopt(n.id, listOf(r))
+                link.resync()
+                if (work { received().any { it.wrapRef == r.id } }) throw TreeError("request_pending")
+                // Su carpeta y su epoch las dice el servidor.
+                known = work { proves { requestKey(r) { } } }
+            }
+            sent = true
+            exists { link.api.removeRequest(r.id) }
+            if (!known) return
             work { floors.removed(r.id, r.folder, maxOf(r.epoch, node(r.folder)?.epoch ?: 0)) }
             link.saveFloors()
-        }
-        try {
-            io { link.api.removeRequest(r.id) }
-        } catch (e: LoginError) {
-            if (e.status == 404) return
-            // Aún tenía algo: sin esto, ya no se podría aceptar.
-            if (e.code == "request_pending") keyring.update { dropGone(r.id) }
+        } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            val kept = if (sent) e is LoginError && !uncertain(e) && (fresh || e.code == "request_pending") else fresh && listed(r.id)
+            if (kept) release(r.id)
+            throw e
+        } finally {
+            floors.deleting -= r.id
         }
+    }
+
+    /** ¿Estaba lo que se pidió? */
+    private suspend fun exists(send: () -> Unit): Boolean = try {
+        io(send)
+        true
+    } catch (e: LoginError) {
+        if (e.status != 404) throw e
+        false
+    }
+
+    private suspend fun listed(id: Id): Boolean = try {
+        io { link.api.requests() }.any { it.id == id }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Si no se puede, se queda: al volver a borrarla lo dirá el servidor. */
+    private suspend fun release(id: Id) = try {
+        keyring.update { dropGone(id) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
     }
 
     /**

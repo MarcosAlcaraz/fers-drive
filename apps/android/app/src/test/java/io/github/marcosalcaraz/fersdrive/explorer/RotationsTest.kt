@@ -565,6 +565,29 @@ class RotationsTest : WriteTestBase() {
         blocked(e).single().run { assertEquals(listOf(file, "f.txt", listOf("A", "sub")), listOf(id, name, path)) }
     }
 
+    @Test fun `aceptar una lista no vale si cambia el nombre, la ruta o el tipo que se enseño`() = runTest {
+        val e = opened()
+        drive.nodes.getValue(sub).put("encMeta", encodeB64Url(ByteArray(80)))
+        drive.touch(sub)
+        val shown = blocked(e)
+        val item = shown.single()
+        fun like(name: String? = item.name, path: Unreadable.Place? = item.within, folder: Boolean = item.folder) =
+            setOf(Unreadable(sub, false, emptySet(), name, path, folder))
+        assertEquals(shown, like())
+        blocked(e, like(name = "otra"))
+        blocked(e, like(path = Unreadable.Place("B", null)))
+        blocked(e, like(path = Unreadable.Place("A", Unreadable.Place(null, null))))
+        blocked(e, like(folder = false))
+        // Otro dispositivo cambia el nombre de su carpeta con la lista a la vista.
+        val meta = io.github.marcosalcaraz.fersdrive.crypto.encryptNodeMeta(drive.nk.getValue(a), a, io.github.marcosalcaraz.fersdrive.crypto.NodeMeta(mapOf("name" to "Z")))
+        drive.touch(a).put("encMeta", encodeB64Url(meta))
+        val now = blocked(e, shown)
+        assertEquals(listOf("Z"), now.single().path)
+        assertEquals(0, s.rotations)
+        assertNull(run(e) { rotate(a, now) })
+        assertEquals(1, s.rotations)
+    }
+
     @Test fun `un nombre ilegible no se sustituye sin aceptarlo`() = runTest {
         val e = opened()
         revoke()

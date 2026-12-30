@@ -298,11 +298,99 @@ class TrashTest : WriteTestBase() {
             // No se eliminó: no se olvida nada, y se puede volver a pedir.
             assertEquals(3, t.s.prefs.grants.size)
             assertTrue(t.b in t.s.prefs.rotations)
-            assertTrue(FloorMarks.parse(Ids.user.toString(), host.floors!!).purging.isEmpty())
+            assertEquals("aún podría llegar", setOf(t.a), notes().purging.keys)
+            assertEquals("no se pide solo", 0, writes("DELETE"))
             again.changes.purge(listOf(t.a))
             pass(10)
         }
         t.assertForgotten()
+    }
+
+    private fun notes() = FloorMarks.parse(Ids.user.toString(), host.floors!!)
+
+    @Test fun `sin poder anotarlo en disco no se elimina`() = runTest {
+        val t = Known()
+        val e = trash()
+        pass(1)
+        host.diskFull = true
+        e.changes.purge(listOf(t.a))
+        pass(10)
+        assertEquals("purge_unsaved", e.changeError())
+        assertEquals(0, writes("DELETE"))
+        host.diskFull = false
+        pass(700)
+        assertTrue(notes().purging.isEmpty())
+        e.changes.purge(listOf(t.a))
+        pass(10)
+        assertNull(e.changeError())
+        t.assertForgotten()
+    }
+
+    /** Se corta tres veces sin respuesta y el usuario lo deja. */
+    private fun TestScope.uncertain(t: Known): Explorer {
+        val e = trash()
+        drive.before = { if (it.startsWith("DELETE")) throw IOException("cut") else t.stuck(it) }
+        e.changes.purge(listOf(t.a))
+        pass(60)
+        assertEquals("network", e.changeError())
+        e.pull()
+        pass(5)
+        assertEquals(setOf(t.a), notes().purging.keys)
+        return e
+    }
+
+    @Test fun `una peticion sin respuesta que llega tarde se termina de limpiar`() = runTest {
+        val t = Known()
+        val e = uncertain(t)
+        drive.before = t.stuck
+        listOf(t.b, t.a).forEach(drive::purge)
+        e.pull()
+        pass(5)
+        t.assertForgotten()
+    }
+
+    @Test fun `lo restaurado tras una peticion sin respuesta se usa igual y no pierde lo suyo`() = runTest {
+        val t = Known()
+        val e = uncertain(t)
+        val asked = drive.calls.count { it.startsWith("DELETE") }
+        drive.before = t.stuck
+        e.changes.restore(listOf(t.a))
+        pass(10)
+        e.openFolder(Ids.root)
+        pass(5)
+        assertTrue("A" in e.names())
+        // Que después no se vea no es por aquella petición.
+        val hidden = drive.nodes.remove(t.a)!! to drive.nodes.remove(t.b)!!
+        listOf(t.a, t.b).forEach(drive::purgeNote)
+        e.pull()
+        pass(5)
+        assertTrue(t.a in t.s.prefs.epochs && t.b in t.s.prefs.rotations)
+        assertEquals(3, t.s.prefs.grants.size)
+        drive.nodes[t.a] = hidden.first
+        drive.nodes[t.b] = hidden.second
+        listOf(t.a, t.b).forEach(drive::touch)
+        e.pull()
+        pass(5)
+        assertEquals(asked, drive.calls.count { it.startsWith("DELETE") })
+        // De vuelta a la papelera y eliminado de verdad: ahora sí.
+        toss(t.a)
+        e.pull()
+        pass(5)
+        e.openSection(Section.TRASH)
+        e.changes.purge(listOf(t.a))
+        pass(10)
+        t.assertForgotten()
+    }
+
+    @Test fun `un rechazo confirmado retira la anotacion`() = runTest {
+        val t = Known()
+        val e = trash()
+        drive.before = { if (it.startsWith("DELETE")) FakeServer.error(403, "forbidden") else t.stuck(it) }
+        e.changes.purge(listOf(t.a))
+        pass(10)
+        assertEquals("forbidden", e.changeError())
+        assertTrue(notes().purging.isEmpty())
+        assertEquals(3, t.s.prefs.grants.size)
     }
 
     @Test fun `lo que el servidor deja de ensenar sin haberlo eliminado yo no se olvida`() = runTest {
