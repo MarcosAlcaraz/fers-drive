@@ -84,14 +84,21 @@ class Details internal constructor(
 
     /** El árbol cambió. */
     internal suspend fun refresh(t: DriveTree) {
-        val found = withContext(link.work) { ids.mapNotNull(t::node) }
+        val (found, item) = withContext(link.work) { ids.mapNotNull(t::node).let { it to it.singleOrNull()?.takeIf { ids.size == 1 }?.let { n -> itemOf(t, n) } } }
         if (closed) return
         if (found.isEmpty()) return onGone()
         if (ids.size > 1) return _ui.update { DetailsUi(found.size, found.sumOf { it.cipherBytes }) }
         val n = found[0]
-        val item = withContext(link.work) { itemOf(t, n) }
-        if (closed) return
         _ui.update { it.copy(bytes = n.cipherBytes, item = item) }
+        follow(n)
+    }
+
+    /** Hubo un cambio, y la lista tarda un poco en pintarse: la que ya no es vigente no puede seguir pareciéndolo. */
+    internal suspend fun changed(t: DriveTree) {
+        if (ids.size == 1) withContext(link.work) { t.node(ids[0]) }?.let { if (!closed) follow(it) }
+    }
+
+    private fun follow(n: DriveNode) {
         val key = n.version to n.cipherBytes
         if (n.folder || n.version == null) loading?.cancel()
         else if (key != loaded || _ui.value.error == "network" && synced()) load(n.id, key)
@@ -119,11 +126,13 @@ class Details internal constructor(
             try {
                 if (!synced()) throw java.io.IOException("offline")
                 val all = link.versions(id)
-                val (me, current, meta) = withContext(link.work) {
+                val current = key.first
+                val (me, now, meta) = withContext(link.work) {
                     val t = link.tree
-                    val current = t.node(id)?.version
-                    Triple(t.userId, current, all.firstOrNull { it.id == current }?.let { exact(t, id, it) })
+                    Triple(t.userId, t.node(id), all.firstOrNull { it.id == current }?.let { exact(t, id, it) })
                 }
+                // Cambió mientras llegaba: esta lista es de antes.
+                if (now != null && now.version to now.cipherBytes != key) return@launch follow(now)
                 _ui.update {
                     it.copy(meta = meta, versions = all.mapIndexed { i, v -> VersionItem(v, all.size - i, v.id == current, v.createdBy == me) })
                 }

@@ -254,4 +254,35 @@ class TrashTest : WriteTestBase() {
         }
         assertEquals(0, drive.writes.size)
     }
+
+    @Test fun `eliminar mira las rotaciones del llavero de ahora`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val b = drive.folder(a, "B")
+        toss(a)
+        val e = trash()
+        // Otro dispositivo la apunta después de la última sincronización.
+        drive.keyring(1, emptyMap(), rotations = setOf(b))
+        e.changes.purge(listOf(a))
+        pass(5)
+        assertEquals("rotation_pending", e.changeError())
+        // Al reintentar, otra vez con lo último: ya se terminó allí.
+        drive.keyring(2, emptyMap())
+        assertEquals(0, writes("DELETE"))
+        e.changes.retry(e.done.id)
+        pass(5)
+        assertNull(e.changeError())
+        assertFalse(a in drive.nodes)
+    }
+
+    @Test fun `una rotacion que no se sabe donde esta impide eliminar`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        toss(a)
+        drive.keyring(1, emptyMap(), rotations = setOf(Id.random()))
+        val e = trash()
+        e.changes.purge(listOf(a))
+        pass(5)
+        assertEquals("rotation_pending", e.changeError())
+        assertTrue(e.done.inTrash)
+        assertEquals(0, writes("DELETE"))
+    }
 }

@@ -262,6 +262,8 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
         c.shared = c.shared || here.any { it?.foreign == true }
         // Esto no cifra nada; sacar algo a «Mi unidad», sí, y lo pone al día por su cuenta.
         if (c.kind !in KEYLESS && c.undoes?.kind != ChangeKind.TRASH) link.freshen()
+        // Irreversible: con las rotaciones que diga el llavero de ahora, en cada lote y en cada reintento.
+        if (c.kind == ChangeKind.PURGE) link.freshen(force = true)
         precheck(c)
         for (id in c.items) {
             if (id in c.done) continue
@@ -454,11 +456,13 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     }
 
     private suspend fun restoreVersion(c: Change, id: Id, v: Id) = settle(c, id, { t -> t.node(id)?.version == v }) {
-        current(c, id)
+        val chosen = io { link.api.versions(id) }.firstOrNull { it.id == v }
+        latest(c, id)
         work { assertVersionChange(id, v, delete = false) }
         if (work { node(id)?.version } == v) return@settle
-        val chosen = io { link.api.versions(id) }.firstOrNull { it.id == v } ?: throw LoginError("version_gone")
-        // Una que no se abre dejaría el archivo ilegible.
+        if (chosen == null) throw LoginError("version_gone")
+        // Una que no se abre dejaría el archivo ilegible. El contenido no se baja: si estuviera dañado, la
+        // vigente de ahora queda en la lista y se puede volver a ella.
         work { openVersion(id, chosen, v) { _, _ -> } }
         val n = io { link.api.restoreVersion(id, v) }
         if (n.version != v) throw LoginError("bad_response")
@@ -468,6 +472,7 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     private suspend fun deleteVersion(c: Change, id: Id, v: Id) {
         try {
             settle(c, id, { false }) {
+                latest(c, id)
                 work { assertVersionChange(id, v, delete = true) }
                 put(id, io { link.api.deleteVersion(id, v) })
             }
@@ -581,6 +586,12 @@ internal class Changes(private val link: DriveLink, private val scope: Coroutine
     /** Lo último de cada sitio de otra persona donde se va a escribir. */
     private suspend fun current(c: Change, vararg at: Id, force: Boolean = false) {
         if (c.shared) for (id in at) if (work { node(id) }.let { it == null || it.foreign }) link.current(id, force)
+    }
+
+    /** Llavero, rotaciones, grant y cadena, pedidos ahora: justo antes de cada intento. */
+    private suspend fun latest(c: Change, id: Id) {
+        link.freshen(force = true)
+        current(c, id, force = true)
     }
 
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }

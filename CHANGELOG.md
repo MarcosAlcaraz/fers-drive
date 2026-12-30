@@ -19,7 +19,7 @@ All notable changes to this project are documented in this file. The format foll
 - Android app: photos, videos, audio, PDF and text open in a native viewer instead of the web page. Swipe to move through the files of the list, pinch or double-tap to zoom, and use the same actions as in the list. Videos play without downloading the whole file, and nothing decrypted is written to the phone. Images and PDF files are decoded in an isolated process with no permissions. "View on the web" stays available. The download is larger because it includes the Media3 player.
 - Web app: `/folders/<id>#item=<id>` opens an item of a folder and `#select=<id>` selects it. Going back or to another page closes an open preview.
 - Android app: native trash. See when each item was deleted and the days left, sort, select several, restore, delete forever or empty it. Restoring something whose keys must change still opens the web page.
-- Android app: native details panel for files, folders and selections, also from the viewer, with the versions of a file: view, download, restore or delete an old one. The first start after the update synchronises from scratch.
+- Android app: native details panel for files, folders and selections, also from the viewer, with the versions of a file: view, download, restore or delete an old one.
 - Android app: when space is low, the side menu says what can be freed and links to the trash.
 - Android app: full-screen video. Videos stop when the app locks or you switch accounts.
 

@@ -181,7 +181,7 @@ private fun VersionRow(actions: Actions, details: Details, item: DetailsItem, v:
         }
         if (explorer.synced) {
             IconAction(R.drawable.ic_download, R.string.details_version_download) { actions.save(row, SaveMode.DOWNLOAD, v.id) }
-            if (restorable(row, v) && !item.inTrash) {
+            if (restorable(row, v.current) && !item.inTrash) {
                 IconAction(R.drawable.ic_history, R.string.details_version_restore) { edit.version = VersionQuestion(row.id, v, delete = false) }
             }
             if (!v.current && !row.foreign) {
@@ -191,4 +191,4 @@ private fun VersionRow(actions: Actions, details: Details, item: DetailsItem, v:
     }
 }
 
-internal fun restorable(row: FileRow, v: VersionItem) = !v.current && row.canWrite
+internal fun restorable(row: FileRow, current: Boolean) = !current && row.canWrite

@@ -372,6 +372,7 @@ class Explorer(
     /** Muchos cambios seguidos pintan una vez. */
     private fun changed() {
         unlisted = true
+        checkDetails()
         if (painting?.isActive == true) return
         painting = scope.launch {
             delay(300)
@@ -754,6 +755,13 @@ class Explorer(
     private fun changedTree() {
         unlisted = true
         unindexed = true
+        checkDetails()
+    }
+
+    private fun checkDetails() {
+        val t = tree ?: return
+        val d = _details.value ?: return
+        scope.launch { d.changed(t) }
     }
 
     /** true si los suelos pueden haber cambiado. Sin llavero, lo propio se sigue leyendo. */

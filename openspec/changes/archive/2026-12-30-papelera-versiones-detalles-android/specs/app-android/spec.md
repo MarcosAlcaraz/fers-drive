@@ -16,7 +16,7 @@ El explorador SHALL mostrar los elementos propios de la papelera con su fecha de
 - **THEN** no cambia nada y la app ofrece hacerlo en la web
 
 ### Requirement: Eliminar para siempre en el explorador
-El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Una carpeta con un cambio de claves sin terminar SHALL eliminarse en la web.
+El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Antes de cada lote MUST pedir el llavero vigente; una carpeta con un cambio de claves sin terminar, o uno que no se sabe dónde está, SHALL dejarlo para la web.
 
 #### Scenario: Restaurado en otro dispositivo
 - **WHEN** el usuario vacía la papelera y otro dispositivo acaba de restaurar uno de los elementos
@@ -38,11 +38,15 @@ El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación
 - **THEN** el panel se cierra
 
 ### Requirement: Versiones en el explorador
-Los detalles de un archivo SHALL listar sus versiones con fecha, tamaño y si las subió esta cuenta, y permitir verlas en el visor nativo, descargarlas, restaurarlas y eliminarlas. La vigente MUST ser la del árbol sincronizado. Al abrir una versión la app MUST comprobar que es justo la elegida. Restaurar SHALL exigir permiso de escritura y MUST comprobar antes que la versión se puede descifrar; eliminar SHALL ser solo del dueño, MUST pedir confirmación y MUST NOT admitir la vigente.
+Los detalles de un archivo SHALL listar sus versiones y permitir verlas, descargarlas, restaurarlas y eliminarlas. La vigente MUST ser la del árbol sincronizado. Al abrir una versión la app MUST comprobar que es justo la elegida. Restaurar MUST comprobar en cada intento el permiso de escritura, y que se abren la clave y los metadatos de la versión; eliminar SHALL ser solo del dueño, MUST pedir confirmación y MUST NOT admitir la vigente.
 
 #### Scenario: Restaurar una versión
 - **WHEN** el usuario restaura una versión antigua
 - **THEN** pasa a ser la actual y la anterior se conserva como antigua
+
+#### Scenario: Permiso retirado
+- **WHEN** el dueño retira el permiso justo antes de restaurar una versión
+- **THEN** la app no envía nada y avisa
 
 #### Scenario: Otra versión en su lugar
 - **WHEN** el servidor responde con el contenido de otra versión

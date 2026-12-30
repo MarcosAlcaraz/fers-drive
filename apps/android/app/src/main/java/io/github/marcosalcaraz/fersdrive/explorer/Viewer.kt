@@ -154,6 +154,10 @@ class Viewer internal constructor(
 ) {
     private val _ui = MutableStateFlow(ViewerUi(items, at))
     val ui = _ui.asStateFlow()
+    private val _current = MutableStateFlow(version?.current == true)
+
+    /** [version] es ahora la vigente; puede cambiar mientras se ve. */
+    val current = _current.asStateFlow()
     internal val ids get() = _ui.value.items.map { it.id }
 
     /** Lo abierto para el archivo que se ve. */
@@ -245,6 +249,7 @@ class Viewer internal constructor(
     /** El orden es el de cuando se abrió; [fresh] trae cómo están ahora los que quedan. */
     internal fun refresh(fresh: List<Row>) {
         val ui = _ui.value
+        if (version != null) fresh.firstOrNull()?.let { _current.value = it.version == version.id }
         val now = fresh.map { if (version != null) it.of(version.version) else it }.associateBy { it.id }
         val items = ui.items.mapNotNull { old -> now[old.id]?.takeIf(::shows) }
         if (items.isEmpty()) return onEmpty()
@@ -448,8 +453,9 @@ class Viewer internal constructor(
             if (p == null || !passing || !s.recovery.again(p.position)) return fail(s, e)
             s.renewing = scope.launch {
                 try {
-                    // Que se siga pudiendo abrir. La versión no cambia: sigue la que se estaba viendo.
-                    link.openContent(s.row.id, version?.id).close()
+                    // Que se siga pudiendo abrir justo la que se estaba viendo, aunque ya no sea la vigente. Si
+                    // no está, se cierra y «Reintentar» abre la de ahora.
+                    link.openContent(s.row.id, s.version).close()
                     if (!s.stopped) p.resume()
                 } catch (e: Exception) {
                     fail(s, e)

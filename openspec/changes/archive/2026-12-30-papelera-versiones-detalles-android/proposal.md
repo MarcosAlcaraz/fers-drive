@@ -13,5 +13,5 @@ Fase 4 de la app nativa (`docs/app-nativa.md`), entrega 4a. La papelera, las ver
 
 - Specs: `app-android`.
 - Código: `apps/android` (`explorer/Details.kt`, `explorer/Changes.kt`, `ui/DetailsScreen.kt`, `ui/TrashScreen.kt` y enganches en el explorador y el visor).
-- La copia del árbol en el teléfono cambia de formato: la anterior se descarta y se vuelve a sincronizar.
+- La copia del árbol en el teléfono cambia de formato: la anterior se sigue leyendo y se renueva al sincronizar.
 - Sin cambios en el servidor, la web, la base de datos ni el formato cifrado.

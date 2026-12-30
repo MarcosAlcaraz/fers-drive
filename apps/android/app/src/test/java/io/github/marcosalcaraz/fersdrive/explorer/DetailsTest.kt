@@ -10,6 +10,7 @@ import io.github.marcosalcaraz.fersdrive.crypto.randomBytes
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -293,5 +294,179 @@ class DetailsTest : WriteTestBase() {
         pass(5)
         assertEquals(3, d.now.versions!!.size)
         assertNull(d.now.error)
+    }
+
+    @Test fun `se puede volver de una version cuyo contenido no se abre`() = runTest {
+        val f = versioned()
+        val e = opened()
+        val d = details(e, f)
+        val before = drive.versionOf(f)
+        val old = drive.olderOf(f).last()
+        // Sobre y metadatos buenos, contenido alterado.
+        drive.blobs.getValue(old).let { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        e.changes.restoreVersion(f, old)
+        pass(5)
+        assertNull(e.changeError())
+        e.save(f, "a.txt", SaveMode.DOWNLOAD)
+        pass(5)
+        assertFalse(host.sinks.last().committed)
+        // La de antes sigue en la lista, y se vuelve a ella.
+        assertFalse(d.now.versions!!.single { it.id == before }.current)
+        e.changes.restoreVersion(f, before)
+        pass(5)
+        assertNull(e.changeError())
+        assertEquals("tres", String(drive.contentOf(f)))
+    }
+
+    private fun TestScope.team(): Triple<Explorer, Id, FakeDrive.Share> {
+        val ana = drive.Person(Id.random(), "ana")
+        val team = drive.folder(ana.root, "Equipo")
+        val f = versioned(team)
+        drive.accept(ana)
+        val s = drive.share(ana, team, GrantRole.EDITOR)
+        val e = opened()
+        pass(1)
+        return Triple(e, f, s)
+    }
+
+    @Test fun `con el permiso recien retirado no se restaura`() = runTest {
+        val (e, f, s) = team()
+        val old = drive.olderOf(f).last()
+        // Caliente: lo comprobado hace un momento no basta.
+        e.changes.rename(f, "b.txt")
+        pass(1)
+        assertNull(e.changeError())
+        drive.shares.remove(s.id)
+        e.changes.restoreVersion(f, old)
+        pass(60)
+        assertTrue(e.changeError() != null)
+        assertEquals(0, writes("POST"))
+    }
+
+    @Test fun `el permiso se pide despues de todo lo demas`() = runTest {
+        val (e, f, s) = team()
+        val old = drive.olderOf(f).last()
+        e.changes.rename(f, "b.txt")
+        pass(1)
+        // Ya sincronizado, y con el grant recién visto al renombrar.
+        drive.onCall = {
+            if (it == "/api/rotations/pending") drive.shares.remove(s.id)
+            null
+        }
+        e.changes.restoreVersion(f, old)
+        pass(60)
+        assertTrue(e.changeError() != null)
+        assertEquals(0, writes("POST"))
+    }
+
+    @Test fun `el permiso se mira otra vez en cada intento`() = runTest {
+        val (e, f, s) = team()
+        val old = drive.olderOf(f).last()
+        var tries = 0
+        drive.before = {
+            if (!it.endsWith("/restore")) null
+            else {
+                tries++
+                // La primera se corta, y mientras tanto lo dejan de lector.
+                drive.shares[s.id] = drive.share(s.from, s.node, GrantRole.READER, s.id)
+                throw java.io.IOException("cut")
+            }
+        }
+        e.changes.restoreVersion(f, old)
+        pass(60)
+        assertEquals("forbidden", e.changeError())
+        assertEquals(1, tries)
+    }
+
+    @Test fun `con una rotacion pendiente no se cambian las versiones`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val f = versioned(a)
+        val e = opened()
+        drive.pending = setOf(a)
+        val old = drive.olderOf(f).last()
+        for (run in listOf(e.changes::deleteVersion, e.changes::restoreVersion)) {
+            run(f, old)
+            pass(5)
+            assertEquals("rotation_pending_owner", e.changeError())
+        }
+        assertEquals(0, drive.writes.size)
+    }
+
+    @Test fun `al cambiar la vigente la lista anterior deja de verse en el acto`() = runTest {
+        val f = versioned()
+        val e = opened()
+        val d = details(e, f)
+        val before = drive.versionOf(f)
+        val old = drive.olderOf(f).last()
+        var restored = false
+        var asked = false
+        var stale: Boolean? = null
+        drive.before = {
+            if (it.endsWith("/restore")) restored = true
+            else if (restored && !asked && it.startsWith("GET /api/sync")) {
+                asked = true
+                stale = d.now.versions?.any { v -> v.current && v.id == before } == true
+            }
+            null
+        }
+        e.changes.restoreVersion(f, old)
+        pass(5)
+        assertEquals(false, stale)
+        assertEquals(old, d.now.versions!!.single { it.current }.id)
+    }
+
+    @Test fun `una lista pedida antes de un cambio no se ensena`() = runTest {
+        val f = versioned()
+        val api = DriveApi(drive)
+        val tree = DriveTree(Ids.user, Ids.root, drive.server.mk, EpochFloors(FloorMarks(Ids.user.toString())))
+        tree.apply(api.sync(0))
+        tree.loadKeyring(null)
+        val d = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        var asked = 0
+        val link = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DriveLink::class.java)) { _, m, _ ->
+            when (m.name) {
+                "getApi" -> api
+                "getTree" -> tree
+                "getWork", "getIo", "getFiles" -> d
+                "versions" -> api.versions(f).also {
+                    // Justo al llegar, el árbol ya tiene otra vigente.
+                    if (asked++ == 0) {
+                        drive.edit(f, "cuatro".toByteArray())
+                        tree.apply(api.sync(tree.since))
+                    }
+                }
+                else -> error(m.name)
+            }
+        } as DriveLink
+        val shown = ArrayList<List<VersionItem>>()
+        val row = RowsTest().row("a.txt")
+        val details = Details(link, host, backgroundScope, backgroundScope, { true }, { _, _ -> listOf(row) }, listOf(f), {})
+        backgroundScope.launch { details.ui.collect { u -> u.versions?.let(shown::add) } }
+        details.refresh(tree)
+        settle()
+        assertEquals(2, asked)
+        assertEquals("ninguna sin la vigente", listOf(4), shown.map { it.size })
+        assertEquals(drive.versionOf(f), shown.single().single { it.current }.id)
+    }
+
+    @Test fun `el visor de una version se entera de que ya es la vigente`() = runTest {
+        val f = versioned()
+        val e = opened()
+        val d = details(e, f)
+        val old = d.now.versions!!.last()
+        d.view(old)
+        pass(1)
+        val v = d.viewer.value!!
+        assertFalse(v.current.value)
+        drive.send("POST", "/api/nodes/$f/versions/${old.id}/restore", null)
+        e.refresh()
+        pass(1)
+        assertTrue(d.viewer.value === v)
+        assertTrue(v.current.value)
+        // Y al revés.
+        drive.send("POST", "/api/nodes/$f/versions/${drive.olderOf(f).first()}/restore", null)
+        e.refresh()
+        pass(1)
+        assertFalse(v.current.value)
     }
 }

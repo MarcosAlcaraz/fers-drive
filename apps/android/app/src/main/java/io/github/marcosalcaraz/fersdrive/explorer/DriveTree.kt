@@ -712,11 +712,12 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
 
     /**
      * Eliminar algo con una rotación comprometida en el llavero también la quita de él, y eso lo hace la web:
-     * si no, avisaría de que el servidor esconde una carpeta.
+     * si no, avisaría de que el servidor esconde una carpeta. Si no se sabe dónde está lo que hay que rotar,
+     * podría estar dentro: tampoco.
      */
     fun assertPurgeable(id: Id) {
         assertInMyTrash(id)
-        if (floors.intents.any { i -> chain(i)?.any { it.id == id } == true }) throw TreeError("rotation_pending")
+        if (floors.intents.any { i -> chain(i)?.any { it.id == id } != false }) throw TreeError("rotation_pending")
     }
 
     /** Lo que el servidor acaba de confirmar que eliminó: [id] y lo que contenía. Las marcas se quedan. */
@@ -743,10 +744,11 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         if (delete) {
             if (n.foreign) throw TreeError("forbidden")
             if (n.version == v) throw TreeError("version_current")
-            return
+        } else {
+            if (!access(n).write) throw TreeError("forbidden")
+            if (isTrashed(n, HashMap())) throw TreeError("trashed")
         }
-        if (!access(n).write) throw TreeError("forbidden")
-        if (isTrashed(n, HashMap())) throw TreeError("trashed")
+        assertWritable(id)
     }
 
     fun rewrap(id: Id, to: Id): Rewrapped {

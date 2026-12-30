@@ -177,10 +177,11 @@ private fun TopBar(actions: Actions, viewer: Viewer, row: FileRow, edit: EditSta
             style = MaterialTheme.typography.titleMedium,
         )
         // De una versión concreta, solo lo que es suyo.
+        val current by viewer.current.collectAsState()
         if (version == null) More(actions, row, edit, menu, viewing = true) { menu = it }
         else {
             IconAction(R.drawable.ic_download, R.string.details_version_download) { actions.save(row, SaveMode.DOWNLOAD, version.id) }
-            if (restorable(row, version)) IconAction(R.drawable.ic_history, R.string.details_version_restore) { edit.version = VersionQuestion(row.id, version, delete = false) }
+            if (restorable(row, current)) IconAction(R.drawable.ic_history, R.string.details_version_restore) { edit.version = VersionQuestion(row.id, version, delete = false) }
         }
     }
 }
