@@ -657,6 +657,17 @@ class AccountPanelTest : CryptoTestBase() {
     }
 
     @Test
+    fun `la administracion se ofrece solo a quien el servidor dice que lo es`() = case {
+        assertFalse(ui.admin)
+        run()
+        assertFalse(ui.admin)
+        server.admin = true
+        panel.refresh()
+        run()
+        assertTrue(ui.admin)
+    }
+
+    @Test
     fun `dos pasos - el administrador no puede quitarla y el secreto no sobrevive al bloqueo`() = case {
         server.admin = true
         run()

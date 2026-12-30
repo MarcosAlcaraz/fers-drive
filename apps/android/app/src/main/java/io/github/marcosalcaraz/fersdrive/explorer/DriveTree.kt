@@ -428,25 +428,73 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         return chain.subList(0, grant + 1)
     }
 
-    /** NK de una carpeta. Los suelos se miran en toda la cadena y siempre, también con la NK en caché. */
+    /** Una carpeta propia ya comprobada hasta la raíz; [key] es null si no se abre, y [error], por qué. */
+    private class Reached(val key: OpenKey?, val depth: Int, val error: Exception?)
+
+    /**
+     * Lo comprobado en una pasada, para no volver a subir hasta la raíz por cada elemento. Solo vale dentro de
+     * un mismo turno del hilo de trabajo: entre medias no cambian ni el árbol ni los suelos.
+     */
+    private class Pass {
+        val seen = HashMap<Id, Reached>()
+
+        /** Lo recibido, solo por carpeta. */
+        val foreign = HashMap<Id, OpenKey>()
+    }
+
+    /**
+     * NK de una carpeta. Los suelos se miran en toda la cadena y siempre, también con la NK en caché; con [pass],
+     * una vez por carpeta.
+     */
+    private fun folderKey(id: Id, pass: Pass?): OpenKey {
+        if (pass == null) return folderKey(id)
+        if (id !in own.nodes) return pass.foreign.getOrPut(id) { folderKey(id) }
+        check(!wiped)
+        val up = ArrayList<DriveNode>()
+        var at: Id? = id
+        while (at != null && at !in pass.seen && up.size <= MAX_DEPTH) {
+            up += own.nodes[at] ?: break
+            at = up.last().parent
+        }
+        var last = at?.let(pass.seen::get)
+        // Sin nada comprobado encima tiene que acabar en mi raíz.
+        if (last == null && (at != null || up.last().id != rootId)) last = Reached(null, 0, TreeError("no_key_path"))
+        for (n in up.asReversed()) {
+            val depth = (last?.depth ?: 0) + 1
+            val above = last?.key
+            last = if (last?.error != null) Reached(null, depth, last.error) else try {
+                if (depth > MAX_DEPTH) throw TreeError("no_key_path")
+                if (belowFloor(n)) throw TreeError("key_rollback")
+                if (hinted(n)) throw TreeError("keyring_stale")
+                Reached(openFolder(n, above), depth, null)
+            } catch (e: TreeError) {
+                Reached(null, depth, e)
+            } catch (e: CryptoError) {
+                Reached(null, depth, e)
+            }
+            pass.seen[n.id] = last
+        }
+        return last!!.key ?: throw last.error!!
+    }
+
     private fun folderKey(id: Id): OpenKey {
         check(!wiped)
         val chain = chain(id) ?: throw TreeError("no_key_path")
         if (chain.any(::belowFloor)) throw TreeError("key_rollback")
         if (hinted(chain[0])) throw TreeError("keyring_stale")
         var parent: OpenKey? = null
-        for (n in opening(chain).asReversed()) {
-            // Un archivo no tiene hijos: nada se abre con su NK.
-            if (!n.folder) throw TreeError("no_key_path")
-            val cached = keys[n.id]
-            parent = if (cached != null && cached.parent === parent && cached.grant === grantOf(n) && cached.node.sameKeyPath(n)) cached
-            else {
-                val open = OpenKey(n, parent, grantOf(n), unwrap(n, parent))
-                keys.put(n.id, open)?.let { memzero(it.nk) }
-                open
-            }
-        }
+        for (n in opening(chain).asReversed()) parent = openFolder(n, parent)
         return parent!!
+    }
+
+    private fun openFolder(n: DriveNode, parent: OpenKey?): OpenKey {
+        // Un archivo no tiene hijos: nada se abre con su NK.
+        if (!n.folder) throw TreeError("no_key_path")
+        val cached = keys[n.id]
+        if (cached != null && cached.parent === parent && cached.grant === grantOf(n) && cached.node.sameKeyPath(n)) return cached
+        val open = OpenKey(n, parent, grantOf(n), unwrap(n, parent))
+        keys.put(n.id, open)?.let { memzero(it.nk) }
+        return open
     }
 
     private fun belowFloor(n: DriveNode) =
@@ -500,9 +548,9 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     }
 
     /** Usa la NK de cualquier nodo; la de un archivo se borra al terminar. */
-    private fun <T> withKey(n: DriveNode, known: OpenKey? = null, block: (ByteArray) -> T): T {
-        if (n.folder) return block(folderKey(n.id).nk)
-        val parent = if (grantOf(n) == null) known ?: n.parent?.let(::folderKey) else {
+    private fun <T> withKey(n: DriveNode, pass: Pass? = null, block: (ByteArray) -> T): T {
+        if (n.folder) return block(folderKey(n.id, pass).nk)
+        val parent = if (grantOf(n) == null) n.parent?.let { folderKey(it, pass) } else {
             // Lo abre su grant, pero una carpeta de encima revertida también cuenta.
             if ((chain(n.id) ?: throw TreeError("no_key_path")).any(::belowFloor)) throw TreeError("key_rollback")
             null
@@ -533,18 +581,11 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
 
     /** Descifra los nombres que falten. */
     fun decryptNames(batch: List<DriveNode>) {
-        // Los hermanos comparten carpeta: su cadena se comprueba una vez en esta pasada.
-        var folder: Id? = null
-        var key: OpenKey? = null
+        val pass = Pass()
         for (n in batch) {
             if (peekName(n) != NodeName.Pending) continue
             val name = try {
-                if (!n.folder && n.parent != null && n.parent != folder && grantOf(n) == null) {
-                    folder = null
-                    key = folderKey(n.parent)
-                    folder = n.parent
-                }
-                withKey(n, key.takeIf { n.parent != null }) { decryptNodeMeta(it, n.id, n.encMeta).name }
+                withKey(n, pass) { decryptNodeMeta(it, n.id, n.encMeta).name }
             } catch (_: CryptoError) {
                 null
             } catch (_: TreeError) {
@@ -679,6 +720,20 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         return withKey(n) { block(it, n) }
     }
 
+    /** Lo mismo con varios, mirando cada carpeta de encima una vez; null en los que no se abren. */
+    internal fun <T> useKeys(ids: Collection<Id>, block: (nk: ByteArray, node: DriveNode) -> T): Map<Id, T?> {
+        val pass = Pass()
+        return ids.associateWith { id ->
+            try {
+                node(id)?.let { n -> withKey(n, pass) { block(it, n) } }
+            } catch (_: TreeError) {
+                null
+            } catch (_: CryptoError) {
+                null
+            }
+        }
+    }
+
     /** Las claves de la cuenta, para firmar y para lo que solo abre su dueño. */
     internal fun <T> useAccount(block: (mk: ByteArray, signSeed: ByteArray) -> T): T {
         check(!wiped)
@@ -761,23 +816,25 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
     }
 
     /**
-     * Eliminar algo con una rotación comprometida en el llavero también la quita de él, y eso lo hace la web:
-     * si no, avisaría de que el servidor esconde una carpeta. Si no se sabe dónde está lo que hay que rotar,
-     * podría estar dentro: tampoco.
+     * Antes de pedir que se elimine [id]: qué habrá que olvidar entonces, por si se corta. Hasta que se vea que
+     * ya no está no se olvida nada.
      */
-    fun assertPurgeable(id: Id) {
+    fun purging(id: Id) {
         assertInMyTrash(id)
-        if (floors.intents.any { i -> chain(i)?.any { it.id == id } != false }) throw TreeError("rotation_pending")
+        floors.purging(id, subtree(id))
     }
 
-    /** Lo que el servidor acaba de confirmar que eliminó: [id] y lo que contenía. Las marcas se quedan. */
+    /**
+     * De lo que se pidió eliminar, lo que ya no existe, por cada petición. Si [synced] y lo que se pidió sigue
+     * ahí, no se eliminó: nada. Lo que otro dispositivo sacó antes sigue siendo mío y conserva lo suyo.
+     */
+    fun purgedSince(): Map<Id, Set<Id>> =
+        if (!synced || !floors.fresh) emptyMap()
+        else floors.purging.mapValues { (root, ids) -> if (node(root) != null) emptySet() else ids.filterTo(HashSet()) { node(it) == null } }
+
+    /** Lo que el servidor acaba de confirmar que eliminó: [id] y lo que contenía. */
     fun purged(id: Id): Set<Id> {
-        val pending = ArrayDeque(listOf(id))
-        val gone = LinkedHashSet<Id>()
-        while (pending.isNotEmpty()) {
-            val at = pending.removeLast()
-            if (at in own.nodes && gone.add(at)) own.children[at]?.keys?.let(pending::addAll)
-        }
+        val gone = subtree(id)
         gone.forEach {
             own.remove(it)
             forget(it)

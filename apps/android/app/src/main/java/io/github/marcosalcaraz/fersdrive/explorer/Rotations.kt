@@ -28,10 +28,15 @@ class Unreadable(
     val inside: Set<Id>,
     /** El último nombre que se pudo leer aquí. */
     val name: String?,
-    /** Dónde está, desde «Mi unidad»; null en lo que tampoco se lea. */
-    val path: List<String?>,
+    private val within: Place?,
     val folder: Boolean,
 ) {
+    /** Una carpeta y la de encima, null si es «Mi unidad»: lo ilegible de una misma rama la comparte. */
+    class Place(val name: String?, val up: Place?)
+
+    /** Dónde está, desde «Mi unidad»; null en lo que tampoco se lea. */
+    val path: List<String?> get() = generateSequence(within) { it.up }.take(DriveTree.MAX_DEPTH).map { it.name }.toList().asReversed()
+
     override fun equals(other: Any?) = other is Unreadable && id == other.id && apart == other.apart && inside == other.inside
     override fun hashCode() = id.hashCode()
     override fun toString() = "Unreadable($id)"
@@ -172,28 +177,19 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, accepted: Set
     // Solo lo más alto de lo ilegible: lo que cuelga va con ello.
     val versionNode = plan.versions.associate { it.id to it.nodeId }
     val candidates = out.lostNodes.toSet() + out.lostVersions.map(versionNode::getValue)
-    fun under(node: Id, set: Set<Id>): Boolean {
-        var at = node
-        while (at != id) {
-            at = parents.getValue(at)
-            if (at in set) return true
-        }
-        return false
-    }
-    val top = candidates.filterTo(HashSet()) { !under(it, candidates) }
     // Un archivo suelto con una versión ilegible: apartarlo no dejaría nada que rotar.
-    if (id in top) throw TreeError("damaged")
-    val apart = parents.keys.filterTo(HashSet()) { it in top || top.isNotEmpty() && under(it, top) }
+    if (id in candidates) throw TreeError("damaged")
+    val apart = highest(id, parents, candidates)
+    val top = apart.values.toHashSet()
     val inside = HashMap<Id, MutableSet<Id>>()
-    for (n in apart) if (n !in top) {
-        var at = parents.getValue(n)
-        while (at !in top) at = parents.getValue(at)
-        inside.getOrPut(at) { HashSet() } += n
+    for ((n, at) in apart) if (n != at) inside.getOrPut(at) { HashSet() } += n
+    val unreadable = unreadable(top, inside, out.lostNames.filter { it !in apart }, parents)
+    if (unreadable.isNotEmpty() && unreadable != accepted) throw RotationBlocked(unreadable)
+    val lostNodes = out.lostNodes.toHashSet()
+    // La NK antigua de un archivo con una versión ilegible, envuelta para mi raíz; null si ya no se puede.
+    val rescued = top.associateWith<Id, ByteArray?> { null } + useKey(rootId) { rootNk, _ ->
+        useKeys(top.filter { it !in lostNodes }) { nk, n -> wrapNodeKey(rootNk, nk, n.id, rootId, n.epoch) }
     }
-    val unreadable = top.map { unreadable(it, true, inside[it].orEmpty(), parents) } +
-        out.lostNames.filter { it !in apart }.map { unreadable(it, false, emptySet(), parents) }
-    if (unreadable.isNotEmpty() && unreadable.toSet() != accepted) throw RotationBlocked(unreadable.toSet())
-    val rescued = top.associateWith { if (it in out.lostNodes) null else forRoot(it) }
 
     val shares = plan.shares.associateBy { it.id }
     val links = plan.links.associate { it.id to it.nodeId }
@@ -233,28 +229,54 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, accepted: Set
     )
 }
 
-private fun DriveTree.unreadable(id: Id, apart: Boolean, inside: Set<Id>, parents: Map<Id, Id>): Unreadable {
-    fun name(n: DriveNode?) = n?.let {
-        decryptNames(listOf(it))
-        (peekName(it) as? NodeName.Known)?.name
+/** De cada nodo que es de [marked] o cuelga de uno, el más alto de ellos. Cada nodo se recorre una vez. */
+internal fun highest(root: Id, parents: Map<Id, Id>, marked: Set<Id>): Map<Id, Id> {
+    if (marked.isEmpty()) return emptyMap()
+    val found = HashMap<Id, Id?>()
+    found[root] = root.takeIf { it in marked }
+    val up = ArrayList<Id>()
+    for (n in parents.keys) {
+        var at = n
+        while (at !in found) {
+            up += at
+            at = parents.getValue(at)
+        }
+        var top = found[at]
+        for (x in up.asReversed()) {
+            if (top == null && x in marked) top = x
+            found[x] = top
+        }
+        up.clear()
     }
-    // Lo que el servidor no trajo al sincronizar solo se sabe de quién cuelga.
-    val path = ArrayList<String?>()
-    var at = parents[id]
-    while (at != null && at != rootId && path.size < DriveTree.MAX_DEPTH) {
-        path += name(node(at))
-        at = parents[at] ?: node(at)?.parent
-    }
-    return Unreadable(id, apart, inside, name(node(id)), path.asReversed(), node(id)?.folder ?: inside.isNotEmpty())
+    return found.entries.mapNotNull { (n, top) -> top?.let { n to it } }.toMap(HashMap())
 }
 
-/** La NK antigua de un archivo con una versión ilegible, envuelta para mi raíz; null si ya no se puede. */
-private fun DriveTree.forRoot(id: Id): ByteArray? = try {
-    useKey(rootId) { rootNk, _ -> useKey(id) { nk, n -> wrapNodeKey(rootNk, nk, id, rootId, n.epoch) } }
-} catch (_: TreeError) {
-    null
-} catch (_: CryptoError) {
-    null
+/** Lo que se le enseña al dueño. Las carpetas de encima se recorren y se leen una vez, aunque cuelgue mucho de ellas. */
+private fun DriveTree.unreadable(top: Set<Id>, inside: Map<Id, Set<Id>>, unnamed: List<Id>, parents: Map<Id, Id>): Set<Unreadable> {
+    // Lo que el servidor no trajo al sincronizar solo se sabe de quién cuelga.
+    fun above(id: Id) = (parents[id] ?: node(id)?.parent)?.takeIf { it != rootId }
+    val around = LinkedHashSet<Id>()
+    for (id in top + unnamed) {
+        var at: Id? = id
+        while (at != null && around.add(at)) at = above(at)
+    }
+    decryptNames(around.mapNotNull(::node))
+    fun name(id: Id) = node(id)?.let { (peekName(it) as? NodeName.Known)?.name }
+    val places = HashMap<Id, Unreadable.Place>()
+    val up = ArrayList<Id>()
+    fun place(id: Id): Unreadable.Place? {
+        var at = above(id)
+        while (at != null && at !in places) {
+            up += at
+            at = above(at)
+        }
+        var last = at?.let(places::getValue)
+        for (x in up.asReversed()) last = Unreadable.Place(name(x), last).also { places[x] = it }
+        up.clear()
+        return last
+    }
+    fun item(id: Id, apart: Boolean, inside: Set<Id>) = Unreadable(id, apart, inside, name(id), place(id), node(id)?.folder ?: inside.isNotEmpty())
+    return top.mapTo(HashSet()) { item(it, true, inside[it].orEmpty()) }.apply { unnamed.mapTo(this) { item(it, false, emptySet()) } }
 }
 
 private fun body(
@@ -304,6 +326,13 @@ internal fun uncertain(e: Exception) = e is IOException || e is LoginError && (e
  * dispositivo. Desde el hilo principal y con el turno de los cambios (`Changes.exclusive`).
  */
 internal class Rotations(private val link: DriveLink, private val keyring: Keyring) {
+    /** Accesos que no se mantuvieron en una rotación que nadie estaba mirando: antes de escribir, al mover o a medias. */
+    var onDropped: (List<DroppedGrant>) -> Unit = {}
+
+    private fun tell(dropped: List<DroppedGrant>) {
+        if (dropped.isNotEmpty()) onDropped(dropped)
+    }
+
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }
     private suspend fun <T> io(block: () -> T): T = withContext(link.io) { block() }
 
@@ -367,7 +396,11 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
                 return Rotated(dropped, quarantined)
             } catch (e: Exception) {
                 val stale = (e as? TreeError)?.code == "rotation_stale" || (e as? LoginError)?.code == "rotation_stale"
-                if (late > MAX_LATE || ++attempt >= MAX_ATTEMPTS || !stale && !uncertain(e)) throw e
+                if (late > MAX_LATE || ++attempt >= MAX_ATTEMPTS || !stale && !uncertain(e)) {
+                    // Los de una que sí se guardó antes de esta.
+                    tell(dropped)
+                    throw e
+                }
                 delay(500L shl attempt)
             }
         }
@@ -387,7 +420,7 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
         val (mine, server) = pending
         if (server.isNotEmpty()) throw TreeError("rotation_pending_owner")
         // Una de arriba cubre también las de abajo.
-        for (root in mine) if (work { root in floors.intents }) rotate(root)
+        for (root in mine) if (work { root in floors.intents }) tell(rotate(root).dropped)
     }
 
     /**
@@ -398,7 +431,7 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
      * cortada, que lo haga dentro. Lanza lo que lance [change]; el fallo de la rotación, que se retomará, lo
      * recibe [onPending].
      */
-    suspend fun withAccessCheck(id: Id, to: Id, onPending: (Exception) -> Unit, change: suspend () -> Unit): Rotated? {
+    suspend fun withAccessCheck(id: Id, to: Id, onPending: (Exception) -> Unit, change: suspend () -> Unit) {
         link.freshen(force = true)
         ensureWritable(id)
         ensureWritable(to)
@@ -414,11 +447,10 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
         try {
             link.freshen(force = true)
             // Quizá se compartió justo antes de moverlo: entonces lo marca el servidor.
-            return if (lost || work { node(id)?.foreign == false && id in pendingRotations }) rotate(id) else null
+            if (lost || work { node(id)?.foreign == false && id in pendingRotations }) tell(rotate(id).dropped)
         } catch (e: Exception) {
             if (link.errorOf(e).status == 401) throw e
             onPending(e)
-            return null
         }
     }
 

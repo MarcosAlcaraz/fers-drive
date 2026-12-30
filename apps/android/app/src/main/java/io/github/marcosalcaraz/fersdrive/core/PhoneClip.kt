@@ -10,12 +10,12 @@ import android.os.PersistableBundle
 class PhoneClip(context: Context) : Clip {
     private val manager = context.getSystemService(ClipboardManager::class.java)
 
-    override fun put(secret: String) {
-        val clip = ClipData.newPlainText("", secret)
+    override fun put(text: String, ours: Boolean) {
+        val clip = ClipData.newPlainText("", text)
         clip.description.extras = PersistableBundle().apply {
             // Android 13+ no lo enseña en la vista previa.
             putBoolean("android.content.extra.IS_SENSITIVE", true)
-            putBoolean(OURS, true)
+            if (ours) putBoolean(OURS, true)
         }
         manager.setPrimaryClip(clip)
     }

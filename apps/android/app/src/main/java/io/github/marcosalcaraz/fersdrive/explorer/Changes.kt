@@ -112,8 +112,6 @@ data class ChangeUi(
     val rotation: Rotation = Rotation.NO,
     /** Al tirar o restaurar: los que ya se habían eliminado del todo en otro sitio. */
     val gone: Int = 0,
-    /** Accesos que no se mantuvieron al actualizar las claves. */
-    val dropped: List<DroppedGrant> = emptyList(),
     /** Al eliminar: los que alguien sacó antes de la papelera, y se quedan. */
     val kept: Int = 0,
     /** [item] sigue en la papelera. */
@@ -128,6 +126,7 @@ data class ChangeUi(
 internal class Changes(
     private val link: DriveLink,
     private val rotations: Rotations,
+    private val keyring: Keyring,
     private val scope: CoroutineScope,
     private val copyName: (String) -> String,
 ) {
@@ -170,7 +169,6 @@ internal class Changes(
 
         /** Uno de los movidos que tiene una rotación pendiente. */
         var rotated: Id? = null
-        val dropped = ArrayList<DroppedGrant>()
 
         /** Tiene el turno de los cambios: puede rotar sin pedirlo. */
         var exclusive = true
@@ -184,7 +182,6 @@ internal class Changes(
             toRoot,
             if (rotated != null) Rotation.YES else if (moved.values.any { it.by === this }) Rotation.UNKNOWN else Rotation.NO,
             gone.size,
-            dropped.toList(),
             kept.size,
             inTrash = failed != null && (kind == ChangeKind.RESTORE || kind == ChangeKind.PURGE || undoes?.kind == ChangeKind.TRASH),
         )
@@ -289,7 +286,7 @@ internal class Changes(
         c.shared = c.shared || here.any { it?.foreign == true }
         // Esto no cifra nada; sacar algo a «Mi unidad», sí, y lo pone al día por su cuenta.
         if (c.kind !in KEYLESS && c.undoes?.kind != ChangeKind.TRASH) link.freshen()
-        // Irreversible: con las rotaciones que diga el llavero de ahora, en cada lote y en cada reintento.
+        // Irreversible, y al acabar se quita del llavero lo de cada uno: con el de ahora.
         if (c.kind == ChangeKind.PURGE) link.freshen(force = true)
         precheck(c)
         for (id in c.items) {
@@ -301,6 +298,28 @@ internal class Changes(
             c.done += id
             _ui.value = c.ui(running = true)
         }
+        if (c.kind == ChangeKind.PURGE) try {
+            // Lo que otro dispositivo sacó de ahí justo antes no se eliminó.
+            link.resync()
+            tidy()
+        } catch (e: Exception) {
+            // Lo eliminado, eliminado está: lo que falte se olvida en la próxima sincronización.
+            if (link.errorOf(e).status == 401) throw e
+        }
+    }
+
+    /**
+     * Quita del llavero, y después de este teléfono, los permisos, las rotaciones comprometidas y los suelos de
+     * lo que se eliminó para siempre desde aquí. Solo de lo que ya no está tras pedirlo; si se corta, se retoma
+     * tras sincronizar. Con el turno de los cambios ([exclusive]).
+     */
+    suspend fun tidy() {
+        val gone = work { purgedSince() }
+        if (gone.isEmpty()) return
+        val ids = gone.values.flatMapTo(HashSet()) { it }
+        if (ids.isNotEmpty()) keyring.update { forget(ids) }
+        work { gone.forEach(floors::purged) }
+        link.saveFloors()
     }
 
     /** Lo que se sabe de antemano que no se puede hacer no deja un lote a medias. */
@@ -319,7 +338,7 @@ internal class Changes(
             ChangeKind.COPY -> each { assertCopyable(it, c.target) }
             ChangeKind.TRASH -> each { assertTrashable(it) }
             ChangeKind.RESTORE -> each { assertInMyTrash(it) }
-            ChangeKind.PURGE -> each { assertPurgeable(it) }
+            ChangeKind.PURGE -> each { assertInMyTrash(it) }
             ChangeKind.UNDO -> if (c.undoes!!.kind == ChangeKind.MOVE) each { assertMovable(it, c.undoes.from.getValue(it)) }
             else -> Unit
         }
@@ -422,7 +441,7 @@ internal class Changes(
     /** Cuelga [id] de [to] y, si con ello alguien pierde el acceso, rota. Lo movido queda movido aunque la rotación falle. */
     private suspend fun rotating(c: Change, id: Id, to: Id, change: suspend () -> Unit) {
         var pending: Exception? = null
-        rotations.withAccessCheck(id, to, { pending = it }, change)?.let { c.dropped += it.dropped }
+        rotations.withAccessCheck(id, to, { pending = it }, change)
         // Sin respuesta, se vuelve a mirar en la próxima sincronización.
         if (pending == null) moved.remove(id) else if (!uncertain(pending)) c.rotated = id
     }
@@ -481,9 +500,9 @@ internal class Changes(
         try {
             settle(c, id, { t -> t.node(id)?.trashed != true }) {
                 if (work { node(id) }?.trashed != true) return@settle
-                work { assertPurgeable(id) }
+                work { purging(id) }
+                link.saveFloors()
                 io { link.api.purge(id) }
-                // Enganche de 4b: aquí se quitan del llavero los grants y suelos de lo eliminado (`purge` de la web).
                 work { purged(id) }
                 link.changed()
             }
@@ -497,8 +516,15 @@ internal class Changes(
     }
 
     private suspend fun restoreVersion(c: Change, id: Id, v: Id) = settle(c, id, { t -> t.node(id)?.version == v }) {
-        val chosen = io { link.api.versions(id) }.firstOrNull { it.id == v }
+        suspend fun ask() = io { link.api.versions(id) }.firstOrNull { it.id == v }
+        val epoch = work { node(id)?.epoch }
+        var chosen = ask()
         latest(c, id)
+        // Se cambiaron las claves entre medias, quizá aquí mismo: la de antes ya no abre.
+        if (work { node(id)?.epoch } != epoch) {
+            chosen = ask()
+            latest(c, id)
+        }
         work { assertVersionChange(id, v, delete = false) }
         if (work { node(id)?.version } == v) return@settle
         if (chosen == null) throw LoginError("version_gone")

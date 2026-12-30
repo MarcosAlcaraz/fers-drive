@@ -26,9 +26,11 @@ class FloorMarks(
     val grants: MutableMap<Id, Long> = HashMap(),
     /**
      * De qué carpeta y epoch eran los enlaces y solicitudes que se quitaron desde aquí: su copia va atada a esa
-     * epoch, así que con una mayor ya no abren. El llavero solo guarda sus ids.
+     * epoch, así que con una mayor ya no abren. El llavero solo guarda sus ids. [PURGED]: la eliminé yo.
      */
     val gone: MutableMap<Id, Pair<Id, Long>> = LinkedHashMap(),
+    /** Lo que se pidió eliminar para siempre y qué se olvidará cuando se vea que ya no está. */
+    val purging: MutableMap<Id, Set<Id>> = LinkedHashMap(),
 ) {
     /** Sube con cada cambio; [dirty] hasta que se confirma esa escritura con [saved]. */
     var revision = 0L
@@ -62,6 +64,21 @@ class FloorMarks(
         revision++
     }
 
+    fun purge(root: Id, ids: Set<Id>) {
+        if (purging[root] == ids) return
+        purging[root] = ids
+        revision++
+    }
+
+    /** Se eliminó de verdad y el llavero ya no lo tiene, o no se eliminó ([gone] vacío). */
+    fun purged(root: Id, gone: Set<Id>) {
+        purging -= root
+        epochs -= gone
+        unsaved -= gone
+        for ((id, at) in this.gone.entries.toList()) if (at.first in gone) this.gone[id] = at.first to PURGED
+        revision++
+    }
+
     fun rememberCounter(value: Long, sha: String) {
         if (value < counter || value == counter && hash != null) return
         counter = value
@@ -84,12 +101,16 @@ class FloorMarks(
             "epochs" to epochs.entries.associate { it.key.toString() to it.value },
             "grants" to grants.entries.associate { it.key.toString() to it.value },
             "gone" to gone.entries.associate { (id, at) -> id.toString() to linkedMapOf("node" to at.first.toString(), "epoch" to at.second) },
+            "purging" to purging.entries.associate { (id, ids) -> id.toString() to ids.map(Id::toString) },
         ),
     )
 
     internal companion object {
         /** Como `epochMarks.ts`. */
         const val MAX = 200_000
+
+        /** Por debajo de cualquier epoch. */
+        const val PURGED = -1L
 
         fun parse(userId: String, text: String): FloorMarks {
             val o = try {
@@ -107,8 +128,11 @@ class FloorMarks(
                 readEpochs(o["grants"]),
                 (o["gone"] as? Map<*, *>).orEmpty().entries.mapNotNull { (id, at) ->
                     val m = at as? Map<*, *>
-                    val epoch = (m?.get("epoch") as? Long)?.takeIf { it >= 0 } ?: return@mapNotNull null
+                    val epoch = (m?.get("epoch") as? Long)?.takeIf { it >= PURGED } ?: return@mapNotNull null
                     (parseId(id) ?: return@mapNotNull null) to ((parseId(m["node"]) ?: return@mapNotNull null) to epoch)
+                }.toMap(LinkedHashMap()),
+                (o["purging"] as? Map<*, *>).orEmpty().entries.mapNotNull { (id, ids) ->
+                    (parseId(id) ?: return@mapNotNull null) to (ids as? List<*>).orEmpty().mapNotNullTo(HashSet<Id>(), ::parseId)
                 }.toMap(LinkedHashMap()),
             )
         }
@@ -246,11 +270,26 @@ class EpochFloors(private val marks: FloorMarks) {
     /** Se quitó desde aquí un enlace o una solicitud de [node], de la epoch [epoch]. */
     fun removed(id: Id, node: Id, epoch: Long) = marks.rememberGone(id, node, epoch)
 
-    /** Lo quitado ya no abre: su carpeta tiene claves posteriores, o no existe ([exists]). Sin saber de cuál era, sí protege. */
-    fun spent(id: String, exists: (Id) -> Boolean): Boolean {
+    /**
+     * Lo quitado ya no abre: consta que su carpeta tiene claves posteriores, o que la eliminé yo para siempre desde
+     * aquí. Que el servidor diga que no existe no basta, y sin saber de cuál era, sí protege.
+     */
+    fun spent(id: String): Boolean {
         val (node, epoch) = parseId(id)?.let(marks.gone::get) ?: return false
-        return floor(node) > epoch || !exists(node)
+        return floor(node) > epoch
     }
+
+    val purging: Map<Id, Set<Id>> get() = marks.purging
+
+    /** Se va a pedir que se elimine [root] con todo lo suyo, [ids]: se anota lo que conste de ello en algún sitio. */
+    fun purging(root: Id, ids: Set<Id>) {
+        val known = prefs.grants.values.mapTo(HashSet()) { it.node } + prefs.rotations.keys + prefs.epochs.keys + marks.epochs.keys +
+            marks.gone.values.map { it.first }
+        val left = ids.filterTo(HashSet()) { it in known }
+        if (left.isNotEmpty()) marks.purge(root, left)
+    }
+
+    fun purged(root: Id, gone: Set<Id>) = marks.purged(root, gone)
 
     fun exposed(ids: Collection<Id>) = marks.exposed(ids)
 

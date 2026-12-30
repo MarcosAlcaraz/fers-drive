@@ -89,7 +89,10 @@ data class PanelUi(
     val about: ServerAbout? = null,
     /** Cambia cuando los campos de contraseña ya no hacen falta. */
     val form: Int = 0,
-)
+) {
+    /** Lo dice el servidor, que es quien lo comprueba: solo decide si se enseña la administración. */
+    val admin get() = me?.admin == true
+}
 
 /**
  * Ajustes de una cuenta con la sesión de su explorador. Solo hilo principal; la red y Argon2id van a [io].

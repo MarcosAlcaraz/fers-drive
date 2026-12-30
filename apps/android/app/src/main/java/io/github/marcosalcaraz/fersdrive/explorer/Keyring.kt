@@ -72,6 +72,16 @@ class KeyringPrefs private constructor(
         epochs[node] = maxOf(epochs[node] ?: 0, epoch)
     }
 
+    /**
+     * Lo de unos nodos que ya no existen, como `purge` de la web: permisos, rotaciones comprometidas y suelos.
+     * Los enlaces y solicitudes quitados se quedan: su lista no dice de quién eran.
+     */
+    fun forget(nodes: Set<Id>) {
+        grants.values.removeAll { it.node in nodes }
+        rotations.keys.removeAll(nodes)
+        epochs.keys.removeAll(nodes)
+    }
+
     /** Fija las claves de una persona. Aceptar a alguien con un nombre ya usado por otro lo sustituye. */
     fun pin(o: Owner, verified: Boolean) {
         val id = o.id.toString()

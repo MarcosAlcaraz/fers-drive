@@ -237,7 +237,6 @@
     <string name="explorer_action_download">Descargar</string>
     <string name="explorer_action_open_with">Abrir con…</string>
     <string name="explorer_action_send">Enviar a otra app…</string>
-    <string name="explorer_action_web">Más en la web…</string>
     <string name="explorer_unreadable">(no se puede descifrar)</string>
     <string name="explorer_pending">Recibido, sin aceptar</string>
     <string name="explorer_is_starred">Destacado</string>
@@ -312,6 +311,7 @@
     <string name="explorer_change_stop">Detener</string>
     <string name="explorer_change_partial">Hechos %1$d de %2$d. %3$s</string>
     <string name="explorer_open_web">Abrir en la web</string>
+    <string name="explorer_admin">Administración</string>
     <string name="explorer_change_rotation">No se pudieron actualizar las claves de lo que se movió. Termínalo en «Compartir».</string>
     <string name="explorer_error_stopped">Detenido.</string>
     <string name="explorer_error_rotation_pending">Esta carpeta tiene una actualización de claves sin terminar. Termínala en «Compartir».</string>
@@ -670,9 +670,9 @@
     <string name="sharing_unreadable_folder">Carpeta sin nombre legible (%1$s)</string>
     <string name="sharing_unreadable_item">Elemento sin nombre legible (%1$s)</string>
     <string name="sharing_unreadable_in">En %1$s</string>
-    <string name="sharing_unreadable_rename">Su nombre no se puede descifrar. Se queda en su sitio con el nombre «%1$s».</string>
+    <string name="sharing_unreadable_rename">Su nombre no se puede descifrar. Se queda en su sitio con el nombre «%1$s». Si llegó por una solicitud, puede perderse también el nombre de quien lo envió. El contenido, el tamaño, el tipo y la fecha no cambian.</string>
     <string name="sharing_unreadable_apart">No se puede descifrar. Pasa a tu papelera y nadie más tendrá acceso.</string>
-    <string name="sharing_error_gone_full">Has revocado demasiados enlaces y solicitudes, y olvidar los antiguos permitiría reutilizarlos. No se ha cambiado nada.</string>
+    <string name="sharing_error_gone_full">Has revocado demasiados enlaces y solicitudes, y olvidar los antiguos permitiría reutilizarlos. No se ha cambiado nada. Para hacer sitio, cambia las claves de una carpeta de la que borraste solicitudes desde este teléfono (por ejemplo, quitando un acceso), o hazlo desde el dispositivo donde revocaste los demás.</string>
     <string name="explorer_floors_unsaved">No se pueden guardar en el teléfono los datos que protegen contra una reversión de claves. Libera espacio: mientras tanto puedes ver y descargar, pero no cambiar lo afectado.</string>
     <plurals name="sharing_unreadable_apart_with">
         <item quantity="one">No se puede descifrar. Pasa a tu papelera con %1$d elemento que lleva dentro, y nadie más tendrá acceso.</item>
@@ -694,7 +694,6 @@
     <string name="explorer_open_trash">Ir a la papelera</string>
     <string name="explorer_more_actions">Más acciones</string>
     <string name="explorer_folder_details">Detalles de esta carpeta</string>
-    <string name="explorer_error_restore_access">Su carpeta ya no existe y, al restaurarlo en Mi unidad, alguien perdería el acceso y hay que cambiar las claves. Hazlo en la web.</string>
     <string name="explorer_error_version_current">La versión actual no se puede eliminar.</string>
     <string name="explorer_error_version_gone">Esa versión ya no existe.</string>
     <string name="explorer_version_restored">Versión restaurada</string>
@@ -717,6 +716,9 @@
     <string name="details_access">Acceso</string>
     <string name="details_shared">Compartido con otras personas</string>
     <string name="details_not_shared">Solo tú</string>
+    <string name="details_nobody">Nadie más tiene acceso.</string>
+    <string name="details_manage_sharing">Gestionar el acceso</string>
+    <string name="details_rotation_pending">Hay que actualizar sus claves. Ábrelo en «Gestionar el acceso».</string>
     <string name="details_reader">Lector</string>
     <string name="details_editor">Editor</string>
     <string name="details_original">Fecha del archivo original</string>

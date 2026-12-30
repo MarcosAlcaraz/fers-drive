@@ -89,6 +89,21 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
         }
     }
 
+    /** Quién llega a algo propio y por dónde, como lo dice el servidor y comprobado con el llavero. */
+    suspend fun access(id: Id, folder: Boolean): SharedWith {
+        val shares = io { link.api.shares(id) }
+        val links = io { link.api.links(id) }
+        val requests = if (folder) io { link.api.requests() }.filter { it.folder == id } else emptyList()
+        if (shares.direct.any { it.node != id } || links.any { it.node != id }) throw LoginError("bad_response")
+        val titles = requests.map { RequestUi(it, titleOf(it)) }
+        return work {
+            SharedWith(
+                shares.direct.map { PersonUi(it, floors.check(it.grantee)) }, shares.inherited, links, titles,
+                received().count { it.parent == id }, shares.rotationPending || id in floors.intents,
+            )
+        }
+    }
+
     // --- Personas --------------------------------------------------------------------------
 
     /** Las claves que presenta el servidor, sin fiarse aún de ellas. */
@@ -162,16 +177,21 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
     }
 
     /** Quita el acceso y cambia las claves, siempre, diga lo que diga el servidor de si hace falta. */
-    suspend fun removeShare(share: OutShare): Rotated = revoke(share.node, share.id, forever = false) { link.api.removeShare(share.id) }
+    suspend fun removeShare(share: OutShare): Rotated = revoke(share.node, share.id, proof = null) { link.api.removeShare(share.id) }
 
-    private suspend fun revoke(node: Id, id: Id, forever: Boolean, send: () -> Unit): Rotated {
+    /**
+     * [proof], solo en lo que no puede volver a usarse nunca: ¿consta que era de esa carpeta y de su epoch de
+     * ahora? La carpeta la dice el servidor, y con otra la revocación parecería gastada antes de tiempo.
+     */
+    private suspend fun revoke(node: Id, id: Id, proof: (DriveTree.() -> Boolean)?, send: () -> Unit): Rotated {
         link.freshen(force = true)
         // Mío seguro: la intención se queda anotada hasta que se cumpla.
         work { if (node(node)?.let { !it.foreign && it.parent != null } != true) throw TreeError("forbidden") }
         val spent = work { spentGone() }
+        val known = proof != null && work(proof)
         keyring.update {
             intend(node, "revoke", id)
-            if (forever) addGone(id, spent)
+            if (proof != null) addGone(id, spent)
         }
         try {
             io(send)
@@ -180,7 +200,7 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
             if (e.status != 404) throw e
         }
         return rotations.rotate(node).also {
-            if (!forever) return@also
+            if (!known) return@also
             // Con la carpeta ya rotada su copia no abre. Si se cortó antes, la revocación cuenta como que protege.
             work { floors.removed(id, node, node(node)!!.epoch - 1) }
             link.saveFloors()
@@ -188,7 +208,7 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
     }
 
     /** Las revocaciones que ya no protegen nada. Se mira ahora: la lista se usa fuera del hilo del árbol. */
-    private fun DriveTree.spentGone(): (String) -> Boolean = floors.prefs.gone.filterTo(HashSet()) { floors.spent(it) { n -> node(n) != null } }::contains
+    private fun DriveTree.spentGone(): (String) -> Boolean = floors.prefs.gone.filterTo(HashSet()) { floors.spent(it) }::contains
 
     /** Dejo de tener acceso a algo recibido. No rota: ya tenía sus claves. */
     suspend fun leave(root: Id) {
@@ -329,7 +349,19 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
     }
 
     /** Lo borra, no vuelve a usarse aunque el servidor lo traiga, y cambia las claves: quien tuvo la dirección las conocía. */
-    suspend fun revokeLink(l: OwnerLink): Rotated = revoke(l.node, l.id, forever = true) { link.api.removeLink(l.id) }
+    suspend fun revokeLink(l: OwnerLink): Rotated = revoke(l.node, l.id, {
+        floors.prefs.grants[l.id]?.node == l.node || proves { memzero(linkSecret(l)) }
+    }) { link.api.removeLink(l.id) }
+
+    /** La copia del dueño lleva en el AAD su carpeta y su epoch: si abre, son esas. */
+    private inline fun proves(open: () -> Unit): Boolean = try {
+        open()
+        true
+    } catch (_: TreeError) {
+        false
+    } catch (_: CryptoError) {
+        false
+    }
 
     // --- Solicitudes -----------------------------------------------------------------------
 
@@ -423,9 +455,13 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
         for (n in work { received() }) if (n.wrapRef == r.id) adopt(n.id, listOf(r))
         link.resync()
         if (work { received().any { it.wrapRef == r.id } }) throw TreeError("request_pending")
+        // Su carpeta y su epoch las dice el servidor. Antes de anotarla: después ya no se abre.
+        val known = work { proves { requestKey(r) { } } }
         keyring.update { addGone(r.id, spent) }
-        work { floors.removed(r.id, r.folder, maxOf(r.epoch, node(r.folder)?.epoch ?: 0)) }
-        link.saveFloors()
+        if (known) {
+            work { floors.removed(r.id, r.folder, maxOf(r.epoch, node(r.folder)?.epoch ?: 0)) }
+            link.saveFloors()
+        }
         try {
             io { link.api.removeRequest(r.id) }
         } catch (e: LoginError) {

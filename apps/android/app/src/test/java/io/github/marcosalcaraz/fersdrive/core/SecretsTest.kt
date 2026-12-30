@@ -12,9 +12,9 @@ class SecretsTest {
         var text: String? = null
         var mine = false
         var focused = true
-        override fun put(secret: String) {
-            text = secret
-            mine = true
+        override fun put(text: String, ours: Boolean) {
+            this.text = text
+            mine = ours
         }
         fun other(value: String) {
             text = value
@@ -67,9 +67,20 @@ class SecretsTest {
         clip.onFocus()
         assertEquals(null, phone.text)
         // Lo que dejó un proceso anterior.
-        phone.put("vieja")
+        phone.put("vieja", ours = true)
         SecretClipboard(phone, backgroundScope).onFocus()
         assertEquals(null, phone.text)
+    }
+
+    @Test
+    fun `un enlace copiado se queda, tambien tras un secreto`() = runTest {
+        val phone = Phone()
+        val clip = SecretClipboard(phone, backgroundScope)
+        clip.copy("clave")
+        clip.copyLink("https://drive.test/s/1#x")
+        advanceTimeBy(60_001)
+        clip.expire()
+        assertEquals("https://drive.test/s/1#x", phone.text)
     }
 
     @Test

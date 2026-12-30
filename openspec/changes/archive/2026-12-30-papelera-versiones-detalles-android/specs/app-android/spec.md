@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Papelera en el explorador
-El explorador SHALL mostrar los elementos propios de la papelera con su fecha de borrado y los días que quedan según el servidor, ordenarlos y restaurarlos, de uno en uno o varios. Abrir algo de la papelera SHALL avisar de que hay que restaurarlo. Lo que exija cambiar claves SHALL rechazarse antes de cambiar nada y ofrecerse en la web.
+El explorador SHALL mostrar los elementos propios de la papelera con su fecha de borrado y los días que quedan según el servidor, ordenarlos y restaurarlos, de uno en uno o varios. Abrir algo de la papelera SHALL avisar de que hay que restaurarlo. Si alguien pierde el acceso con ello, la app MUST anotarlo antes, cambiar las claves después y retomarlo si se corta.
 
 #### Scenario: Restaurar en su sitio
 - **WHEN** el usuario restaura un archivo y su carpeta existe
@@ -13,10 +13,10 @@ El explorador SHALL mostrar los elementos propios de la papelera con su fecha de
 
 #### Scenario: Restaurar quitaría acceso
 - **WHEN** ese archivo era de una carpeta compartida con alguien
-- **THEN** no cambia nada y la app ofrece hacerlo en la web
+- **THEN** vuelve a «Mi unidad» con claves nuevas y esa persona ya no lo abre
 
 ### Requirement: Eliminar para siempre en el explorador
-El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Antes de cada lote MUST pedir el llavero vigente; una carpeta con un cambio de claves sin terminar, o uno que no se sabe dónde está, SHALL dejarlo para la web.
+El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Una rotación anotada, dentro o en paradero desconocido, MUST NOT impedirlo.
 
 #### Scenario: Restaurado en otro dispositivo
 - **WHEN** el usuario vacía la papelera y otro dispositivo acaba de restaurar uno de los elementos
@@ -26,8 +26,19 @@ El explorador SHALL eliminar para siempre uno o varios elementos de la papelera,
 - **WHEN** la conexión se corta a mitad y el usuario pulsa «Reintentar»
 - **THEN** la app sincroniza y elimina solo lo que falta de lo confirmado
 
+### Requirement: Llavero tras eliminar
+Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
+
+#### Scenario: Corte al limpiar
+- **WHEN** se elimina una carpeta compartida y la app se cierra antes de guardar el llavero
+- **THEN** al volver a sincronizar se quita lo suyo y nada más
+
+#### Scenario: El servidor deja de enseñar una carpeta
+- **WHEN** desaparece algo que el usuario no eliminó desde el teléfono
+- **THEN** el llavero conserva sus permisos, suelos y rotaciones
+
 ### Requirement: Detalles en el explorador
-El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación, el dueño, el acceso y las fechas de un elemento, desde su menú, la carpeta actual y el visor; con varios elegidos, cuántos son y lo que ocupan. SHALL seguir los cambios del árbol, conservarse al girar y, sin conexión, mostrar lo que haya en el teléfono. El remitente de una solicitud MUST mostrarse como declarado por él.
+El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación, el dueño, el acceso y las fechas de un elemento, desde su menú, la carpeta actual y el visor; con varios elegidos, cuántos son y lo que ocupan. De lo propio SHALL enseñar personas, enlaces y solicitudes, y abrir «Compartir». SHALL seguir los cambios del árbol, conservarse al girar y, sin conexión, mostrar lo que haya en el teléfono. El remitente de una solicitud MUST mostrarse como declarado por él.
 
 #### Scenario: Desde el visor
 - **WHEN** el usuario abre los detalles de un vídeo que está viendo

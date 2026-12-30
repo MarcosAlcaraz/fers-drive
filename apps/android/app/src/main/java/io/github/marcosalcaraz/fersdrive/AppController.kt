@@ -506,7 +506,16 @@ class AppController(val app: Application) {
     /** Copia un secreto, que se borra solo (ver [SecretClipboard]). */
     fun copySecret(text: String) {
         clipboard.copy(text)
-        // Desde Android 13 lo confirma el sistema.
+        copied()
+    }
+
+    fun copyLink(url: String) {
+        clipboard.copyLink(url)
+        copied()
+    }
+
+    /** Desde Android 13 lo confirma el sistema. */
+    private fun copied() {
         if (Build.VERSION.SDK_INT < 33) toast(app.getString(R.string.copied))
     }
 

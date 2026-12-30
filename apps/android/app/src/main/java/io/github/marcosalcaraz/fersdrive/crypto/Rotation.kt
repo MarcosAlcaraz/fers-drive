@@ -75,7 +75,7 @@ class RotationOutput(
     val lostNodes: MutableList<Id> = ArrayList(),
     /** Versiones cuya CVK no abre. */
     val lostVersions: MutableList<Id> = ArrayList(),
-    /** Nodos con el nombre ilegible: salen con uno provisional ([provisionalName]). Sin confirmarlo no se manda. */
+    /** Nodos con el nombre ilegible: salen con uno provisional ([provisionalName]) y lo demás que se lea. Sin confirmarlo no se manda. */
     val lostNames: MutableList<Id> = ArrayList(),
 )
 
@@ -188,7 +188,7 @@ fun rotateSubtree(input: RotationInput): RotationOutput {
             newKeys[node.id] = newNk
             val meta = openOrNull { decryptNodeMeta(oldNk, node.id, node.encMeta) } ?: run {
                 out.lostNames += node.id
-                NodeMeta(mapOf("name" to provisionalName(node.id)))
+                NodeMeta(salvageNodeMeta(oldNk, node.id, node.encMeta) + ("name" to provisionalName(node.id)))
             }
             out.nodes += RotatedNode(
                 node.id,

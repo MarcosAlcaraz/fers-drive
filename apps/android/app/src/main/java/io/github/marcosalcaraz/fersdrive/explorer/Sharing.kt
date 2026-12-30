@@ -44,6 +44,19 @@ class Candidate(val who: Owner, val trust: Identified) {
     val fingerprint = who.fingerprint
 }
 
+/** Quién llega a un elemento propio: las personas, las de una carpeta de encima, los enlaces y las solicitudes. */
+class SharedWith(
+    val people: List<PersonUi>,
+    val inherited: List<OutShare>,
+    val links: List<OwnerLink>,
+    val requests: List<RequestUi>,
+    /** Recibidos en esta carpeta y sin aceptar. */
+    val received: Int,
+    val rotationPending: Boolean,
+) {
+    val nobody get() = people.isEmpty() && inherited.isEmpty() && links.isEmpty() && requests.isEmpty()
+}
+
 class RequestUi(val request: OwnerRequest, val title: String?)
 
 /** Lo último que salió bien. */
@@ -89,9 +102,18 @@ internal class Sharing(
     private val rotations: Rotations,
     private val changes: Changes,
     private val scope: CoroutineScope,
+    /** Pudo cambiar quién llega a algo. */
+    private val onAccess: () -> Unit,
 ) {
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }
     private suspend fun <T> io(block: () -> T): T = withContext(link.io) { block() }
+
+    init {
+        rotations.onDropped = ::dropped
+    }
+
+    /** Lo que se pierde sin tener delante el diálogo se dice en el aviso, con su motivo. */
+    private fun dropped(list: List<DroppedGrant>) = _pending.update { it.copy(dropped = it.dropped + list) }
 
     // --- Diálogo ---------------------------------------------------------------------------
 
@@ -143,6 +165,8 @@ internal class Sharing(
             } finally {
                 running--
             }
+            // También si falló: pudo quedarse a medias.
+            if (task !in READING) onAccess()
             try {
                 if (shown === s) reload(s)
             } catch (e: Exception) {
@@ -159,20 +183,12 @@ internal class Sharing(
     }
 
     private suspend fun reload(s: Session) {
-        val folder = _ui.value?.folder == true
-        val shares = io { link.api.shares(s.id) }
-        val links = io { link.api.links(s.id) }
-        val requests = if (folder) io { link.api.requests() }.filter { it.folder == s.id } else emptyList()
-        if (shares.direct.any { it.node != s.id } || links.any { it.node != s.id }) throw LoginError("bad_response")
-        val titles = requests.map { RequestUi(it, ops.titleOf(it)) }
-        val (people, mine, received) = work {
-            Triple(shares.direct.map { PersonUi(it, floors.check(it.grantee)) }, s.id in floors.intents, received().count { it.parent == s.id })
-        }
-        val here = links.map { it.id } + requests.map { it.id }
+        val now = ops.access(s.id, _ui.value?.folder == true)
+        val here = now.links.map { it.id } + now.requests.map { it.request.id }
         set(s) {
             copy(
-                loaded = true, people = people, inherited = shares.inherited, links = links, requests = titles, received = received,
-                rotationPending = shares.rotationPending || mine, urls = urls.filterKeys { it in here },
+                loaded = true, people = now.people, inherited = now.inherited, links = now.links, requests = now.requests, received = now.received,
+                rotationPending = now.rotationPending, urls = urls.filterKeys { it in here },
             )
         }
     }
@@ -238,6 +254,7 @@ internal class Sharing(
 
     private fun rotated(s: Session, r: Rotated) {
         set(s) { copy(dropped = r.dropped, blocked = emptySet(), urls = emptyMap()) }
+        if (shown !== s && r.dropped.isNotEmpty()) dropped(r.dropped)
         // Lo que se avisaba de este ya está hecho.
         _pending.value = _pending.value.run { copy(unconfirmed = unconfirmed.filter { it.id != s.id }, failed = failed.filter { it.first.id != s.id }) }
     }
@@ -351,6 +368,7 @@ internal class Sharing(
         if (resuming?.isActive == true) return
         resuming = scope.launch {
             try {
+                tidy()
                 resume()
                 cuts = 0
                 receive()
@@ -361,11 +379,25 @@ internal class Sharing(
         }
     }
 
+    /** Lo eliminado para siempre que aún conste en el llavero, antes de avisar de que no se encuentra. */
+    private suspend fun tidy() {
+        if (work { floors.purging.isEmpty() }) return
+        try {
+            changes.exclusive { changes.tidy() }
+        } catch (e: Exception) {
+            // Queda anotado para la próxima sincronización, y no para lo demás.
+            if (link.errorOf(e).status == 401) throw e
+        }
+    }
+
     private suspend fun resume() {
         val mine = work { if (floors.fresh) floors.intents.toSet() else null } ?: return
+        // Lo que no se encontraba y ha vuelto se retoma.
+        val lost = _pending.value.missing
+        if (lost.isNotEmpty()) tried -= work { lost.filterTo(HashSet()) { node(it) != null } }
         if (asked && tried.containsAll(mine)) {
-            // Lo que se completó por otro camino ya no falla.
-            _pending.update { p -> p.copy(failed = p.failed.filter { it.first.id in mine }) }
+            // Lo que se completó o se quitó por otro camino ya no falla.
+            _pending.update { p -> p.copy(failed = p.failed.filter { it.first.id in mine }, missing = p.missing.filter { it in mine }) }
             return
         }
         if (!asked) {
@@ -376,6 +408,7 @@ internal class Sharing(
         }
         val skip = tried.toSet()
         val r = changes.exclusive { rotations.resume(skip) }
+        if (r.done > 0) onAccess()
         val left = work { floors.intents.toSet() }
         val failed = r.failed.map { it.id }.toSet()
         fails.keys.retainAll(left)
@@ -464,6 +497,9 @@ internal class Sharing(
     }
 
     private companion object {
+        /** Solo miran. */
+        val READING = setOf(ShareTask.LOAD, ShareTask.FIND, ShareTask.VERIFY, ShareTask.LINK_SHOW, ShareTask.REQUEST_SHOW)
+
         /** `usernameSchema` de la web. */
         val USERNAME = Regex("^[a-z0-9][a-z0-9._-]{2,31}$")
 

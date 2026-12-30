@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,12 +67,13 @@ internal fun DetailsScreen(actions: Actions, details: Details, edit: EditState) 
                     Fact(stringResource(R.string.details_storage), rememberDates().bytes(ui.bytes))
                 } else if (item != null) {
                     Facts(actions, ui, item)
-                    // Enganche de 4b: aquí van las personas con acceso y los enlaces del elemento.
+                    if (item.row.canShare && !item.inTrash) SharedWithSection(actions, details, ui, item)
                     if (!item.row.folder) Versions(actions, details, ui, item, edit)
                     Hint(stringResource(R.string.details_e2e))
                 }
             }
             ChangeBar(actions)
+            SharingBar(actions)
             Transfers(actions)
         }
     }
@@ -115,6 +117,57 @@ private fun Facts(actions: Actions, ui: DetailsUi, item: DetailsItem) {
     fact(R.string.details_created, dates.long(item.createdAt))
     row.trashedAt?.let { at -> fact(R.string.explorer_sort_trashed, listOfNotNull(dates.long(at), daysText(actions, row)).joinToString(" · ")) }
     fact(R.string.explorer_is_starred, stringResource(if (row.starred) R.string.details_yes else R.string.details_no))
+}
+
+/** Personas, enlaces y solicitudes de lo mío, como en «Compartir», que es donde se cambian. */
+@Composable
+private fun SharedWithSection(actions: Actions, details: Details, ui: DetailsUi, item: DetailsItem) {
+    val dates = rememberDates()
+    val explorer by actions.explorer.ui.collectAsState()
+    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+    Text(
+        stringResource(R.string.sharing_people),
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall,
+    )
+    val now = ui.sharing
+    when {
+        ui.sharingError != null -> Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                workError(ui.sharingError),
+                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(details::reshare) { Text(stringResource(R.string.retry)) }
+        }
+        now == null -> Hint(if (explorer.synced) stringResource(R.string.loading) else workError("network"))
+        else -> {
+            if (now.nobody) Hint(stringResource(R.string.details_nobody))
+            for (p in now.people) key(p.share.id) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).semantics(mergeDescendants = true) {}) {
+                    Text(p.share.grantee.username, style = MaterialTheme.typography.bodyMedium)
+                    Text(roleText(p.share.role), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TrustBadge(p.trust)
+                }
+            }
+            for (s in now.inherited) key(s.id) { Fact(s.grantee.username, stringResource(R.string.sharing_inherited, roleText(s.role))) }
+            for (l in now.links) key(l.id) {
+                val ended = l.ended(java.time.Instant.now())?.let { endedText(it) }
+                Fact(stringResource(R.string.links_url), listOfNotNull(ended, linkText(l, dates)).joinToString(" · "))
+            }
+            for (r in now.requests) key(r.request.id) {
+                Fact(
+                    "${stringResource(R.string.requests_title)}: ${r.title ?: stringResource(R.string.explorer_unreadable)}",
+                    requestText(r.request, r.request.state(java.time.Instant.now()), dates),
+                )
+            }
+            if (now.rotationPending) Hint(stringResource(R.string.details_rotation_pending))
+        }
+    }
+    if (explorer.synced) OutlinedButton({ actions.share(item.row) }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(stringResource(if (now == null || now.nobody) R.string.sharing_action else R.string.details_manage_sharing))
+    }
 }
 
 /** Etiqueta y valor, que el lector de pantalla dice juntos. */

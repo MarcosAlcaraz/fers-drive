@@ -27,7 +27,8 @@ class SecretScreens(private val secure: () -> Unit) {
 
 /** El portapapeles del sistema. */
 interface Clip {
-    fun put(secret: String)
+    /** [ours]: marcado como secreto de la app, que luego se borra. */
+    fun put(text: String, ours: Boolean)
 
     /** ¿Lo que hay lo puso la app como secreto? null: Android no deja mirarlo sin la app delante. */
     fun ours(): Boolean?
@@ -44,7 +45,7 @@ class SecretClipboard(private val clip: Clip, private val scope: CoroutineScope)
     private var timer: Job? = null
 
     fun copy(secret: String) {
-        clip.put(secret)
+        clip.put(secret, ours = true)
         due = false
         timer?.cancel()
         timer = scope.launch {
@@ -52,6 +53,9 @@ class SecretClipboard(private val clip: Clip, private val scope: CoroutineScope)
             expire()
         }
     }
+
+    /** La dirección de un enlace: se copia para pegarla en otra app, así que se queda. */
+    fun copyLink(url: String) = clip.put(url, ours = false)
 
     fun expire() {
         due = true

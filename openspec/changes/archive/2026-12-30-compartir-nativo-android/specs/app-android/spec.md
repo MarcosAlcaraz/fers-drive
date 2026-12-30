@@ -94,7 +94,7 @@ La app SHALL cambiar las claves de un elemento y de todo lo que contiene cuando 
 - **THEN** el plan atrasado se rechaza, la app sincroniza y no se pierde ninguna de las dos exclusiones
 
 ### Requirement: Plan de rotación comprobado
-Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene alguna de sus dos claves públicas cambiada o está revocado.
+Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene alguna de sus dos claves públicas cambiada o está revocado. Cada acceso que no se mantenga SHALL avisarse con su motivo, también al mover, restaurar o escribir.
 
 #### Scenario: Destinatario añadido por el servidor
 - **WHEN** el plan trae un permiso que el dueño no firmó, o con una clave pública distinta de la fijada
@@ -116,7 +116,7 @@ La app MUST dar por hecha una rotación solo si, al releer del servidor, nodos, 
 - **THEN** esa persona tampoco conserva el acceso
 
 ### Requirement: Lo ilegible al rotar
-Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional. La aceptación MUST valer solo para esa lista.
+Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional y lo demás que aún se lea. La aceptación MUST valer solo para esa lista.
 
 #### Scenario: Aparece otro elemento ilegible
 - **WHEN** entre la confirmación y el envío cambia lo que no se puede leer
@@ -138,7 +138,7 @@ El dueño SHALL poder buscar a un usuario por su nombre exacto, ver su huella, d
 - **THEN** desaparece de su lista y el dueño conserva su archivo
 
 ### Requirement: Marcas que sobreviven
-Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de ese permiso. Si las marcas no se pueden guardar en disco, la app SHALL avisar y reintentarlo, y MUST NOT escribir en lo afectado hasta guardarlas; leer SHALL seguir funcionando. Una revocación MUST NOT olvidarse mientras pueda proteger algo: si no caben más, la operación SHALL rechazarse sin cambiar nada.
+Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de ese permiso. Si las marcas no se pueden guardar en disco, la app SHALL avisar y reintentarlo, y MUST NOT escribir en lo afectado hasta guardarlas; leer SHALL seguir funcionando. Con la lista de revocados llena, MUST olvidarse solo lo que tenga claves posteriores comprobadas en su carpeta, o cuya carpeta eliminó el usuario desde el teléfono; si no, SHALL rechazarse sin cambiar nada.
 
 #### Scenario: Permiso que vuelve atrás
 - **WHEN** el usuario sale de algo compartido y el servidor lo devuelve con una epoch menor
@@ -147,6 +147,10 @@ Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de
 #### Scenario: Teléfono sin espacio
 - **WHEN** no se puede guardar la marca de una carpeta
 - **THEN** se puede abrir, pero no subir ni cambiar nada en ella, y la app lo dice
+
+#### Scenario: Carpeta de una revocación
+- **WHEN** el servidor deja de enseñar la carpeta de un enlace revocado, o dice que era de otra
+- **THEN** esa revocación no se olvida
 
 ### Requirement: Enlaces públicos en la app
 El dueño SHALL poder crear, enseñar, copiar, enviar, editar y revocar enlaces, con contraseña, caducidad y límite de descargas. El fragmento y la contraseña MUST NOT enviarse al servidor, guardarse en disco ni aparecer en registros, y SHALL olvidarse al cerrar el diálogo o bloquear la app. La dirección MUST usar el servidor que añadió el usuario. Revocar SHALL rotar las claves y pedir confirmación.

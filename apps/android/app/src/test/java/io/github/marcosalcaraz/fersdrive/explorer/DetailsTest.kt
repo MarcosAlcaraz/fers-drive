@@ -440,7 +440,7 @@ class DetailsTest : WriteTestBase() {
         } as DriveLink
         val shown = ArrayList<List<VersionItem>>()
         val row = RowsTest().row("a.txt")
-        val details = Details(link, host, backgroundScope, backgroundScope, { true }, { _, _ -> listOf(row) }, listOf(f), {})
+        val details = Details(link, host, backgroundScope, backgroundScope, { true }, { _, _ -> listOf(row) }, { _, _ -> error("no se comparte") }, listOf(f), {})
         backgroundScope.launch { details.ui.collect { u -> u.versions?.let(shown::add) } }
         details.refresh(tree)
         settle()
@@ -468,5 +468,82 @@ class DetailsTest : WriteTestBase() {
         e.refresh()
         pass(1)
         assertFalse(v.current.value)
+    }
+
+    @Test fun `una rotacion anotada se completa antes de tocar las versiones`() = runTest {
+        val a = drive.folder(Ids.root, "A")
+        val f = versioned(a)
+        val e = opened()
+        drive.sharing.editKeyring { intend(a, "revoke") }
+        val old = drive.olderOf(f).last()
+        // La versión se pide con las claves de después.
+        e.changes.restoreVersion(f, old)
+        pass(10)
+        assertNull(e.changeError())
+        assertEquals(old, drive.versionOf(f))
+        assertEquals(1, drive.sharing.rotations)
+        assertTrue(drive.sharing.prefs.rotations.isEmpty())
+    }
+
+    // --- Quién llega a él --------------------------------------------------------------------
+
+    @Test fun `personas, enlaces y solicitudes, y siguen a lo que se cambia al compartir`() = runTest {
+        val s = drive.sharing
+        val eva = s.person("eva")
+        val leo = s.person("leo")
+        val top = drive.folder(Ids.root, "Arriba")
+        val a = drive.folder(top, "A")
+        s.keyring(listOf(s.grant(leo, top), s.grant(eva, a)), eva, leo)
+        val e = opened()
+        val d = details(e, a)
+        d.ui.value.sharing!!.run {
+            assertEquals(listOf("eva"), people.map { it.share.grantee.username })
+            assertEquals(Trust.PINNED, people.single().trust.trust)
+            assertEquals(listOf("leo"), inherited.map { it.grantee.username })
+            assertTrue(links.isEmpty() && requests.isEmpty() && !nobody)
+        }
+        // Desde el propio panel se abre «Compartir», y al acabar allí se ve aquí.
+        e.people.open(a, "A", true)
+        pass(1)
+        e.people.createLink("", null, null)
+        pass(5)
+        e.people.remove(e.people.ui.value!!.people.single())
+        pass(10)
+        assertNull(e.people.ui.value!!.error)
+        e.people.hide()
+        d.ui.value.sharing!!.run {
+            assertTrue(people.isEmpty())
+            assertEquals(1, links.size)
+            assertFalse(rotationPending)
+        }
+        e.closeDetails()
+        assertNull(d.ui.value.sharing)
+    }
+
+    @Test fun `quien llega no se da por bueno si el servidor habla de otra cosa`() = runTest {
+        val s = drive.sharing
+        val eva = s.person("eva")
+        val a = drive.folder(Ids.root, "A")
+        val b = drive.folder(Ids.root, "B")
+        s.keyring(listOf(s.grant(eva, b)), eva)
+        val e = opened()
+        val other = s.handle("GET", "/api/nodes/$b/shares", org.json.JSONObject())
+        drive.before = { if (it == "GET /api/nodes/$a/shares") other else null }
+        val d = details(e, a)
+        assertNull(d.ui.value.sharing)
+        assertEquals("bad_response", d.ui.value.sharingError)
+        drive.before = { null }
+        d.reshare()
+        settle()
+        assertTrue(d.ui.value.sharing!!.nobody)
+        assertNull(d.ui.value.sharingError)
+    }
+
+    @Test fun `de lo que esta en la papelera no se pregunta`() = runTest {
+        val f = drive.file(Ids.root, "x.txt")
+        drive.touch(f).put("trashedAt", drive.trashedAt)
+        val d = details(opened(), f)
+        assertNull(d.ui.value.sharing)
+        assertFalse(drive.calls.any { it.contains("/shares") && f.toString() in it })
     }
 }

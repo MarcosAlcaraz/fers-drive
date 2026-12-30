@@ -84,7 +84,8 @@ class Snapshot(
     }
 
     companion object {
-        private const val VERSION = 2
+        /** La 2 no llegó a publicarse y hubo dos distintas: se descarta. */
+        private const val VERSION = 3
 
         /** null si no es de esta versión de la app o no está entera. */
         fun decode(data: ByteArray): Snapshot? = try {
@@ -94,10 +95,10 @@ class Snapshot(
             fun short() = ByteArray(input.readUnsignedShort()).also(input::readFully)
             fun count(max: Int) = input.readInt().also { require(it in 0..max) }
             val version = input.readByte().toInt()
-            require(version in 1..VERSION)
+            require(version == 1 || version == VERSION)
             val user = id()
             val root = id()
-            // La 1 no llevaba fechas: se enseña igual, y se pide todo otra vez para tenerlas.
+            // La 1 no llevaba fechas ni a qué solicitud va sellado cada recibido: se enseña igual, y se pide todo otra vez para tenerlo.
             val since = input.readLong().let { if (version == 1) 0 else it }
             fun date() = if (version == 1) 0 else input.readLong()
             val nodes = List(count(DriveTree.MAX_NODES)) {
@@ -107,7 +108,7 @@ class Snapshot(
                 val meta = short()
                 val key = short()
                 val kind = WrapKind.entries[input.readByte().toInt()]
-                val ref = optional()
+                val ref = if (version == 1) null else optional()
                 val node = DriveNode(
                     nodeId, parent, flags and 1 != 0, meta, key, kind, input.readLong(),
                     optional(), input.readLong(), flags and 2 != 0, flags and 4 != 0, flags and 8 != 0, input.readLong(), input.readLong(),

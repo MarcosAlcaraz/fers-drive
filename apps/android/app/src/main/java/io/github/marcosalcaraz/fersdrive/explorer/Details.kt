@@ -52,6 +52,9 @@ data class DetailsUi(
     /** null mientras se piden. */
     val versions: List<VersionItem>? = null,
     val error: String? = null,
+    /** Quién llega a él, si es mío y se puede compartir; null mientras se pide. */
+    val sharing: SharedWith? = null,
+    val sharingError: String? = null,
 )
 
 /**
@@ -65,6 +68,7 @@ class Details internal constructor(
     private val outer: CoroutineScope,
     private val synced: () -> Boolean,
     private val rows: (DriveTree, List<DriveNode>) -> List<Row>,
+    private val access: suspend (Id, folder: Boolean) -> SharedWith,
     private val ids: List<Id>,
     /** Ya no hay nada que enseñar. */
     private val onGone: () -> Unit,
@@ -91,6 +95,37 @@ class Details internal constructor(
         val n = found[0]
         _ui.update { it.copy(bytes = n.cipherBytes, item = item) }
         follow(n)
+        val now = _ui.value
+        if (!shareable()) {
+            asking?.cancel()
+            _ui.update { it.copy(sharing = null, sharingError = null) }
+        } else if (synced() && asking?.isActive != true && (now.sharing == null && now.sharingError == null || now.sharingError == "network")) reshare()
+    }
+
+    private var asking: Job? = null
+
+    /** Lo mío, aceptado y fuera de la papelera: lo mismo que se deja compartir. */
+    private fun shareable() = _ui.value.item?.let { it.row.canShare && !it.inTrash } == true
+
+    /** Pide otra vez quién llega a él: pudo cambiar, o antes falló. */
+    fun reshare() {
+        if (closed || !shareable()) return
+        val row = _ui.value.item!!.row
+        asking?.cancel()
+        _ui.update { it.copy(sharingError = null) }
+        asking = scope.launch {
+            try {
+                if (!synced()) throw java.io.IOException("offline")
+                val now = access(row.id, row.folder)
+                _ui.update { it.copy(sharing = now) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val error = link.errorOf(e)
+                // Lo de antes ya no se sabe si vale.
+                if (error.status == 401) link.lost() else _ui.update { it.copy(sharing = null, sharingError = error.code) }
+            }
+        }
     }
 
     /** Hubo un cambio, y la lista tarda un poco en pintarse: la que ya no es vigente no puede seguir pareciéndolo. */
@@ -182,6 +217,7 @@ class Details internal constructor(
     internal fun dispose() {
         closed = true
         loading?.cancel()
+        asking?.cancel()
         closeViewer()
         // Quien aún lo tenga a mano no conserva ningún nombre.
         _ui.value = DetailsUi(ids.size)

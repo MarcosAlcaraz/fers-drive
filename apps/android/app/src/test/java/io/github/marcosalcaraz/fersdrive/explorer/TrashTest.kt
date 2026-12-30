@@ -78,18 +78,49 @@ class TrashTest : WriteTestBase() {
         assertEquals(listOf("A"), e.names())
     }
 
-    @Test fun `restaurar en Mi unidad lo que era de una carpeta compartida se deja a la web`() = runTest {
+    /** «A», compartida con eva, con «x.txt» dentro; los dos en la papelera. */
+    private inner class Shared {
+        val s = drive.sharing
+        val eva = s.person("eva")
         val a = drive.folder(Ids.root, "A")
         val x = drive.file(a, "x.txt")
-        listOf(x, a).forEach { toss(it) }
-        drive.keyring(1, emptyMap(), grants = mapOf(a to "alguien"))
+        val out = s.grant(eva, a)
+
+        init {
+            s.keyring(listOf(out), eva)
+            listOf(x, a).forEach { toss(it) }
+        }
+    }
+
+    @Test fun `restaurar en Mi unidad lo que era de una carpeta compartida cambia sus claves`() = runTest {
+        val t = Shared()
+        assertTrue(t.s.canRead(t.eva, t.x))
         val e = trash()
-        e.changes.restore(listOf(x))
-        pass(5)
-        assertEquals("access_lost", e.changeError())
-        assertTrue(e.done.inTrash)
-        assertFalse(drive.nodes.getValue(x).isNull("trashedAt"))
-        assertEquals("solo se intentó en su sitio", a, Id.parse(drive.nodes.getValue(x).getString("parentId")))
+        e.changes.restore(listOf(t.x))
+        pass(10)
+        assertNull(e.changeError())
+        assertTrue(e.done.toRoot)
+        assertEquals(listOf("x.txt"), drive.childNames(Ids.root))
+        assertEquals(1, t.s.rotations)
+        assertFalse(t.s.canRead(t.eva, t.x))
+        assertTrue(t.s.prefs.rotations.isEmpty())
+    }
+
+    @Test fun `si se corta tras restaurar, el cambio de claves queda anotado y se retoma`() = runTest {
+        val t = Shared()
+        val e = trash()
+        var dead = false
+        drive.before = { if (dead || it.endsWith("/rotation")) throw IOException("cut").also { dead = true } else null }
+        e.changes.restore(listOf(t.x))
+        pass(60)
+        assertTrue(t.x in t.s.prefs.rotations)
+        e.close()
+        settle()
+        drive.before = { null }
+        opened()
+        pass(10)
+        assertEquals(1, t.s.rotations)
+        assertFalse(t.s.canRead(t.eva, t.x))
     }
 
     @Test fun `restaurar lo que otro dispositivo ya restauro o elimino`() = runTest {
@@ -184,16 +215,118 @@ class TrashTest : WriteTestBase() {
         assertTrue(all.none { it in drive.nodes })
     }
 
-    @Test fun `lo que tiene una rotacion comprometida se elimina en la web`() = runTest {
-        val a = drive.folder(Ids.root, "A")
-        val b = drive.folder(a, "B")
-        toss(a)
-        drive.keyring(1, emptyMap(), rotations = setOf(b))
+    // --- Lo que el llavero sabía de lo eliminado ---------------------------------------------
+
+    /** «A» en la papelera, compartida, con «B» dentro y una rotación a medias; «C» es otra, igual de compartida. */
+    private inner class Known {
+        val s = drive.sharing
+        val eva = s.person("eva")
+        val a = drive.folder(Ids.root, "A", 2)
+        val b = drive.folder(a, "B", 2)
+        val c = drive.folder(Ids.root, "C", 2)
+        val revoked = Id.random()
+        val kept = s.grant(eva, c)
+
+        /** El servidor no deja terminarla. */
+        val stuck = { call: String -> if (call.endsWith("/rotation")) FakeServer.error(413, "too_large") else null }
+
+        init {
+            s.keyring(listOf(s.grant(eva, a), s.grant(eva, b), kept), eva) {
+                intend(b, "revoke", Id.random())
+                listOf(a, b, c).forEach { raise(it, 2) }
+                addGone(revoked)
+            }
+            toss(a)
+            drive.before = stuck
+        }
+
+        /** De lo eliminado, nada; de lo demás, todo. */
+        fun assertForgotten() {
+            assertEquals(setOf(kept.id), s.prefs.grants.keys)
+            assertTrue(s.prefs.rotations.isEmpty())
+            assertEquals(setOf(c), s.prefs.epochs.keys)
+            assertEquals("lo quitado sigue quitado", setOf(revoked.toString()), s.prefs.gone)
+            val marks = FloorMarks.parse(Ids.user.toString(), host.floors!!)
+            assertTrue(marks.purging.isEmpty())
+            assertTrue(a !in marks.epochs && b !in marks.epochs)
+        }
+    }
+
+    @Test fun `al eliminar se olvidan sus permisos, rotaciones y suelos, y solo los suyos`() = runTest {
+        val t = Known()
         val e = trash()
-        e.changes.purge(listOf(a))
+        e.changes.purge(listOf(t.a))
+        pass(10)
+        assertNull(e.changeError())
+        assertFalse(t.a in drive.nodes)
+        t.assertForgotten()
+        e.pull()
         pass(5)
-        assertEquals("rotation_pending", e.changeError())
-        assertEquals(0, writes("DELETE"))
+        assertTrue(e.people.pending.value.run { missing.isEmpty() && failed.isEmpty() })
+    }
+
+    @Test fun `si se corta al eliminar o al olvidar, se termina al volver a abrir`() {
+        for (step in listOf("DELETE", "PUT /api/me/prefs")) for (arrived in listOf(false, true)) TrashTest().cutPurge(step, arrived)
+    }
+
+    private fun cutPurge(step: String, arrived: Boolean) = runTest {
+        val t = Known()
+        val e = trash()
+        pass(1)
+        var dead = false
+        drive.before = {
+            if (dead || !arrived && it.startsWith(step)) throw IOException("cut").also { dead = true }
+            else t.stuck(it)
+        }
+        drive.lose = { arrived && !dead && it.startsWith(step) && true.also { dead = true } }
+        e.changes.purge(listOf(t.a))
+        pass(60)
+        assertTrue(dead)
+        e.close()
+        settle()
+        drive.lose = { false }
+        drive.before = t.stuck
+        val again = trash()
+        pass(10)
+        val gone = t.a !in drive.nodes
+        assertEquals("$step $arrived", step != "DELETE" || arrived, gone)
+        if (!gone) {
+            // No se eliminó: no se olvida nada, y se puede volver a pedir.
+            assertEquals(3, t.s.prefs.grants.size)
+            assertTrue(t.b in t.s.prefs.rotations)
+            assertTrue(FloorMarks.parse(Ids.user.toString(), host.floors!!).purging.isEmpty())
+            again.changes.purge(listOf(t.a))
+            pass(10)
+        }
+        t.assertForgotten()
+    }
+
+    @Test fun `lo que el servidor deja de ensenar sin haberlo eliminado yo no se olvida`() = runTest {
+        val t = Known()
+        val x = drive.file(Ids.root, "x.txt")
+        toss(x)
+        val e = trash()
+        listOf(t.a, t.b).forEach(drive::purge)
+        e.changes.purge(listOf(x))
+        pass(10)
+        assertNull(e.changeError())
+        assertEquals(3, t.s.prefs.grants.size)
+        assertEquals(setOf(t.a, t.b, t.c), t.s.prefs.epochs.keys)
+        assertTrue(t.b in t.s.prefs.rotations)
+    }
+
+    @Test fun `lo que otro dispositivo saco antes de eliminar conserva lo suyo`() = runTest {
+        val t = Known()
+        val e = trash()
+        drive.before = {
+            if (it.startsWith("DELETE")) drive.put(t.b, Ids.root, "B", true, 2)
+            t.stuck(it)
+        }
+        e.changes.purge(listOf(t.a))
+        pass(10)
+        assertFalse(t.a in drive.nodes)
+        assertTrue(t.b in drive.nodes && t.b in t.s.prefs.rotations && t.b in t.s.prefs.epochs)
+        assertFalse(t.a in t.s.prefs.epochs)
     }
 
     @Test fun `sin conexion no se cambia nada`() = runTest {
@@ -255,34 +388,21 @@ class TrashTest : WriteTestBase() {
         assertEquals(0, drive.writes.size)
     }
 
-    @Test fun `eliminar mira las rotaciones del llavero de ahora`() = runTest {
+    @Test fun `una rotacion que no se sabe donde esta no impide eliminar y se puede descartar`() = runTest {
         val a = drive.folder(Ids.root, "A")
-        val b = drive.folder(a, "B")
         toss(a)
+        val lost = Id.random()
+        drive.keyring(1, emptyMap(), rotations = setOf(lost))
         val e = trash()
-        // Otro dispositivo la apunta después de la última sincronización.
-        drive.keyring(1, emptyMap(), rotations = setOf(b))
         e.changes.purge(listOf(a))
-        pass(5)
-        assertEquals("rotation_pending", e.changeError())
-        // Al reintentar, otra vez con lo último: ya se terminó allí.
-        drive.keyring(2, emptyMap())
-        assertEquals(0, writes("DELETE"))
-        e.changes.retry(e.done.id)
         pass(5)
         assertNull(e.changeError())
         assertFalse(a in drive.nodes)
-    }
-
-    @Test fun `una rotacion que no se sabe donde esta impide eliminar`() = runTest {
-        val a = drive.folder(Ids.root, "A")
-        toss(a)
-        drive.keyring(1, emptyMap(), rotations = setOf(Id.random()))
-        val e = trash()
-        e.changes.purge(listOf(a))
+        assertEquals(setOf(lost), drive.sharing.prefs.rotations.keys)
+        assertEquals(listOf(lost), e.people.pending.value.missing)
+        e.people.discard(lost)
         pass(5)
-        assertEquals("rotation_pending", e.changeError())
-        assertTrue(e.done.inTrash)
-        assertEquals(0, writes("DELETE"))
+        assertTrue(drive.sharing.prefs.rotations.isEmpty())
+        assertTrue(e.people.pending.value.missing.isEmpty())
     }
 }

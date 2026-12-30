@@ -283,7 +283,7 @@ private fun Check(text: Int, checked: Boolean, enabled: Boolean = true, onChange
 }
 
 @Composable
-private fun TrustBadge(t: Identified) = Text(
+internal fun TrustBadge(t: Identified) = Text(
     stringResource(
         when {
             t.trust == Trust.CHANGED -> R.string.sharing_trust_changed
@@ -396,7 +396,7 @@ private fun People(actions: Actions, ui: ShareUi, ask: (Confirm) -> Unit) {
     for (p in ui.people) key(p.share.id) { PersonRow(actions, ui, p, ask) }
     for (s in ui.inherited) Column(Modifier.semantics(mergeDescendants = true) {}) {
         Text(s.grantee.username, style = MaterialTheme.typography.bodyLarge)
-        Hint(stringResource(R.string.sharing_inherited, stringResource(if (s.role == GrantRole.EDITOR) R.string.sharing_editor else R.string.sharing_reader)))
+        Hint(stringResource(R.string.sharing_inherited, roleText(s.role)))
     }
     Hint(stringResource(R.string.sharing_limits))
 }
@@ -446,10 +446,37 @@ private fun Url(actions: Actions, url: Secret) = Column(Modifier.fillMaxWidth())
         style = MaterialTheme.typography.bodySmall,
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { actions.controller.copySecret(url.value) }) { Text(stringResource(R.string.copy)) }
+        TextButton(onClick = { actions.controller.copyLink(url.value) }) { Text(stringResource(R.string.copy)) }
         TextButton(onClick = { actions.controller.sendText(url.value) }) { Text(stringResource(R.string.links_send)) }
     }
 }
+
+@Composable
+internal fun linkText(l: OwnerLink, dates: FileDates): String = listOfNotNull(
+    if (l.hasPassword) stringResource(R.string.links_with_password) else null,
+    l.expiresAt?.let { stringResource(R.string.links_expires, dates.format(it.toEpochMilli())) } ?: stringResource(R.string.links_no_expiry),
+    l.maxDownloads?.let { stringResource(R.string.links_downloads_of, l.downloads, it) }
+        ?: pluralStringResource(R.plurals.links_downloads, l.downloads.coerceAtMost(1_000_000).toInt(), l.downloads),
+).joinToString(" · ")
+
+@Composable
+internal fun endedText(ended: OwnerLink.Ended) = stringResource(if (ended == OwnerLink.Ended.EXPIRED) R.string.links_expired else R.string.links_exhausted)
+
+@Composable
+internal fun roleText(role: GrantRole) = stringResource(if (role == GrantRole.EDITOR) R.string.sharing_editor else R.string.sharing_reader)
+
+@Composable
+internal fun requestText(r: OwnerRequest, state: OwnerRequest.State, dates: FileDates): String = listOf(
+    stringResource(
+        when (state) {
+            OwnerRequest.State.OPEN -> R.string.requests_open
+            OwnerRequest.State.CLOSED -> R.string.requests_closed
+            OwnerRequest.State.EXPIRED -> R.string.requests_expired
+        },
+    ),
+    stringResource(R.string.requests_received, r.usedFiles, r.maxFiles),
+    stringResource(R.string.requests_until, dates.format(r.expiresAt.toEpochMilli())),
+).joinToString(" · ")
 
 private fun inDays(days: Int): Instant? = if (days == 0) null else Instant.now().plus(Duration.ofDays(days.toLong())).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
 
@@ -521,19 +548,11 @@ private fun LinkRow(actions: Actions, ui: ShareUi, l: OwnerLink, edit: (OwnerLin
     val url = ui.urls[l.id]
     Alert {
         if (ended != null) Text(
-            stringResource(if (ended == OwnerLink.Ended.EXPIRED) R.string.links_expired else R.string.links_exhausted),
+            endedText(ended),
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.labelMedium,
         )
-        Text(
-            listOfNotNull(
-                if (l.hasPassword) stringResource(R.string.links_with_password) else null,
-                l.expiresAt?.let { stringResource(R.string.links_expires, dates.format(it.toEpochMilli())) } ?: stringResource(R.string.links_no_expiry),
-                l.maxDownloads?.let { stringResource(R.string.links_downloads_of, l.downloads, it) }
-                    ?: pluralStringResource(R.plurals.links_downloads, l.downloads.coerceAtMost(1_000_000).toInt(), l.downloads),
-            ).joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Text(linkText(l, dates), style = MaterialTheme.typography.bodyMedium)
         if (ended != null) Hint(stringResource(R.string.links_ended_hint))
         if (url != null) Url(actions, url)
         val revoke = Confirm(
@@ -656,20 +675,7 @@ private fun RequestRow(actions: Actions, ui: ShareUi, item: RequestUi, ask: (Con
     val url = ui.urls[r.id]
     Alert {
         Text(item.title ?: stringResource(R.string.explorer_unreadable), style = MaterialTheme.typography.titleSmall)
-        Text(
-            listOf(
-                stringResource(
-                    when (state) {
-                        OwnerRequest.State.OPEN -> R.string.requests_open
-                        OwnerRequest.State.CLOSED -> R.string.requests_closed
-                        OwnerRequest.State.EXPIRED -> R.string.requests_expired
-                    },
-                ),
-                stringResource(R.string.requests_received, r.usedFiles, r.maxFiles),
-                stringResource(R.string.requests_until, dates.format(r.expiresAt.toEpochMilli())),
-            ).joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Text(requestText(r, state, dates), style = MaterialTheme.typography.bodyMedium)
         if (url != null && open) Url(actions, url)
         val close = Confirm(
             stringResource(R.string.requests_confirm_close), stringResource(R.string.requests_confirm_close_text), stringResource(R.string.requests_close),

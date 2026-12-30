@@ -122,6 +122,10 @@ class FakeDrive : DriveTransport {
 
     fun purge(id: Id) {
         nodes.remove(id)
+        purgeNote(id)
+    }
+
+    fun purgeNote(id: Id) {
         tombstones += JSONObject().put("id", id.toString()).put("changeSeq", ++seq)
     }
 

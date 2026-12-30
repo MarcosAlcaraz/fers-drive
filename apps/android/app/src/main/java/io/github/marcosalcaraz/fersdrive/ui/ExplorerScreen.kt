@@ -282,6 +282,8 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     val viewer by actions.explorer.viewer.collectAsState()
     val details by actions.explorer.details.collectAsState()
     val covered = viewer != null || details != null
+    val panels by actions.controller.panels.open.collectAsState()
+    val admin = panels[actions.accountId]?.ui?.collectAsState()?.value?.admin == true
     fun go(section: Section) {
         close()
         actions.explorer.openSection(section)
@@ -308,6 +310,10 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings) {
                         close()
                         actions.controller.showAccountSettings()
+                    }
+                    if (admin) DrawerItem(R.drawable.ic_shield, R.string.explorer_admin, web = true) {
+                        close()
+                        actions.web("/admin")
                     }
                     StorageMeter(actions) { go(Section.TRASH) }
                 }
@@ -339,7 +345,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     }
     details?.let {
         // Sobre el visor, oscuro como él.
-        if (viewer != null) FersDriveTheme(dark = true) { DetailsScreen(actions, it, edit) } else DetailsScreen(actions, it, edit)
+        if (viewer != null) FersDriveColors(dark = true) { DetailsScreen(actions, it, edit) } else DetailsScreen(actions, it, edit)
     }
     EditDialogs(actions, ui, edit)
     TrashDialogs(actions, edit)
@@ -885,7 +891,7 @@ internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean
                 item(R.drawable.ic_trash_2, R.string.explorer_purge) { edit.purging = Purge(listOf(row)) }
             }
             item(R.drawable.ic_info, R.string.details_title) { actions.details(listOf(row.id)) }
-            if (!row.trashed) item(R.drawable.ic_external_link, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
+            if (row.inWeb) item(R.drawable.ic_external_link, R.string.explorer_open_web, web = true) { actions.webItem(row, select = true) }
         }
     }
 }

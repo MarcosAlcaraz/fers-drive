@@ -460,7 +460,7 @@ private fun changeText(c: ChangeUi): String {
         Rotation.UNKNOWN -> stringResource(R.string.explorer_change_rotation_unknown)
     }
     if (c.error != null) {
-        val why = if (c.inTrash && c.error == "access_lost") stringResource(R.string.explorer_error_restore_access) else workError(c.error)
+        val why = workError(c.error)
         val text = if (c.total > 1) stringResource(R.string.explorer_change_partial, c.done, c.total, why) else why
         return listOfNotNull(text, rotation).joinToString(" ")
     }

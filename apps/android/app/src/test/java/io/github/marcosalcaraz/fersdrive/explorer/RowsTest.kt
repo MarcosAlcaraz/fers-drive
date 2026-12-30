@@ -3,6 +3,8 @@ package io.github.marcosalcaraz.fersdrive.explorer
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.ui.formatBytes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
 
@@ -15,6 +17,19 @@ class RowsTest {
     )
 
     private fun order(rows: List<Row>, sort: Sort) = rows.sortedWith(sort.comparator()).map { (it.name as? NodeName.Known)?.name ?: "?" }
+
+    @Test fun `solo lo importado sin aceptar se abre en la web`() {
+        fun sealed(received: Boolean, trashed: Boolean = false) = Row(
+            Id.random(), false, NodeName.Sealed, FileKind.GENERIC, 1, 1,
+            starred = false, shared = false, parent = null, foreign = false, owner = null, canWrite = true, canStructure = true, trashed = trashed,
+            where = null, bucket = null, version = null, sortKey = null, path = null, received = received,
+        )
+        assertFalse(row("a.txt").inWeb)
+        assertFalse(row(null).inWeb)
+        assertTrue(sealed(received = false).inWeb)
+        assertFalse(sealed(received = false, trashed = true).inWeb)
+        assertFalse("una solicitud se acepta aquí", sealed(received = true).inWeb)
+    }
 
     @Test fun `orden como en la web`() {
         val rows = listOf(row("b", size = 1, at = 3), row("a", size = 5, at = 1), row(null, size = 9, at = 9), row("z", true), row("y", true, at = 2))

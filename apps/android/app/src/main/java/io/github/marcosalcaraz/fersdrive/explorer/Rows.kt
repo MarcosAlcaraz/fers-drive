@@ -94,6 +94,9 @@ class Row(
         canStructure, trashed, where, bucket, v.id, sortKey, path, canShare, received, trashedAt,
     )
 
+    /** Importado desde el servidor y sin aceptar: solo la web tiene cómo aceptarlo y abrirlo. */
+    val inWeb get() = name == NodeName.Sealed && !received && !trashed
+
     /** De qué son sus metadatos exactos: nodo, camino de claves y versión. */
     val metaKey: MetaKey? = if (path != null && version != null) MetaKey(path, version) else null
 

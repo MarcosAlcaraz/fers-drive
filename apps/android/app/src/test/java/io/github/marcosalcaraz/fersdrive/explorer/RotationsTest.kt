@@ -542,7 +542,7 @@ class RotationsTest : WriteTestBase() {
             assertEquals(listOf(bad, true, setOf(inside), null, listOf("A"), true), listOf(id, apart, this.inside, name, path, folder))
         }
         // Aceptar una lista no acepta otra: ni otro elemento, ni el mismo con más cosas dentro, ni uno de más.
-        blocked(e, setOf(Unreadable(file, true, emptySet(), null, emptyList(), false)))
+        blocked(e, setOf(Unreadable(file, true, emptySet(), null, null, false)))
         val more = drive.file(bad, "otro.txt")
         val second = blocked(e, first)
         assertEquals(setOf(inside, more), second.single().inside)
@@ -575,12 +575,25 @@ class RotationsTest : WriteTestBase() {
         assertEquals(0, s.rotations)
         assertTrue(a in s.prefs.rotations)
         // Aceptar que se aparte no es aceptar que se renombre.
-        blocked(e, setOf(Unreadable(sub, true, emptySet(), null, emptyList(), true)))
+        blocked(e, setOf(Unreadable(sub, true, emptySet(), null, null, true)))
         assertNull(run(e) { rotate(a, items) })
         assertRotated()
         assertEquals("recuperado-${sub.toString().take(8)}", drive.nameOf(sub))
         assertEquals(a.toString(), drive.nodes.getValue(sub).getString("parentId"))
         assertTrue(drive.nodes.getValue(sub).isNull("trashedAt"))
+    }
+
+    @Test fun `de un nombre ilegible se conserva el remitente que aun se lea`() = runTest {
+        val e = opened()
+        val fields = mapOf("name" to 7L, "sender" to "Ana")
+        // Abre, pero su nombre no vale.
+        val raw = io.github.marcosalcaraz.fersdrive.crypto.rawNodeMeta(drive.nk.getValue(file), file, fields)
+        drive.nodes.getValue(file).put("encMeta", encodeB64Url(raw))
+        drive.touch(file)
+        val items = blocked(e)
+        assertNull(run(e) { rotate(a, items) })
+        val now = io.github.marcosalcaraz.fersdrive.crypto.decryptNodeMeta(drive.nk.getValue(file), file, with(drive) { drive.nodes.getValue(file).bytes("encMeta") })
+        assertEquals(mapOf("name" to "recuperado-${file.toString().take(8)}", "sender" to "Ana"), now.fields)
     }
 
     @Test fun `un archivo con una version ilegible se aparta con su clave de antes`() = runTest {
@@ -595,6 +608,56 @@ class RotationsTest : WriteTestBase() {
             before,
             io.github.marcosalcaraz.fersdrive.crypto.unwrapNodeKey(drive.nk.getValue(Ids.root), with(drive) { n.bytes("wrappedKey") }, file, Ids.root, 0),
         )
+    }
+
+    @Test fun `una rotacion sobre algo que vuelve a verse se retoma sola`() = runTest {
+        s.editKeyring { intend(a, "revoke", toEva.id) }
+        val hidden = listOf(a, sub, file).associateWith { drive.nodes.remove(it)!! }
+        val e = opened()
+        pass(5)
+        assertEquals(listOf(a), e.people.pending.value.missing)
+        assertEquals(0, s.rotations)
+        s.out.remove(toEva.id)
+        drive.nodes += hidden
+        hidden.keys.forEach(drive::touch)
+        e.pull()
+        pass(5)
+        assertTrue(e.people.pending.value.missing.isEmpty())
+        assertRotated()
+    }
+
+    /** Un permiso que no firmé yo está en lo que se rota: hay que decir que se pierde, y por qué. */
+    private fun Explorer.told() = people.pending.value.dropped.map { it.username to it.reason }
+
+    @Test fun `escribir, mover y restaurar avisan de los accesos que se pierden al rotar`() {
+        for (how in listOf("escribir", "mover", "restaurar")) RotationsTest().tells(how)
+    }
+
+    private fun tells(how: String) = runTest {
+        val e = opened()
+        val max = s.person("max")
+        s.keyring(emptyList(), max)
+        s.grant(max, sub, seed = Identity.generate().signSeed)
+        when (how) {
+            "escribir" -> {
+                s.editKeyring { intend(a, "revoke", toEva.id) }
+                s.out.remove(toEva.id)
+                e.changes.createFolder(sub, "nueva")
+            }
+            "mover" -> e.changes.move(listOf(sub), Ids.root, "sub", null)
+            else -> {
+                listOf(sub, a).forEach { drive.touch(it).put("trashedAt", drive.trashedAt) }
+                e.pull()
+                pass(1)
+                e.changes.restore(listOf(sub))
+            }
+        }
+        pass(10)
+        assertNull(how, e.changeError())
+        assertEquals(how, 1, s.rotations)
+        assertEquals(how, listOf("max" to DropReason.SIGNATURE), e.told())
+        e.people.dismissPending()
+        assertTrue(e.told().isEmpty())
     }
 
     @Test fun `una importacion sin aceptar se queda para la web`() = runTest {

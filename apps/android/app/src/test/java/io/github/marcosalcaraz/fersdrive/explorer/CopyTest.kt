@@ -330,9 +330,9 @@ class CopyTest : WriteTestBase() {
         assertEquals(setOf("secreto mio.txt", "secreto de ana.txt"), find(e).toSet())
     }
 
-    /** La misma copia como la guardaba la versión anterior de la app: sin fechas. */
-    private fun v1(v2: ByteArray): ByteArray {
-        val b = java.nio.ByteBuffer.wrap(v2)
+    /** La misma copia como la guardaba la versión anterior de la app: sin fechas ni solicitudes. */
+    private fun v1(now: ByteArray): ByteArray {
+        val b = java.nio.ByteBuffer.wrap(now)
         val out = java.io.ByteArrayOutputStream()
         fun keep(n: Int) = ByteArray(n).also {
             b.get(it)
@@ -340,7 +340,7 @@ class CopyTest : WriteTestBase() {
         }
         fun optional() = if (keep(1)[0].toInt() != 0) keep(16) else null
         fun short() = keep(2).let { keep((it[0].toInt() and 0xff shl 8) or (it[1].toInt() and 0xff)) }
-        assertEquals(2, b.get().toInt())
+        assertEquals(3, b.get().toInt())
         out.write(1)
         keep(16 + 16 + 8)
         repeat(java.nio.ByteBuffer.wrap(keep(4)).int) {
@@ -349,7 +349,9 @@ class CopyTest : WriteTestBase() {
             val flags = keep(1)[0].toInt()
             short()
             short()
-            keep(1 + 8)
+            keep(1)
+            if (b.get().toInt() != 0) b.position(b.position() + 16)
+            keep(8)
             optional()
             keep(8 * 3)
             b.position(b.position() + 16)
@@ -382,8 +384,8 @@ class CopyTest : WriteTestBase() {
         e.close()
         settle()
         val s = Snapshot.decode(host.tree!!)!!
-        assertEquals(2, host.tree!![0].toInt())
+        assertEquals(3, host.tree!![0].toInt())
         assertTrue(s.since > 0 && s.nodes.single { it.first.id == f }.first.createdAt > 0)
-        assertNull(Snapshot.decode(old.copyOf().also { it[0] = 3 }))
+        for (v in listOf(2, 4)) assertNull(Snapshot.decode(host.tree!!.copyOf().also { it[0] = v.toByte() }))
     }
 }

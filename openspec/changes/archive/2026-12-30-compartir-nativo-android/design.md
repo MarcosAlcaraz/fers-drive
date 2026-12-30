@@ -34,7 +34,7 @@ Lo que no abre se aparta, con lo que lleva dentro; lo que solo tiene ilegible el
 
 - **Permisos de los que salí**: el llavero los olvida, como en la web; el teléfono no.
 - **Sin espacio en disco**: se reintenta entre 5 segundos y 5 minutos, y no se escribe donde se perdería la protección. Rotar sí se puede: quitar un acceso no debe esperar, y su suelo va también en el llavero.
-- **Revocaciones** (5000 como mucho en el llavero, igual que la web): el teléfono anota de qué carpeta y epoch era cada una de las suyas. Si la carpeta tiene claves posteriores, esa copia ya no abre y se puede olvidar; también si la carpeta no existe. Las de otros dispositivos cuentan como que protegen.
+- **Revocaciones** (5000 como mucho en el llavero, igual que la web): el teléfono anota de qué carpeta y epoch era cada una de las suyas. Si la carpeta tiene claves posteriores, esa copia ya no abre y se puede olvidar; también si el usuario eliminó la carpeta para siempre desde este teléfono, no porque el servidor deje de enseñarla. La carpeta cuenta solo si es la anotada al crear el enlace o si la copia cifrada abre con ella. Las de otros dispositivos cuentan como que protegen.
 
 ### Entrada para otras pantallas
 
@@ -70,7 +70,6 @@ Un diálogo a pantalla completa que vive con el explorador: sobrevive a girar y 
 - El servidor puede ocultar o perder datos después de confirmar, o enseñar a cada dispositivo una cosa. No se puede cerrar sin un protocolo nuevo.
 - El sobre de un enlace para quien lo abre, y las versiones de lo apartado, no los devuelve ninguna petición de la rotación: no se comprueban. Un enlace mal guardado deja de abrir; no da acceso de más.
 - Un cambio de papel o de nombre entre el plan y el envío no lo detecta la transacción del servidor. Gana la rotación en el nombre; un papel que no cuadre con su firma se pierde en la siguiente, con aviso.
-- El servidor puede decir que una carpeta no existe para que se olvide su revocación. Solo cuenta con la lista llena.
 - Un plan de más de 32 MiB no cabe en el teléfono: se rechaza y se hace en la web.
 - Lo que alguien descargó o vio antes de quitarle el acceso no se recupera.
 - Sin teléfono ni emulador: la interfaz queda en la lista manual de `docs/android.md`.

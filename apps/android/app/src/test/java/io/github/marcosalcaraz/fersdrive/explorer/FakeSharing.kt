@@ -153,6 +153,9 @@ internal class FakeSharing(private val drive: FakeDrive) {
         .put("granteeKeyVersion", 1).put("sealedKey", s.sealed).put("grantee", identity(s.to)).put("createdAt", "2026-01-02T03:04:05.678Z")
         .also { if (signature) it.put("signature", s.signature) }
 
+    /** La vigente y las anteriores. */
+    private fun versionsOf(id: Id): List<JSONObject> = listOfNotNull(drive.versions[id]) + drive.older[id].orEmpty()
+
     private fun plan(root: Id): JSONObject = with(drive) {
         val all = subtree(root)
         fun <T> list(items: Iterable<T>, block: (T) -> JSONObject) = JSONArray(items.map(block))
@@ -163,8 +166,8 @@ internal class FakeSharing(private val drive: FakeDrive) {
                     .put("wrappedKey", n.getString("wrappedKey")).put("encMeta", n.getString("encMeta")).put("wrapKind", n.getString("wrapKind"))
                     .put("wrapRef", n.opt("wrapRef") ?: JSONObject.NULL)
             })
-            .put("versions", list(all.filter { it in versions }) { id ->
-                JSONObject().put("id", versions.getValue(id).getString("id")).put("nodeId", str(id)).put("wrappedCvk", versions.getValue(id).getString("wrappedCvk"))
+            .put("versions", list(all.flatMap { id -> versionsOf(id).map { id to it } }) { (id, v) ->
+                JSONObject().put("id", v.getString("id")).put("nodeId", str(id)).put("wrappedCvk", v.getString("wrappedCvk"))
             })
             .put("shares", list(out.values.filter { it.node in all }) { json(it, true) })
             .put("links", list(ownLinks.values.filter { it.id("nodeId") in all }) {
@@ -193,7 +196,7 @@ internal class FakeSharing(private val drive: FakeDrive) {
         fun cover(kept: List<Id>, dropped: List<Id>, now: Set<Id>) {
             if ((kept + dropped).toSet() != now || kept.size + dropped.size != now.size) fail("rotation_stale")
         }
-        cover(rows("versions").map { it.id("id") }, emptyList(), left.mapNotNull { versions[it]?.id("id") }.toSet())
+        cover(rows("versions").map { it.id("id") }, emptyList(), left.flatMap(::versionsOf).map { it.id("id") }.toSet())
         cover(rows("shares").map { it.id("id") }, ids("dropShares"), out.values.filter { it.node in left }.map { it.id }.toSet())
         cover(rows("links").map { it.id("id") }, ids("dropLinks"), ownLinks.values.filter { it.id("nodeId") in left }.map { it.id("id") }.toSet())
         cover(rows("requests").map { it.id("id") }, ids("dropRequests"), requests.values.filter { it.id("folderId") in left }.map { it.id("id") }.toSet())
@@ -215,8 +218,8 @@ internal class FakeSharing(private val drive: FakeDrive) {
             if (name != null) assertEquals(name, nameOf(id))
             touch(id)
         }
-        val byVersion = versions.entries.associate { it.value.getString("id") to it.key }
-        for (v in rows("versions")) versions.getValue(byVersion.getValue(v.getString("id"))).put("wrappedCvk", v.getString("wrappedCvk"))
+        val byVersion = left.flatMap(::versionsOf).associateBy { it.getString("id") }
+        for (v in rows("versions")) byVersion.getValue(v.getString("id")).put("wrappedCvk", v.getString("wrappedCvk"))
         for ((id, cvk) in cvks) assertArrayEquals(cvk, cvkOf(id))
         for (s in rows("shares")) out.getValue(s.id("id")).run {
             epoch++

@@ -313,8 +313,9 @@ class Explorer(
     }
     private val keyring = Keyring(link)
     internal val rotations: Rotations = Rotations(link, keyring)
-    internal val changes: Changes = Changes(link, rotations, scope, host::copyName)
-    internal val people: Sharing = Sharing(link, ShareOps(link, keyring, rotations, host.origin), rotations, changes, scope)
+    internal val changes: Changes = Changes(link, rotations, keyring, scope, host::copyName)
+    private val shareOps = ShareOps(link, keyring, rotations, host.origin)
+    internal val people: Sharing = Sharing(link, shareOps, rotations, changes, scope) { _details.value?.reshare() }
     internal val uploads = Uploads(link, { changes.Folders() }, scope, outer, host)
     private val _viewer = MutableStateFlow<Viewer?>(null)
 
@@ -345,7 +346,7 @@ class Explorer(
         val t = tree ?: return
         if (closed || host.locked || _ui.value.step != Step.READY || ids.isEmpty()) return
         closeDetails()
-        val d = Details(link, host, scope, outer, { _ui.value.synced }, { tree, nodes -> rows(tree, nodes) }, ids, ::closeDetails)
+        val d = Details(link, host, scope, outer, { _ui.value.synced }, { tree, nodes -> rows(tree, nodes) }, shareOps::access, ids, ::closeDetails)
         _details.value = d
         scope.launch { d.refresh(t) }
         // Cuántas versiones se conservan.

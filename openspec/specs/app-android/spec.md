@@ -364,7 +364,7 @@ La app SHALL descargar, abrir con otra app y enviar un archivo propio o recibido
 - **THEN** la descarga falla con un aviso y se puede reintentar
 
 ### Requirement: Paso a la web desde el explorador
-Lo que no es nativo (la administración, las importaciones desde USB, la vista previa web y copiar con un servidor antiguo) SHALL abrirse en la web, en el elemento o la vista correspondiente, sin recargar una página ya cargada. Atrás SHALL volver al explorador, o al visor si se fue desde él. Lo compartido hacia la app desde otras apps SHALL subirse en nativo si el explorador de esa cuenta está encendido y abierto; si no, SHALL mostrar la web.
+Lo que no es nativo (la administración, las importaciones desde USB, la vista previa web, copiar con un servidor antiguo y lo recibido que no cabe) SHALL abrirse en la web, en el elemento o la vista correspondiente, sin recargar una página ya cargada. Atrás SHALL volver al explorador, o al visor si se fue desde él. Lo compartido hacia la app desde otras apps SHALL subirse en nativo si el explorador de esa cuenta está encendido y abierto; si no, SHALL mostrar la web.
 
 #### Scenario: Vista previa
 - **WHEN** el usuario elige «Ver en la web» en el visor
@@ -679,7 +679,7 @@ La app SHALL cambiar las claves de un elemento y de todo lo que contiene cuando 
 - **THEN** el plan atrasado se rechaza, la app sincroniza y no se pierde ninguna de las dos exclusiones
 
 ### Requirement: Plan de rotación comprobado
-Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene alguna de sus dos claves públicas cambiada o está revocado.
+Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene alguna de sus dos claves públicas cambiada o está revocado. Cada acceso que no se mantenga SHALL avisarse con su motivo, también al mover, restaurar o escribir.
 
 #### Scenario: Destinatario añadido por el servidor
 - **WHEN** el plan trae un permiso que el dueño no firmó, o con una clave pública distinta de la fijada
@@ -701,7 +701,7 @@ La app MUST dar por hecha una rotación solo si, al releer del servidor, nodos, 
 - **THEN** esa persona tampoco conserva el acceso
 
 ### Requirement: Lo ilegible al rotar
-Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional. La aceptación MUST valer solo para esa lista.
+Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional y lo demás que aún se lea. La aceptación MUST valer solo para esa lista.
 
 #### Scenario: Aparece otro elemento ilegible
 - **WHEN** entre la confirmación y el envío cambia lo que no se puede leer
@@ -723,7 +723,7 @@ El dueño SHALL poder buscar a un usuario por su nombre exacto, ver su huella, d
 - **THEN** desaparece de su lista y el dueño conserva su archivo
 
 ### Requirement: Marcas que sobreviven
-Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de ese permiso. Si las marcas no se pueden guardar en disco, la app SHALL avisar y reintentarlo, y MUST NOT escribir en lo afectado hasta guardarlas; leer SHALL seguir funcionando. Una revocación MUST NOT olvidarse mientras pueda proteger algo: si no caben más, la operación SHALL rechazarse sin cambiar nada.
+Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de ese permiso. Si las marcas no se pueden guardar en disco, la app SHALL avisar y reintentarlo, y MUST NOT escribir en lo afectado hasta guardarlas; leer SHALL seguir funcionando. Con la lista de revocados llena, MUST olvidarse solo lo que tenga claves posteriores comprobadas en su carpeta, o cuya carpeta eliminó el usuario desde el teléfono; si no, SHALL rechazarse sin cambiar nada.
 
 #### Scenario: Permiso que vuelve atrás
 - **WHEN** el usuario sale de algo compartido y el servidor lo devuelve con una epoch menor
@@ -732,6 +732,10 @@ Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de
 #### Scenario: Teléfono sin espacio
 - **WHEN** no se puede guardar la marca de una carpeta
 - **THEN** se puede abrir, pero no subir ni cambiar nada en ella, y la app lo dice
+
+#### Scenario: Carpeta de una revocación
+- **WHEN** el servidor deja de enseñar la carpeta de un enlace revocado, o dice que era de otra
+- **THEN** esa revocación no se olvida
 
 ### Requirement: Enlaces públicos en la app
 El dueño SHALL poder crear, enseñar, copiar, enviar, editar y revocar enlaces, con contraseña, caducidad y límite de descargas. El fragmento y la contraseña MUST NOT enviarse al servidor, guardarse en disco ni aparecer en registros, y SHALL olvidarse al cerrar el diálogo o bloquear la app. La dirección MUST usar el servidor que añadió el usuario. Revocar SHALL rotar las claves y pedir confirmación.
@@ -756,7 +760,7 @@ En sus carpetas, el dueño SHALL poder crear una solicitud con título, caducida
 - **THEN** no se acepta y sigue marcado como sin aceptar
 
 ### Requirement: Papelera en el explorador
-El explorador SHALL mostrar los elementos propios de la papelera con su fecha de borrado y los días que quedan según el servidor, ordenarlos y restaurarlos, de uno en uno o varios. Abrir algo de la papelera SHALL avisar de que hay que restaurarlo. Lo que exija cambiar claves SHALL rechazarse antes de cambiar nada y ofrecerse en la web.
+El explorador SHALL mostrar los elementos propios de la papelera con su fecha de borrado y los días que quedan según el servidor, ordenarlos y restaurarlos, de uno en uno o varios. Abrir algo de la papelera SHALL avisar de que hay que restaurarlo. Si alguien pierde el acceso con ello, la app MUST anotarlo antes, cambiar las claves después y retomarlo si se corta.
 
 #### Scenario: Restaurar en su sitio
 - **WHEN** el usuario restaura un archivo y su carpeta existe
@@ -768,10 +772,10 @@ El explorador SHALL mostrar los elementos propios de la papelera con su fecha de
 
 #### Scenario: Restaurar quitaría acceso
 - **WHEN** ese archivo era de una carpeta compartida con alguien
-- **THEN** no cambia nada y la app ofrece hacerlo en la web
+- **THEN** vuelve a «Mi unidad» con claves nuevas y esa persona ya no lo abre
 
 ### Requirement: Eliminar para siempre en el explorador
-El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Antes de cada lote MUST pedir el llavero vigente; una carpeta con un cambio de claves sin terminar, o uno que no se sabe dónde está, SHALL dejarlo para la web.
+El explorador SHALL eliminar para siempre uno o varios elementos de la papelera, o vaciarla. MUST pedir confirmación y MUST afectar solo a lo que se enseñó al confirmar y que siga en la papelera justo antes de pedirlo. Una rotación anotada, dentro o en paradero desconocido, MUST NOT impedirlo.
 
 #### Scenario: Restaurado en otro dispositivo
 - **WHEN** el usuario vacía la papelera y otro dispositivo acaba de restaurar uno de los elementos
@@ -781,8 +785,19 @@ El explorador SHALL eliminar para siempre uno o varios elementos de la papelera,
 - **WHEN** la conexión se corta a mitad y el usuario pulsa «Reintentar»
 - **THEN** la app sincroniza y elimina solo lo que falta de lo confirmado
 
+### Requirement: Llavero tras eliminar
+Tras eliminar algo, la app SHALL quitar del llavero sus permisos, rotaciones anotadas y suelos. MUST hacerlo solo con lo que pidió eliminar y ya no está, y SHALL terminarlo tras un corte. MUST NOT olvidar una revocación porque el servidor diga que su carpeta no existe. Una rotación sobre algo que no se encuentra SHALL avisarse y poder descartarse.
+
+#### Scenario: Corte al limpiar
+- **WHEN** se elimina una carpeta compartida y la app se cierra antes de guardar el llavero
+- **THEN** al volver a sincronizar se quita lo suyo y nada más
+
+#### Scenario: El servidor deja de enseñar una carpeta
+- **WHEN** desaparece algo que el usuario no eliminó desde el teléfono
+- **THEN** el llavero conserva sus permisos, suelos y rotaciones
+
 ### Requirement: Detalles en el explorador
-El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación, el dueño, el acceso y las fechas de un elemento, desde su menú, la carpeta actual y el visor; con varios elegidos, cuántos son y lo que ocupan. SHALL seguir los cambios del árbol, conservarse al girar y, sin conexión, mostrar lo que haya en el teléfono. El remitente de una solicitud MUST mostrarse como declarado por él.
+El explorador SHALL mostrar el tipo, el tamaño, el espacio usado, la ubicación, el dueño, el acceso y las fechas de un elemento, desde su menú, la carpeta actual y el visor; con varios elegidos, cuántos son y lo que ocupan. De lo propio SHALL enseñar personas, enlaces y solicitudes, y abrir «Compartir». SHALL seguir los cambios del árbol, conservarse al girar y, sin conexión, mostrar lo que haya en el teléfono. El remitente de una solicitud MUST mostrarse como declarado por él.
 
 #### Scenario: Desde el visor
 - **WHEN** el usuario abre los detalles de un vídeo que está viendo

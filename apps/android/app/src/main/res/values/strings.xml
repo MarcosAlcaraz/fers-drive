@@ -238,7 +238,6 @@
     <string name="explorer_action_download">Download</string>
     <string name="explorer_action_open_with">Open with…</string>
     <string name="explorer_action_send">Send to another app…</string>
-    <string name="explorer_action_web">More on the web…</string>
     <string name="explorer_unreadable">(cannot be decrypted)</string>
     <string name="explorer_pending">Received, not accepted yet</string>
     <string name="explorer_is_starred">Starred</string>
@@ -313,6 +312,7 @@
     <string name="explorer_change_stop">Stop</string>
     <string name="explorer_change_partial">%1$d of %2$d done. %3$s</string>
     <string name="explorer_open_web">Open on the web</string>
+    <string name="explorer_admin">Administration</string>
     <string name="explorer_change_rotation">The keys of the moved items could not be updated. Finish it in “Share”.</string>
     <string name="explorer_error_stopped">Stopped.</string>
     <string name="explorer_error_rotation_pending">This folder has an unfinished key update. Finish it in “Share”.</string>
@@ -650,9 +650,9 @@
     <string name="sharing_unreadable_folder">Folder with an unreadable name (%1$s)</string>
     <string name="sharing_unreadable_item">Item with an unreadable name (%1$s)</string>
     <string name="sharing_unreadable_in">In %1$s</string>
-    <string name="sharing_unreadable_rename">Its name cannot be decrypted. It stays in place, named “%1$s”.</string>
+    <string name="sharing_unreadable_rename">Its name cannot be decrypted. It stays in place, named “%1$s”. If it came through a file request, the sender’s name may be lost too. Its content, size, type and date do not change.</string>
     <string name="sharing_unreadable_apart">It cannot be decrypted. It goes to your trash and nobody else will have access.</string>
-    <string name="sharing_error_gone_full">You have revoked too many links and requests, and forgetting the old ones would let them be reused. Nothing was changed.</string>
+    <string name="sharing_error_gone_full">You have revoked too many links and requests, and forgetting the old ones would let them be reused. Nothing was changed. To make room, change the keys of a folder whose requests you deleted from this phone (for example, by removing someone’s access), or do this from the device where you revoked the others.</string>
     <string name="explorer_floors_unsaved">The data that protects against key rollback cannot be saved on this phone. Free up some space: meanwhile you can view and download, but not change what is affected.</string>
     <plurals name="sharing_unreadable_apart_with">
         <item quantity="one">It cannot be decrypted. It goes to your trash with the %1$d item inside it, and nobody else will have access.</item>
@@ -673,7 +673,6 @@
     <string name="explorer_open_trash">Go to trash</string>
     <string name="explorer_more_actions">More actions</string>
     <string name="explorer_folder_details">Details of this folder</string>
-    <string name="explorer_error_restore_access">Its folder no longer exists and, if it is restored to My Drive, someone would lose access and the keys must be changed. Do it on the web.</string>
     <string name="explorer_error_version_current">The current version cannot be deleted.</string>
     <string name="explorer_error_version_gone">That version no longer exists.</string>
     <string name="explorer_version_restored">Version restored</string>
@@ -696,6 +695,9 @@
     <string name="details_access">Access</string>
     <string name="details_shared">Shared with other people</string>
     <string name="details_not_shared">Only you</string>
+    <string name="details_nobody">No one else has access.</string>
+    <string name="details_manage_sharing">Manage access</string>
+    <string name="details_rotation_pending">Its keys need to be updated. Open it in “Manage access”.</string>
     <string name="details_reader">Reader</string>
     <string name="details_editor">Editor</string>
     <string name="details_original">Original file date</string>

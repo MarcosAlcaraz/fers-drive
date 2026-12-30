@@ -247,6 +247,51 @@ class SharingTest : WriteTestBase() {
         assertFalse(e.busy)
     }
 
+    /** Desde los ajustes: cerrar esta sesión, o que se cierre desde otro sitio. */
+    @Test fun `perder la sesion al compartir lo para todo y se retoma al entrar`() {
+        for (how in listOf("rechazada", "cerrada")) SharingTest().sessionCut(how)
+    }
+
+    private fun sessionCut(how: String) = runTest {
+        val e = shared()
+        share(e)
+        val p = e.sheet().people.single()
+        var out = false
+        drive.before = {
+            if (it == "POST /api/nodes/$a/rotation" && !out) {
+                out = true
+                if (how == "rechazada") {
+                    drive.revoked = true
+                    FakeServer.error(401, "unauthorized")
+                } else {
+                    // Lo que se manda se corta al cerrar: con la sesión de antes se reintentaría.
+                    e.close(forget = true)
+                    throw java.io.IOException("closed")
+                }
+            } else null
+        }
+        e.people.remove(p)
+        settle()
+        assertTrue(out)
+        assertEquals(Step.ENDED, e.ui.value.step)
+        assertNull(e.people.ui.value)
+        assertFalse(e.busy)
+        val calls = drive.calls.size
+        // Ni los reintentos ni lo que esperaba turno siguen con la sesión que ya no vale.
+        pass(3600)
+        assertEquals(calls, drive.calls.size)
+        assertEquals(0, s.rotations)
+        assertTrue(a in s.prefs.rotations)
+        drive.revoked = false
+        drive.before = { null }
+        val again = opened()
+        pass(10)
+        assertEquals(1, s.rotations)
+        assertFalse(s.canRead(eva, file))
+        assertTrue(s.prefs.rotations.isEmpty())
+        assertEquals(1, again.people.pending.value.done)
+    }
+
     // --- Enlaces ---------------------------------------------------------------------------
 
     private fun fragment(url: Secret) = url.value.substringAfter('#')
@@ -678,6 +723,63 @@ class SharingTest : WriteTestBase() {
         assertNull(act(e) { revokeLink(e.sheet().links.single()) })
         assertEquals(others + second.toString(), s.prefs.gone.toSet())
         assertTrue(s.links.isEmpty())
+    }
+
+    @Test fun `que el servidor diga que la carpeta no existe no olvida su revocacion`() = runTest {
+        val b = drive.folder(Ids.root, "B")
+        val e = shared(b)
+        assertNull(act(e) { createLink("", null, null) })
+        val old = e.sheet().links.single().id
+        assertNull(act(e) { revokeLink(e.sheet().links.single()) })
+        // Como si las claves nuevas no constaran: solo queda saber si la carpeta existe.
+        val epoch = drive.epochOf(b)
+        host.floors = FloorMarks.parse(Ids.user.toString(), host.floors!!).run {
+            FloorMarks(userId, epochs, counter, hash, grants, gone.apply { put(old, b to epoch) }).serialize()
+        }
+        e.close()
+        settle()
+        val hidden = drive.nodes.remove(b)!!
+        drive.purgeNote(b)
+        val again = shared()
+        assertNull(act(again) { createLink("", null, null) })
+        fill(1)
+        assertEquals("gone_full", act(again) { revokeLink(again.sheet().links.single()) })
+        assertTrue(old.toString() in s.prefs.gone)
+        // Eliminada por mí para siempre: ya no hace falta.
+        drive.nodes[b] = hidden.put("trashedAt", drive.trashedAt)
+        drive.touch(b)
+        again.pull()
+        pass(5)
+        again.changes.purge(listOf(b))
+        pass(10)
+        assertNull(again.changeError())
+        assertNull(act(again) { revokeLink(again.sheet().links.single()) })
+        assertFalse(old.toString() in s.prefs.gone)
+    }
+
+    @Test fun `la carpeta que diga el servidor no gasta la revocacion de otra`() = runTest {
+        val b = drive.folder(Ids.root, "B")
+        val e = shared()
+        assertNull(act(e) { createLink("", null, null) })
+        val r = request(e)
+        val l = e.sheet().links.single()
+        fun moved(l: OwnerLink, to: Id) = OwnerLink(l.id, to, l.epoch, l.ownerCopy, l.hasPassword, l.expiresAt, l.maxDownloads, l.downloads)
+        fun moved(r: OwnerRequest, to: Id) = OwnerRequest(r.id, to, r.epoch, r.pkReq, r.ownerKey, r.encTitle, r.expiresAt, r.maxFiles, r.usedFiles, r.closed)
+        val request = e.sheet().requests.single().request
+        fun marks() = FloorMarks.parse(Ids.user.toString(), host.floors!!).gone.keys
+        // El servidor dice que son de «B».
+        assertNull(act(e) { revokeLink(moved(l, b)) })
+        act(e) { deleteRequest(moved(request, b)) }
+        assertTrue(s.prefs.gone.containsAll(listOf(l.id.toString(), r.toString())))
+        assertTrue(marks().isEmpty())
+        // Con la de verdad, sí consta de cuál eran.
+        drive.pending = emptySet()
+        assertNull(act(e) { createLink("", null, null) })
+        val again = e.sheet().links.single { it.id != l.id }
+        // Aunque el llavero ya no diga de cuál era: su copia abre.
+        s.editKeyring { grants -= again.id }
+        assertNull(act(e) { revokeLink(again) })
+        assertEquals(setOf(again.id), marks())
     }
 
     @Test fun `el fragmento decodifica solo su forma canonica`() {
