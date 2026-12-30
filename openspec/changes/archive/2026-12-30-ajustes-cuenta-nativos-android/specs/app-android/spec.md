@@ -44,6 +44,10 @@ Antes de enviar un cambio de contraseña, de clave de recuperación o de dos pas
 - **WHEN** la nota no se puede escribir
 - **THEN** no se envía nada y la app lo dice
 
+#### Scenario: Aviso resuelto que no se puede quitar del disco
+- **WHEN** no se puede borrar la nota ni escribir encima
+- **THEN** la app lo dice y conserva el aviso
+
 ### Requirement: Clave de recuperación nueva
 La app SHALL mostrar la clave nueva y MUST NOT enviarla hasta que el usuario confirme que la guardó. Si no llega una respuesta clara, SHALL permitir repetir el mismo envío y SHALL avisar de conservar las dos claves. Mientras un envío anterior pueda llegar, MUST NOT dar por definitiva otra clave ni generarla sin avisar.
 
@@ -72,6 +76,10 @@ La app SHALL enseñar las sesiones de la cuenta, con la actual marcada, y cerrar
 #### Scenario: Cerrar todas sin red
 - **WHEN** no se sabe si la petición llegó y la sesión sigue valiendo
 - **THEN** la app dice que no consta, conserva la sesión y ofrece cerrarla solo en este teléfono
+
+#### Scenario: Dos cuentas con el mismo almacén web
+- **WHEN** termina la sesión de una cuenta y otra del mismo servidor comparte el almacén del WebView
+- **THEN** no se borran las claves web de la otra
 
 ### Requirement: Avisos de la cuenta en la app
 La app SHALL avisar en el explorador y en los ajustes de la cuenta de los intentos fallidos de entrar, hasta que el usuario los dé por leídos, y de los cambios de resultado desconocido.

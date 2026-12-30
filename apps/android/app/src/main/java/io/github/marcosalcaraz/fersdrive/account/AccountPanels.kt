@@ -81,7 +81,13 @@ class AccountPanels(private val controller: AppController, private val vault: Ke
 
     fun remove(id: String) {
         _doubts.value -= id
-        controller.scope.launch(vaultIo) { store.save(id, Doubt()) }
+        // Si no se pudo, se vuelve a intentar al arrancar (`retain`).
+        controller.scope.launch(vaultIo) {
+            try {
+                store.save(id, Doubt())
+            } catch (_: LoginError) {
+            }
+        }
     }
 
     private inner class Host(private val account: Account, private val session: String) : PanelHost {

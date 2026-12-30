@@ -135,6 +135,7 @@ private fun SettingsError(e: LoginError) {
         "password_maybe" -> R.string.account_error_password_maybe
         "recovery_maybe" -> R.string.account_error_recovery_maybe
         "recovery_pending" -> R.string.account_error_recovery_pending
+        "doubt_kept" -> R.string.account_error_doubt_kept
         "doubt_unsaved" -> R.string.account_error_doubt_unsaved
         "totp_maybe" -> R.string.account_error_totp_maybe
         "totp_which" -> R.string.account_error_totp_which
