@@ -144,7 +144,7 @@ Doble confirmación y auditoría. Transacción: borrar nodos y versiones (blobs 
 - **Quién comparte**: solo el dueño (grantor = owner); un editor no puede volver a compartir. Rol efectivo = el mayor grant del nodo o de un ancestro. Nada en la papelera es accesible para un destinatario.
 - **Directorio**: `GET /api/users/lookup?username=` solo con el nombre exacto, con 404 uniforme y límite de ritmo.
 - **Llavero TOFU**: va en `users.enc_prefs`, cifrado con `K_prefs = HKDF(MK, "fd/v1/prefs")` y AAD `fd/v1/prefs‖userId`, con versión optimista (`prefs_version`). Si cambian las claves de un dueño, sus grants quedan bloqueados en la web hasta aceptar la huella nueva. Si cambian las de un destinatario, compartir o rotar exige aceptarlo explícitamente.
-- **Cambiar el rol**: firma nueva sobre el mismo sobre, sin rotar.
+- **Cambiar el rol**: firma nueva sobre el mismo sobre, sin rotar. Antes se comprueba que el sobre que sirve el servidor lleva la firma propia con el rol anterior y la epoch vigente; si no, el servidor podría hacer firmar una NK suya y leer lo que el destinatario suba después.
 - **Rotación**: es **una sola petición atómica** (`GET`/`POST /api/nodes/:id/rotation`), no por lotes.
   - El servidor comprueba que el lote coincide exactamente con el subárbol (con papelera), todas las versiones (cualquier estado) y los grants, con el padre y la epoch de cada nodo. Si no, `409 rotation_stale` y nada cambia.
   - Topes: 20 000 nodos, 100 000 versiones y 64 MB, o `409 too_large`.

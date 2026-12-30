@@ -630,6 +630,12 @@ describe.skipIf(!hasDb)('compartir con usuarios (PostgreSQL)', () => {
       version: await versionBody(enc, id, nk, 0),
     });
     expect(res.statusCode).toBe(201);
+    // El dueño recibe su firma: la comprueba antes de firmar el cambio de rol.
+    const listed = (await a.client.get(`/api/nodes/${F.id}/shares`)).json().direct as {
+      id: string;
+      signature: string;
+    }[];
+    expect(fromBase64Url(listed.find((s) => s.id === shareC)!.signature)).toHaveLength(64);
     const patch = await a.client.req('PATCH', `/api/shares/${shareC}`, {
       role: 'reader',
       keyEpoch: 0,

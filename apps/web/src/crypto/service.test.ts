@@ -257,22 +257,36 @@ describe('worker de cripto (servicio + RPC por MessageChannel)', () => {
       ]) {
         await expect(b.client.call('openGrant', bad)).rejects.toBeInstanceOf(CryptoWorkerError);
       }
-      // Cambio de rol: firma nueva sobre el mismo sobre.
-      const { signature: editorSig } = await a.client.call('signGrant', {
+      // Cambio de rol: solo se firma un sobre que ya lleva la firma propia con ese rol y epoch.
+      const change = {
         ...grant,
-        role: 'editor',
+        newRole: 'editor' as const,
         granteeId: GRANTEE,
         granteeKeyVersion: 1,
         recipientPkEnc: beto.pkEnc,
         sealed,
-      });
+        signature,
+      };
+      const promoted = await a.client.call('resignGrant', change);
       await b.client.call('openGrant', {
         ...grant,
         role: 'editor',
         sealed,
-        signature: editorSig,
+        signature: promoted.signature,
         ownerPkSign: alicia.pkSign,
       });
+      const forged = sealed.slice();
+      forged[forged.length - 1]! ^= 1;
+      for (const bad of [
+        { sealed: forged },
+        { role: 'editor' as const },
+        { epoch: 1 },
+        { signature: new Uint8Array(64) },
+      ]) {
+        await expect(a.client.call('resignGrant', { ...change, ...bad })).rejects.toMatchObject({
+          code: 'invalid_signature',
+        });
+      }
       // Llavero cifrado con K_prefs.
       const { encPrefs } = await a.client.call('encryptPrefs', {
         prefs: { v: 1, contacts: {} },

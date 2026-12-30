@@ -30,6 +30,7 @@ import {
   rotateSubtree,
   sealNodeKeyForUser,
   signGrant,
+  verifyGrant,
   type BoxKeyPair,
   boxPublicKeyFromSecret,
   generateBoxKeyPair,
@@ -951,12 +952,14 @@ export class CryptoService {
         });
         return { sealed, signature };
       },
-      signGrant: async ({ recipientPkEnc, ...grant }) => ({
-        signature: await signGrant(this.requireIdentity().signSeed, {
-          ...grant,
-          granteePkEnc: recipientPkEnc,
-        }),
-      }),
+      resignGrant: async ({ recipientPkEnc, newRole, signature, ...rest }) => {
+        const { signSeed } = this.requireIdentity();
+        const grant = { ...rest, granteePkEnc: recipientPkEnc };
+        if (!(await verifyGrant(await signPublicKeyFromSeed(signSeed), grant, signature))) {
+          throw new WorkerOpError('invalid_signature', 'el grant no lleva la firma propia');
+        }
+        return { signature: await signGrant(signSeed, { ...grant, role: newRole }) };
+      },
       openGrant: async ({ grantId, nodeId, role, epoch, sealed, signature, ownerPkSign }) => {
         const { userId } = this.requireAccount();
         const identity = this.requireIdentity();

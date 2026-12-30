@@ -302,6 +302,29 @@ describe('M1: restaurar a la raíz no saca una NK revertida de debajo de su suel
   });
 });
 
+describe('rotar una carpeta no revive la clave antigua de una de dentro', () => {
+  it('una subcarpeta del plan por debajo de su suelo detiene la rotación', async () => {
+    const store = setup([], []);
+    await store.sync();
+    await rotateMia(store);
+    serve([folderNode('r', null), folderNode('top', 'r'), { ...rotated(), parentId: 'top' }], 4);
+    await store.sync();
+    rotateSubtree.mockClear();
+    routes.set('/api/nodes/top/rotation', {
+      rootId: 'top',
+      parentId: 'r',
+      nodes: [
+        { id: 'top', parentId: 'r', keyEpoch: 0, wrappedKey: b64('top'), encMeta: b64('m') },
+        { id: 'mia', parentId: 'top', keyEpoch: 0, wrappedKey: b64('mia'), encMeta: b64('m') },
+      ],
+      versions: [],
+      shares: [],
+    });
+    await expect(store.rotate('top')).rejects.toMatchObject({ code: 'key_rollback' });
+    expect(rotateSubtree).not.toHaveBeenCalled();
+  });
+});
+
 describe('M2: otra pestaña con el llavero ya cargado ve el suelo', () => {
   it('T2 cargó el llavero antes de que T1 rotara; el servidor revierte para T2 y T2 no escribe', async () => {
     const t1 = setup([], []);
