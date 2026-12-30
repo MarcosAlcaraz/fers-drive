@@ -557,10 +557,12 @@ class AppController(val app: Application) {
 
     /** La sesión de la cuenta ya no vale: fuera las claves de la app y las que guardó su web, que pide entrar. */
     fun dropSession(account: Account) {
+        // Antes de que se cierre el explorador, que es quien lo sabe.
+        val user = explorers.open.value[account.id]?.userId
         forgetKeys(account.id)
         // Si su WebView se había descartado, hace falta uno para borrar solo eso.
         val web = pool.obtain(account)
-        scope.launch { web.endSession() }
+        scope.launch { web.endSession(user) }
     }
 
     /** Quita la sesión del perfil de la cuenta. */
@@ -570,14 +572,16 @@ class AppController(val app: Application) {
         scope.launch(Dispatchers.IO) { manager.flush() }
     }
 
-    /**
-     * Todo lo que guardan las páginas del origen de una cuenta. Sin perfiles, no si otra cuenta usa ese mismo
-     * origen: perdería sus datos.
-     */
+    /** Sin perfiles, otra cuenta del mismo origen guarda lo de su web en el mismo sitio. */
+    fun sharesWebStorage(account: Account) =
+        !multiProfile && accounts.value.any { it.id != account.id && it.origin == account.origin }
+
+    /** Todo lo que guardan las páginas del origen de una cuenta. Compartido con otra, nada: perdería sus datos. */
     fun clearWebStorage(account: Account) {
         when {
+            sharesWebStorage(account) -> Unit
             multiProfile -> ProfileStore.getInstance().getProfile(account.profileName)?.webStorage?.deleteOrigin(account.origin)
-            accounts.value.none { it.id != account.id && it.origin == account.origin } -> WebStorage.getInstance().deleteOrigin(account.origin)
+            else -> WebStorage.getInstance().deleteOrigin(account.origin)
         }
     }
 

@@ -584,6 +584,7 @@
     <string name="recovery_done_maybe">El servidor aceptó esta clave, pero otra que enviaste antes aún podría sustituirla. Guárdalas todas y sigue los pasos del aviso.</string>
     <string name="recovery_generate_despite">Hay otra clave enviada sin confirmar. Si llega tarde, sustituirá a la que generes ahora: tendrás que guardarlas todas.</string>
     <string name="account_error_recovery_pending">Hay otra clave enviada sin confirmar.</string>
+    <string name="account_error_doubt_kept">No se pudo guardar que está resuelto, así que el aviso sigue. Libera espacio en el teléfono e inténtalo de nuevo.</string>
     <string name="account_error_doubt_unsaved">No se envió nada: el teléfono no pudo guardar la nota que haría falta si se cortara la conexión. Libera espacio e inténtalo de nuevo.</string>
     <string name="totp_maybe_notice">Se envió la activación de los dos pasos y no se sabe si llegó. No borres la clave de tu app de códigos. Para resolverlo, actívala o configúrala otra vez.</string>
     <string name="totp_which_notice">La verificación en dos pasos está activada, pero no se sabe si con tu última clave. No borres ninguna. Sin cerrar esta sesión, entra desde otro navegador: si el código no vale, usa el de la clave que configuraste en otro dispositivo.</string>

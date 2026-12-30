@@ -40,5 +40,5 @@ Si no se puede saber, la app dice que se conserven las dos contraseñas y ofrece
 - Las contraseñas pasan por cadenas de Java, que no se pueden borrar de la memoria.
 - Los datos locales de la web solo se borran si su página está cargada; si no, se avisa.
 - Una petición de clave de recuperación retenida puede llegar después de generar otra y sustituirla. La web tiene el mismo límite; quitarlo exigiría que el servidor dijera qué clave tiene.
-- Sin perfiles de WebView, las cuentas de un mismo servidor comparten sesión y almacenamiento: los datos locales y las referencias se borran por cuenta, las claves guardadas por la web no.
+- Sin perfiles de WebView, las cuentas de un mismo servidor comparten sesión y almacenamiento: los datos locales, las referencias y las claves que guardó la web se borran solo si son del usuario de la cuenta. Un registro de claves que no se pueda atribuir, o cuyo borrado falle, se queda: está cifrado y sin su sesión no se abre.
 - En segundo plano, Android no deja mirar el portapapeles: lo copiado se borra al volver a la app. Un gestor de portapapeles del teléfono puede haberlo guardado antes.

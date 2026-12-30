@@ -65,8 +65,12 @@ data class Doubt(
 }
 
 /** `files/doubts/<cuenta>`. Sobrevive al cierre de sesión y se borra al quitar la cuenta. Bloquea. */
-class DoubtStore(private val dir: File) {
-    private val files = AccountFiles(dir)
+class DoubtStore private constructor(private val dir: File, private val files: AccountFiles, private val delete: (String) -> Unit) {
+    constructor(dir: File) : this(dir, AccountFiles(dir))
+    private constructor(dir: File, files: AccountFiles) : this(dir, files, files::delete)
+
+    /** Con otro borrado, para probar que falle. */
+    internal constructor(dir: File, delete: (String) -> Unit) : this(dir, AccountFiles(dir), delete)
 
     /** Un archivo que está y no se puede leer es una duda, no la ausencia de una. */
     fun load(ids: Set<String>): Map<String, Doubt> = ids.mapNotNull { id ->
@@ -75,13 +79,17 @@ class DoubtStore(private val dir: File) {
         } catch (_: IOException) {
             Doubt.UNREADABLE
         }
-        doubt?.let { id to it }
+        doubt?.takeIf { it.any }?.let { id to it }
     }.toMap()
 
-    /** Vuelve cuando está en disco, también el nombre del archivo; si no se pudo, lanza `doubt_unsaved`. */
+    /**
+     * Vuelve cuando está en disco, también el nombre del archivo; si no se pudo, lanza `doubt_unsaved`. Sin
+     * dudas se borra el archivo y, si no se deja, se escribe encima una nota sin ninguna: si no, volverían.
+     */
     fun save(id: String, doubt: Doubt) {
-        if (!doubt.any) return files.delete(id)
-        if (!files.save(id, doubt.serialize())) throw LoginError("doubt_unsaved")
+        if (!doubt.any) delete(id)
+        if ((doubt.any || File(dir, id).exists()) && !files.save(id, doubt.serialize())) throw LoginError("doubt_unsaved")
+        if (!dir.exists()) return
         try {
             for (d in listOfNotNull(dir, dir.parentFile)) FileChannel.open(d.toPath(), StandardOpenOption.READ).use { it.force(true) }
         } catch (_: IOException) {

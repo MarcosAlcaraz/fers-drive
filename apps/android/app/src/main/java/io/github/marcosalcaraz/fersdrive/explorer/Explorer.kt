@@ -248,6 +248,10 @@ class Explorer(
     var rootId: Id? = null
         private set
 
+    /** Usuario de esta sesión, en cuanto se sabe; se conserva al cerrar. */
+    var userId: Id? = null
+        private set
+
     /** El primero es siempre «Mi unidad». */
     private val stack = ArrayList<Place>()
 
@@ -491,6 +495,7 @@ class Explorer(
                     }
                     server
                 }
+                userId = server.userId
                 val found = keys
                 if (found != null) {
                     install(server, found)
@@ -529,6 +534,7 @@ class Explorer(
         if (closed) return
         hasCopy = true
         rootId = copy.rootId
+        userId = copy.userId
         stack += Place.Folder(copy.rootId)
         _ui.value = ExplorerUi(Step.READY, place = stack.last(), sort = _ui.value.sort)
         list()

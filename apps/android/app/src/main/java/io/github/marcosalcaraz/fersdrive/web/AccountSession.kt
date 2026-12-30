@@ -266,16 +266,19 @@ class AccountSession(
     /**
      * Sesión terminada: cambia la página por una vacía de la app, en el mismo origen, y borra desde ella las
      * claves que guardó la web. No depende de que el servidor responda ni de su código; de paso, la página
-     * anterior y lo que tuviera en memoria desaparecen. Después abre la web, que pide entrar.
+     * anterior y lo que tuviera en memoria desaparecen. Después abre la web, que pide entrar. [user], el de la
+     * cuenta si se conoce: hace falta cuando otra comparte el almacén.
      */
-    suspend fun endSession() {
+    suspend fun endSession(user: Id?) {
         if (destroyed || ending) return
         ending = true
         try {
             webView.stopLoading()
             webView.loadDataWithBaseURL(account.origin + "/", WebStores.BLANK, "text/html", "utf-8", null)
-            val cleared = WebStores.awaitBlank(::evaluate) && WebStores.run(WebStores.CLEAR_KEYS, ::evaluate)
-            // Si falla, todo lo del origen: se pierden también sus preferencias, pero no quedan claves.
+            val blank = WebStores.awaitBlank(::evaluate)
+            val script = WebStores.clearKeys(user, controller.sharesWebStorage(account))
+            val cleared = script == null || (blank && WebStores.run(script, ::evaluate))
+            // Si falla, todo lo del origen, si es solo suyo: se pierden también sus preferencias, pero no quedan claves.
             if (!cleared) controller.clearWebStorage(account)
         } finally {
             ending = false

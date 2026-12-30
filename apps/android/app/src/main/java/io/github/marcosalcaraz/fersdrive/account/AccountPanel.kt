@@ -292,9 +292,13 @@ class AccountPanel(
     } catch (_: LoginError) {
     }
 
-    /** El usuario da por resuelto lo que estaba en duda. */
+    /** El usuario da por resuelto lo que estaba en duda. Si no se puede escribir, el aviso sigue y se dice. */
     fun resolve(change: Doubt.() -> Doubt) = run {
-        undoubt(change)
+        try {
+            doubt(change)
+        } catch (e: LoginError) {
+            throw if (e.code == "doubt_unsaved") LoginError("doubt_kept") else e
+        }
         set { copy(oldPassword = oldPassword && doubt.password != null) }
     }
 

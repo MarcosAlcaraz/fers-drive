@@ -879,6 +879,43 @@ class AccountPanelTest : CryptoTestBase() {
     }
 
     @Test
+    fun `un aviso resuelto no reaparece aunque el archivo no se deje borrar`() {
+        val dir = Files.createTempDirectory("doubts").toFile()
+        try {
+            val id = "a".repeat(32)
+            // Borrar falla; escribir encima, no.
+            val store = DoubtStore(dir) { }
+            store.save(id, Doubt(recovery = true))
+            store.save(id, Doubt())
+            assertTrue(File(dir, id).exists())
+            assertTrue(DoubtStore(dir).load(setOf(id)).isEmpty())
+            // Ni lo uno ni lo otro: un directorio con algo dentro.
+            File(dir, id).delete()
+            File(dir, "$id/x").apply { parentFile!!.mkdir() }.writeText("")
+            assertEquals("doubt_unsaved", (runCatching { DoubtStore(dir).save(id, Doubt()) }.exceptionOrNull() as? LoginError)?.code)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `si no se puede guardar que está resuelto se dice y el aviso sigue`() = case {
+        doubt = Doubt(recovery = true)
+        panel = open()
+        run()
+        diskFull = true
+        panel.resolve { copy(recovery = false) }
+        run()
+        assertEquals("doubt_kept", error)
+        assertTrue(ui.doubt.recovery)
+        diskFull = false
+        panel.resolve { copy(recovery = false) }
+        run()
+        assertNull(error)
+        assertFalse(ui.doubt.any)
+    }
+
+    @Test
     fun `lo que queda en duda se guarda sin secretos y por cuenta`() {
         val dir = Files.createTempDirectory("doubts").toFile()
         try {

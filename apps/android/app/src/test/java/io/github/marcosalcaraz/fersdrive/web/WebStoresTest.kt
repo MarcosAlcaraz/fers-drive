@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -31,7 +32,17 @@ class WebStoresTest {
         for (name in listOf("'fd.epochs.$root'", "'fd.prefsCounter.$user'")) assertTrue(name in WebStores.forgetMarks(user, root))
         val device = web("crypto/device-store.ts")
         assertTrue("DB_NAME = 'fd-device'" in device && "STORE = 'session'" in device && "indexedDB.open(DB_NAME, 1)" in device)
-        for (name in listOf("'fd-device',1", "'session'", "s.clear()")) assertTrue(name in WebStores.CLEAR_KEYS)
+        assertTrue("KEY = 'current'" in device && "userId: string;" in device)
+        for (name in listOf("'fd-device',1", "'session'", "s.clear()")) assertTrue(name in WebStores.clearKeys(null, shared = false)!!)
+    }
+
+    @Test
+    fun `si otra cuenta comparte el almacén solo se borran las claves de este usuario`() {
+        val own = WebStores.clearKeys(user, shared = true)!!
+        assertFalse("clear()" in own)
+        assertTrue("s.get('current')" in own && "if(g.result&&g.result.userId==='$user')s.delete('current')" in own)
+        // Sin saber de quién es la cuenta no se toca nada.
+        assertNull(WebStores.clearKeys(null, shared = true))
     }
 
     @Test

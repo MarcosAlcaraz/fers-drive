@@ -21,8 +21,19 @@ internal object WebStores {
     fun forgetMarks(user: Id, root: Id) = "(function(){try{localStorage.removeItem('fd.epochs.$root');" +
         "localStorage.removeItem('fd.prefsCounter.$user');$RESULT='ok'}catch(e){$RESULT='error'}})()"
 
-    /** Las claves envueltas de la sesión (`DeviceStore.clear`). */
-    val CLEAR_KEYS = script("fd-device", "session", "s.clear()")
+    /**
+     * Las claves envueltas de la sesión (`DeviceStore`). La web guarda un solo registro por origen, con el
+     * usuario dentro: si otra cuenta comparte el almacén ([shared]), solo se borra el de [user]. null: no se
+     * sabe de quién es esta cuenta y no se toca nada.
+     */
+    fun clearKeys(user: Id?, shared: Boolean): String? = when {
+        !shared -> script("fd-device", "session", "s.clear()")
+        user == null -> null
+        else -> script(
+            "fd-device", "session",
+            "var g=s.get('current');g.onsuccess=function(){if(g.result&&g.result.userId==='$user')s.delete('current')}",
+        )
+    }
 
     private fun script(db: String, store: String, action: String, before: String = "") =
         "(function(){$RESULT='busy';function bad(){$RESULT='error'}try{$before" +

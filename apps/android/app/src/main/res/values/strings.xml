@@ -570,6 +570,7 @@
     <string name="recovery_done_maybe">The server accepted this key, but another one you sent earlier could still replace it. Keep them all and follow the steps in the notice.</string>
     <string name="recovery_generate_despite">Another key was sent and never confirmed. If it arrives late, it will replace the one you generate now: you will have to keep them all.</string>
     <string name="account_error_recovery_pending">Another key was sent and never confirmed.</string>
+    <string name="account_error_doubt_kept">It could not be saved as settled, so the notice stays. Free up space on the phone and try again.</string>
     <string name="account_error_doubt_unsaved">Nothing was sent: the phone could not save the note needed in case the connection drops. Free up space and try again.</string>
     <string name="totp_maybe_notice">Two-step verification was sent for activation and it is unknown whether it arrived. Do not delete the key from your authenticator app. To settle it, turn it on or set it up again.</string>
     <string name="totp_which_notice">Two-step verification is on, but it is unknown whether it uses your latest key. Do not delete any. Without signing out here, sign in from another browser: if the code does not work, use the one from the key you set up on another device.</string>
