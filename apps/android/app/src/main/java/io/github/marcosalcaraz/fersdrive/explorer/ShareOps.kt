@@ -168,9 +168,10 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
         link.freshen(force = true)
         // Mío seguro: la intención se queda anotada hasta que se cumpla.
         work { if (node(node)?.let { !it.foreign && it.parent != null } != true) throw TreeError("forbidden") }
+        val spent = work { spentGone() }
         keyring.update {
             intend(node, "revoke", id)
-            if (forever) addGone(id)
+            if (forever) addGone(id, spent)
         }
         try {
             io(send)
@@ -178,8 +179,16 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
             // Ya no estaba: se rota igual.
             if (e.status != 404) throw e
         }
-        return rotations.rotate(node)
+        return rotations.rotate(node).also {
+            if (!forever) return@also
+            // Con la carpeta ya rotada su copia no abre. Si se cortó antes, la revocación cuenta como que protege.
+            work { floors.removed(id, node, node(node)!!.epoch - 1) }
+            link.saveFloors()
+        }
     }
+
+    /** Las revocaciones que ya no protegen nada. Se mira ahora: la lista se usa fuera del hilo del árbol. */
+    private fun DriveTree.spentGone(): (String) -> Boolean = floors.prefs.gone.filterTo(HashSet()) { floors.spent(it) { n -> node(n) != null } }::contains
 
     /** Dejo de tener acceso a algo recibido. No rota: ya tenía sus claves. */
     suspend fun leave(root: Id) {
@@ -189,8 +198,10 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
         } catch (e: LoginError) {
             if (e.status != 404) throw e
         }
-        work { floors.forgetGrant(grant.id) }
+        work { floors.keepGrant(grant.id) }
         link.saveFloors()
+        // Sin guardarla aquí, el llavero es lo único que la recuerda.
+        if (work { floors.exposed(listOf(grant.id)) }) return link.resync(shared = true)
         try {
             keyring.update { grantEpochs -= grant.id }
         } catch (e: Exception) {
@@ -405,12 +416,16 @@ internal class ShareOps(private val link: DriveLink, private val keyring: Keyrin
 
     /** La cierra, acepta lo que falte (después ya no se podría abrir) y la borra. */
     suspend fun deleteRequest(r: OwnerRequest) {
-        io { link.api.closeRequest(r.id) }
         link.freshen(force = true)
+        // Antes de cerrarla: si no cabe, no se toca nada.
+        val spent = work { spentGone().also { floors.prefs.copy().addGone(r.id, it) } }
+        io { link.api.closeRequest(r.id) }
         for (n in work { received() }) if (n.wrapRef == r.id) adopt(n.id, listOf(r))
         link.resync()
         if (work { received().any { it.wrapRef == r.id } }) throw TreeError("request_pending")
-        keyring.update { addGone(r.id) }
+        keyring.update { addGone(r.id, spent) }
+        work { floors.removed(r.id, r.folder, maxOf(r.epoch, node(r.folder)?.epoch ?: 0)) }
+        link.saveFloors()
         try {
             io { link.api.removeRequest(r.id) }
         } catch (e: LoginError) {

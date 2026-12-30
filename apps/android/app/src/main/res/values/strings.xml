@@ -631,12 +631,8 @@
         <item quantity="other">%1$d accesses were not kept when updating the keys:</item>
     </plurals>
     <plurals name="sharing_blocked">
-        <item quantity="one">The keys cannot be updated: %1$d item cannot be decrypted. It may be a damaged upload or tampering by the server (or by someone with access). If you set it aside, it goes to your trash as is, with its old keys, without being deleted, and the update finishes.</item>
-        <item quantity="other">The keys cannot be updated: %1$d items cannot be decrypted. They may be damaged uploads or tampering by the server (or by someone with access). If you set them aside, they go to your trash as is, with their old keys, without being deleted, and the update finishes.</item>
-    </plurals>
-    <plurals name="sharing_quarantine">
-        <item quantity="one">Move %1$d item to the trash and update keys</item>
-        <item quantity="other">Move %1$d items to the trash and update keys</item>
+        <item quantity="one">The keys cannot be updated: %1$d item cannot be read. It may be a damaged upload or tampering by the server (or by someone with access). This is what would happen if you go ahead; nothing is deleted:</item>
+        <item quantity="other">The keys cannot be updated: %1$d items cannot be read. They may be damaged uploads or tampering by the server (or by someone with access). This is what would happen if you go ahead; nothing is deleted:</item>
     </plurals>
     <plurals name="links_downloads">
         <item quantity="one">%1$d download</item>
@@ -649,5 +645,18 @@
     <plurals name="requests_pending">
         <item quantity="one">%1$d received file pending acceptance</item>
         <item quantity="other">%1$d received files pending acceptance</item>
+    </plurals>
+    <string name="sharing_drop_identity">their keys are no longer the ones you accepted: check them and share again</string>
+    <string name="sharing_accept_unreadable">Go ahead with this list and update keys</string>
+    <string name="sharing_unreadable_folder">Folder with an unreadable name (%1$s)</string>
+    <string name="sharing_unreadable_item">Item with an unreadable name (%1$s)</string>
+    <string name="sharing_unreadable_in">In %1$s</string>
+    <string name="sharing_unreadable_rename">Its name cannot be decrypted. It stays in place, named “%1$s”.</string>
+    <string name="sharing_unreadable_apart">It cannot be decrypted. It goes to your trash and nobody else will have access.</string>
+    <string name="sharing_error_gone_full">You have revoked too many links and requests, and forgetting the old ones would let them be reused. Nothing was changed.</string>
+    <string name="explorer_floors_unsaved">The data that protects against key rollback cannot be saved on this phone. Free up some space: meanwhile you can view and download, but not change what is affected.</string>
+    <plurals name="sharing_unreadable_apart_with">
+        <item quantity="one">It cannot be decrypted. It goes to your trash with the %1$d item inside it, and nobody else will have access.</item>
+        <item quantity="other">It cannot be decrypted. It goes to your trash with the %1$d items inside it, and nobody else will have access.</item>
     </plurals>
 </resources>

@@ -671,7 +671,7 @@ La app SHALL cambiar las claves de un elemento y de todo lo que contiene cuando 
 - **THEN** el plan atrasado se rechaza, la app sincroniza y no se pierde ninguna de las dos exclusiones
 
 ### Requirement: Plan de rotación comprobado
-Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene otra clave pública o está revocado. Lo que no se pueda abrir SHALL bloquear la rotación hasta que el dueño confirme apartarlo.
+Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suelos de epoch y trae todo lo que el teléfono conoce. La clave nueva MUST NOT ir a quien no consta, tiene alguna de sus dos claves públicas cambiada o está revocado.
 
 #### Scenario: Destinatario añadido por el servidor
 - **WHEN** el plan trae un permiso que el dueño no firmó, o con una clave pública distinta de la fijada
@@ -680,6 +680,24 @@ Antes de cifrar, la app MUST comprobar que el plan del servidor respeta los suel
 #### Scenario: Elemento que falta en el plan
 - **WHEN** el plan del servidor omite un archivo que el teléfono conoce
 - **THEN** no se envía nada y la app avisa
+
+### Requirement: Rotación confirmada
+La app MUST dar por hecha una rotación solo si, al releer del servidor, nodos, nombres, versiones, permisos, enlaces, solicitudes y lo apartado están como se mandaron. MUST releer el llavero justo antes de enviar y después; si entretanto se revocó a alguien incluido, MUST rotar sin él. Un fallo pasajero SHALL reintentarse solo, cada vez más espaciado; los demás SHALL ofrecer «Reintentar».
+
+#### Scenario: El servidor guarda otra cosa
+- **WHEN** el servidor acepta la rotación pero un permiso, un nombre o una versión no quedan como se mandaron
+- **THEN** la nota sigue en el llavero y no se escribe en esa carpeta
+
+#### Scenario: Revocación desde otro dispositivo
+- **WHEN** otro dispositivo quita a otra persona mientras se rota
+- **THEN** esa persona tampoco conserva el acceso
+
+### Requirement: Lo ilegible al rotar
+Lo que no se pueda descifrar SHALL bloquear la rotación hasta que el dueño acepte una lista con el nombre y la ruta de cada elemento, o lo que se sepa, y lo que le pasará: ir a la papelera, con cuánto lleva dentro, o quedarse con un nombre provisional. La aceptación MUST valer solo para esa lista.
+
+#### Scenario: Aparece otro elemento ilegible
+- **WHEN** entre la confirmación y el envío cambia lo que no se puede leer
+- **THEN** no se rota y se enseña la lista nueva
 
 ### Requirement: Compartir con personas en la app
 El dueño SHALL poder buscar a un usuario por su nombre exacto, ver su huella, darle acceso de lector o editor, cambiar su papel y quitarlo, con rotación. La primera clave vista SHALL fijarse al compartir. Una clave cambiada MUST exigir aceptar justo la que se enseñó, y una con la firma mala MUST NOT aceptarse. La app MUST NOT volver a firmar un permiso cuyo contenido no firmó ella antes. Quitar el acceso MUST pedir confirmación.
@@ -695,6 +713,17 @@ El dueño SHALL poder buscar a un usuario por su nombre exacto, ver su huella, d
 #### Scenario: Salir de algo compartido
 - **WHEN** el usuario elige «Quitar de compartido conmigo» y confirma
 - **THEN** desaparece de su lista y el dueño conserva su archivo
+
+### Requirement: Marcas que sobreviven
+Al salir de algo compartido, el teléfono MUST conservar la epoch mayor vista de ese permiso. Si las marcas no se pueden guardar en disco, la app SHALL avisar y reintentarlo, y MUST NOT escribir en lo afectado hasta guardarlas; leer SHALL seguir funcionando. Una revocación MUST NOT olvidarse mientras pueda proteger algo: si no caben más, la operación SHALL rechazarse sin cambiar nada.
+
+#### Scenario: Permiso que vuelve atrás
+- **WHEN** el usuario sale de algo compartido y el servidor lo devuelve con una epoch menor
+- **THEN** no se abre, y si el dueño lo comparte de nuevo sí
+
+#### Scenario: Teléfono sin espacio
+- **WHEN** no se puede guardar la marca de una carpeta
+- **THEN** se puede abrir, pero no subir ni cambiar nada en ella, y la app lo dice
 
 ### Requirement: Enlaces públicos en la app
 El dueño SHALL poder crear, enseñar, copiar, enviar, editar y revocar enlaces, con contraseña, caducidad y límite de descargas. El fragmento y la contraseña MUST NOT enviarse al servidor, guardarse en disco ni aparecer en registros, y SHALL olvidarse al cerrar el diálogo o bloquear la app. La dirección MUST usar el servidor que añadió el usuario. Revocar SHALL rotar las claves y pedir confirmación.

@@ -22,3 +22,4 @@
 
 - [x] 4.1 Documentación y lista de pruebas manuales
 - [x] 4.2 Pruebas, lint y APK de release
+- [x] 4.3 Revisión independiente: rotación confirmada, lo ilegible, reintentos, identidades, dos dispositivos, marcas y límite de revocaciones

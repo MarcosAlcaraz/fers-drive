@@ -50,7 +50,8 @@ class RotationInput(
     val masterKey: ByteArray,
 )
 
-enum class DropReason { SIGNATURE, EPOCH, REVOKED, UNDECRYPTABLE, QUARANTINED }
+/** [IDENTITY]: lo decide quien llama, antes de rotar. */
+enum class DropReason { IDENTITY, SIGNATURE, EPOCH, REVOKED, UNDECRYPTABLE, QUARANTINED }
 
 class Dropped(val id: Id, val reason: DropReason)
 
@@ -74,9 +75,12 @@ class RotationOutput(
     val lostNodes: MutableList<Id> = ArrayList(),
     /** Versiones cuya CVK no abre. */
     val lostVersions: MutableList<Id> = ArrayList(),
-    /** Nodos con el nombre ilegible: se rotan con uno provisional. */
+    /** Nodos con el nombre ilegible: salen con uno provisional ([provisionalName]). Sin confirmarlo no se manda. */
     val lostNames: MutableList<Id> = ArrayList(),
 )
+
+/** Como la web, byte a byte. */
+fun provisionalName(id: Id) = "recuperado-${id.toString().take(8)}"
 
 private fun invalid(message: String): Nothing = throw CryptoError(Code.INVALID_ARGUMENT, message)
 
@@ -184,7 +188,7 @@ fun rotateSubtree(input: RotationInput): RotationOutput {
             newKeys[node.id] = newNk
             val meta = openOrNull { decryptNodeMeta(oldNk, node.id, node.encMeta) } ?: run {
                 out.lostNames += node.id
-                NodeMeta(mapOf("name" to "recuperado-${node.id.toString().take(8)}"))
+                NodeMeta(mapOf("name" to provisionalName(node.id)))
             }
             out.nodes += RotatedNode(
                 node.id,

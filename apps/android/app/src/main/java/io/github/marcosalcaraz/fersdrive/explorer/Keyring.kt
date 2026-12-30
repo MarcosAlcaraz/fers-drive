@@ -41,10 +41,20 @@ class KeyringPrefs private constructor(
     /** Enlaces revocados y solicitudes borradas: nunca se vuelven a usar aunque el servidor los traiga. */
     val gone: Set<String> get() = _gone
 
-    fun addGone(id: Id) {
-        _gone += id.toString()
-        while (_gone.size > GONE_MAX) _gone.remove(_gone.first())
+    /**
+     * No caben más que en la web, que olvidaría la más antigua. Aquí solo se olvidan las que ya no hacen falta,
+     * según [spent]; si no hay ninguna, no se anota y lanza `gone_full`.
+     */
+    fun addGone(id: Id, spent: (String) -> Boolean = { false }) {
+        val key = id.toString()
+        if (key in _gone) return
+        if (_gone.size >= GONE_MAX) _gone.removeAll(_gone.filter(spent).take(_gone.size - GONE_MAX + 1).toSet())
+        if (_gone.size >= GONE_MAX) throw TreeError("gone_full")
+        _gone += key
     }
+
+    /** Permisos, enlaces y solicitudes que nunca reciben una clave nueva. */
+    fun excluded(): Set<Id> = (rotations.values.flatMap { it.revoked } + _gone).mapNotNullTo(HashSet(), ::parseId)
 
     /** El servidor dijo que no la borró: aún hay archivos suyos por aceptar. */
     fun dropGone(id: Id) {
@@ -106,7 +116,7 @@ class KeyringPrefs private constructor(
     fun copy() = parse(toJson())
 
     companion object {
-        private const val GONE_MAX = 5000
+        internal const val GONE_MAX = 5000
         private val KNOWN = setOf("v", "contacts", "rotations", "grants", "gone", "epochs", "grantEpochs")
 
         /** Como `toISOString()`. */
@@ -136,7 +146,7 @@ class KeyringPrefs private constructor(
                 contacts,
                 rotations,
                 grants,
-                (o["gone"] as? List<*>)?.filterIsInstance<String>().orEmpty().takeLast(GONE_MAX).toCollection(LinkedHashSet()),
+                (o["gone"] as? List<*>)?.filterIsInstance<String>().orEmpty().toCollection(LinkedHashSet()),
                 FloorMarks.readEpochs(o["epochs"]),
                 FloorMarks.readEpochs(o["grantEpochs"]),
                 o.entries.filter { it.key !in KNOWN }.associate { it.key as String to it.value },
@@ -165,6 +175,9 @@ class KeyringDraft(val enc: ByteArray, val version: Long)
 internal class Keyring(private val link: DriveLink) {
     /** Leer y escribir se excluyen: una respuesta atrasada parecería una reversión del servidor. */
     val lock = Mutex()
+
+    /** Lo que haya ahora en el servidor, aunque no haya anunciado otra versión. */
+    suspend fun reread(): Unit = lock.withLock { link.readKeyring() }
 
     suspend fun update(change: KeyringPrefs.() -> Unit): Unit = lock.withLock {
         var failed: Exception? = null

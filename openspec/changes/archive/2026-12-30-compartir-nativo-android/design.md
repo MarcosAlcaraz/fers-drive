@@ -18,6 +18,24 @@ La web ya tiene estas funciones (`store.ts`, `ShareDialog.tsx`, `LinkSections.ts
 
 **Pendiente solo según el servidor.** Si el servidor dice que hay una rotación pendiente y el llavero no, no se rota sola: podría pedirse sin fin. Se avisa y la inicia el dueño en «Compartir».
 
+### Cuándo se da por hecha
+
+Con el árbol ya sincronizado y el plan pedido otra vez, tiene que estar todo lo que se mandó: padre, epoch, sobre y nombre de cada nodo; lo apartado, en la papelera; los sobres de las versiones; papel, sello y firma de cada permiso; las copias del dueño de enlaces y solicitudes; y nada de lo que se quitó. Es una petición más por rotación. Si algo no cuadra, la nota sigue y se repite.
+
+### Dos dispositivos
+
+El servidor guarda cada rotación en una transacción con la cuenta bloqueada, y solo si cubre exactamente los nodos, versiones, permisos, enlaces y solicitudes que hay, con sus epochs. Por eso un permiso borrado entre medias la rechaza por atrasada. No ve el llavero, que va cifrado: una revocación solo anotada la busca la app, justo antes de enviar y después. La que se anote más tarde tiene su propia rotación pendiente, que parte de la anterior.
+
+### Lo ilegible
+
+Lo que no abre se aparta, con lo que lleva dentro; lo que solo tiene ilegible el nombre se queda en su sitio con uno provisional. Las dos cosas se enseñan antes, una a una, y se acepta esa lista exacta.
+
+### Marcas
+
+- **Permisos de los que salí**: el llavero los olvida, como en la web; el teléfono no.
+- **Sin espacio en disco**: se reintenta entre 5 segundos y 5 minutos, y no se escribe donde se perdería la protección. Rotar sí se puede: quitar un acceso no debe esperar, y su suelo va también en el llavero.
+- **Revocaciones** (5000 como mucho en el llavero, igual que la web): el teléfono anota de qué carpeta y epoch era cada una de las suyas. Si la carpeta tiene claves posteriores, esa copia ya no abre y se puede olvidar; también si la carpeta no existe. Las de otros dispositivos cuentan como que protegen.
+
 ### Entrada para otras pantallas
 
 Quien cambie algo que puede quitar acceso (la papelera al restaurar) usa una sola función:
@@ -49,6 +67,10 @@ Un diálogo a pantalla completa que vive con el explorador: sobrevive a girar y 
 ## Riesgos y límites
 
 - El servidor puede negarse a rotar o esconder que alguien subió algo nuevo. La app lo sabe solo de lo que conoce.
+- El servidor puede ocultar o perder datos después de confirmar, o enseñar a cada dispositivo una cosa. No se puede cerrar sin un protocolo nuevo.
+- El sobre de un enlace para quien lo abre, y las versiones de lo apartado, no los devuelve ninguna petición de la rotación: no se comprueban. Un enlace mal guardado deja de abrir; no da acceso de más.
+- Un cambio de papel o de nombre entre el plan y el envío no lo detecta la transacción del servidor. Gana la rotación en el nombre; un papel que no cuadre con su firma se pierde en la siguiente, con aviso.
+- El servidor puede decir que una carpeta no existe para que se olvide su revocación. Solo cuenta con la lista llena.
 - Un plan de más de 32 MiB no cabe en el teléfono: se rechaza y se hace en la web.
 - Lo que alguien descargó o vio antes de quitarle el acceso no se recupera.
 - Sin teléfono ni emulador: la interfaz queda en la lista manual de `docs/android.md`.
@@ -56,4 +78,4 @@ Un diálogo a pantalla completa que vive con el explorador: sobrevive a girar y 
 ## Dudas para la revisión de seguridad
 
 - La web no mira los suelos de los descendientes del plan ni su firma anterior al cambiar el papel. No se toca aquí; convendría llevarlo a la web.
-- Salir de algo compartido olvida los suelos de ese permiso, como la web.
+- La web tampoco enseña los nombres que sustituye, renueva el permiso de quien solo tenga cambiada la clave de firma, y olvida la revocación más antigua al pasar de 5000.

@@ -647,14 +647,9 @@
         <item quantity="other">%1$d accesos no se han mantenido al actualizar las claves:</item>
     </plurals>
     <plurals name="sharing_blocked">
-        <item quantity="one">No se pueden actualizar las claves: %1$d elemento no se puede descifrar. Puede ser una subida dañada o una manipulación del servidor (o de alguien con acceso). Si lo apartas, pasa a tu papelera tal cual, con sus claves antiguas, sin borrarse, y la actualización termina.</item>
-        <item quantity="many">No se pueden actualizar las claves: %1$d elementos no se pueden descifrar. Puede ser una subida dañada o una manipulación del servidor (o de alguien con acceso). Si los apartas, pasan a tu papelera tal cual, con sus claves antiguas, sin borrarse, y la actualización termina.</item>
-        <item quantity="other">No se pueden actualizar las claves: %1$d elementos no se pueden descifrar. Puede ser una subida dañada o una manipulación del servidor (o de alguien con acceso). Si los apartas, pasan a tu papelera tal cual, con sus claves antiguas, sin borrarse, y la actualización termina.</item>
-    </plurals>
-    <plurals name="sharing_quarantine">
-        <item quantity="one">Mover %1$d elemento a la papelera y actualizar claves</item>
-        <item quantity="many">Mover %1$d elementos a la papelera y actualizar claves</item>
-        <item quantity="other">Mover %1$d elementos a la papelera y actualizar claves</item>
+        <item quantity="one">No se pueden actualizar las claves: %1$d elemento no se puede leer. Puede ser una subida dañada o una manipulación del servidor (o de alguien con acceso). Esto es lo que pasaría si sigues; no se borra nada:</item>
+        <item quantity="many">No se pueden actualizar las claves: %1$d elementos no se pueden leer. Puede ser una subida dañada o una manipulación del servidor (o de alguien con acceso). Esto es lo que pasaría si sigues; no se borra nada:</item>
+        <item quantity="other">No se pueden actualizar las claves: %1$d elementos no se pueden leer. Puede ser una subida dañada o una manipulación del servidor (o de alguien con acceso). Esto es lo que pasaría si sigues; no se borra nada:</item>
     </plurals>
     <plurals name="links_downloads">
         <item quantity="one">%1$d descarga</item>
@@ -670,5 +665,19 @@
         <item quantity="one">%1$d archivo recibido pendiente de aceptar</item>
         <item quantity="many">%1$d archivos recibidos pendientes de aceptar</item>
         <item quantity="other">%1$d archivos recibidos pendientes de aceptar</item>
+    </plurals>
+    <string name="sharing_drop_identity">sus claves ya no son las que aceptaste: compruébalas y vuelve a compartir</string>
+    <string name="sharing_accept_unreadable">Seguir con esta lista y actualizar claves</string>
+    <string name="sharing_unreadable_folder">Carpeta sin nombre legible (%1$s)</string>
+    <string name="sharing_unreadable_item">Elemento sin nombre legible (%1$s)</string>
+    <string name="sharing_unreadable_in">En %1$s</string>
+    <string name="sharing_unreadable_rename">Su nombre no se puede descifrar. Se queda en su sitio con el nombre «%1$s».</string>
+    <string name="sharing_unreadable_apart">No se puede descifrar. Pasa a tu papelera y nadie más tendrá acceso.</string>
+    <string name="sharing_error_gone_full">Has revocado demasiados enlaces y solicitudes, y olvidar los antiguos permitiría reutilizarlos. No se ha cambiado nada.</string>
+    <string name="explorer_floors_unsaved">No se pueden guardar en el teléfono los datos que protegen contra una reversión de claves. Libera espacio: mientras tanto puedes ver y descargar, pero no cambiar lo afectado.</string>
+    <plurals name="sharing_unreadable_apart_with">
+        <item quantity="one">No se puede descifrar. Pasa a tu papelera con %1$d elemento que lleva dentro, y nadie más tendrá acceso.</item>
+        <item quantity="many">No se puede descifrar. Pasa a tu papelera con los %1$d elementos que lleva dentro, y nadie más tendrá acceso.</item>
+        <item quantity="other">No se puede descifrar. Pasa a tu papelera con los %1$d elementos que lleva dentro, y nadie más tendrá acceso.</item>
     </plurals>
 </resources>

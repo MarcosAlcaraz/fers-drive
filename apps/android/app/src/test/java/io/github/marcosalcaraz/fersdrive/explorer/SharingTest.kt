@@ -538,6 +538,148 @@ class SharingTest : WriteTestBase() {
         assertEquals("not_found", e.people.note.value?.error)
     }
 
+    @Test fun `tras salir, el mismo permiso con claves anteriores se rechaza en este telefono`() = runTest {
+        val f = drive.folder(ana.root, "de Ana")
+        val old = drive.share(ana, f)
+        val node = drive.nodes.getValue(f).toString()
+        val key = drive.nk.getValue(f)
+        drive.rotate(f)
+        drive.share(ana, f, id = old.id)
+        drive.accept(ana)
+        val e = opened()
+        e.openSection(Section.SHARED)
+        pass(5)
+        assertEquals(listOf("de Ana"), e.names())
+        e.people.leave(f, "de Ana")
+        pass(5)
+        assertNull(e.people.note.value?.error)
+        assertEquals(1L, FloorMarks.parse(Ids.user.toString(), host.floors!!).grants[old.id])
+        e.close()
+
+        // El servidor lo devuelve como estaba antes de rotar.
+        drive.nodes[f] = JSONObject(node)
+        drive.nk[f] = key
+        drive.shares[old.id] = old
+        host.locked = false
+        host.floors = FloorMarks.parse(Ids.user.toString(), host.floors!!).also { it.epochs -= f }.serialize()
+        val again = opened()
+        again.openSection(Section.SHARED)
+        pass(5)
+        assertFalse("de Ana" in again.names())
+
+        // Que lo vuelva a compartir sí vale: es otro permiso.
+        drive.shares.clear()
+        drive.share(ana, f)
+        again.pull()
+        pass(5)
+        assertEquals(listOf("de Ana"), again.names())
+    }
+
+    // --- Marcas en disco -------------------------------------------------------------------
+
+    @Test fun `sin poder guardar las marcas se lee pero no se escribe en lo afectado`() = runTest {
+        val b = drive.folder(Ids.root, "B")
+        drive.file(b, "b.txt")
+        val e = opened()
+        assertFalse(e.ui.value.floorsUnsaved)
+        host.diskFull = true
+        drive.rotate(b)
+        e.pull()
+        pass(1)
+        e.openFolder(b)
+        settle()
+        assertEquals(listOf("b.txt"), e.names())
+        assertTrue(e.ui.value.floorsUnsaved)
+        e.changes.createFolder(b, "x")
+        pass(2)
+        assertEquals("floors_unsaved", e.changeError())
+        assertEquals(listOf("b.txt"), drive.childNames(b))
+        // Lo demás no estaba en juego.
+        e.changes.createFolder(a, "y")
+        pass(2)
+        assertNull(e.changeError())
+        host.diskFull = false
+        // Se reintenta solo.
+        pass(600)
+        assertFalse(e.ui.value.floorsUnsaved)
+        assertEquals(1L, FloorMarks.parse(Ids.user.toString(), host.floors!!).epochs[b])
+        e.changes.createFolder(b, "x")
+        pass(2)
+        assertNull(e.changeError())
+    }
+
+    @Test fun `sin guardar la version del llavero no se escribe en nada`() = runTest {
+        s.keyring(emptyList(), eva)
+        host.diskFull = true
+        val e = opened()
+        e.changes.createFolder(a, "y")
+        pass(2)
+        assertEquals("floors_unsaved", e.changeError())
+        e.openFolder(a)
+        settle()
+        assertEquals(listOf("f.txt"), e.names())
+        host.diskFull = false
+        pass(600)
+        e.changes.createFolder(a, "y")
+        pass(2)
+        assertNull(e.changeError())
+    }
+
+    @Test fun `salir sin poder guardar la marca la deja en el llavero`() = runTest {
+        val g = fromAna()
+        drive.accept(ana, grantEpochs = mapOf(g.id to 0L))
+        s.editKeyring { grantEpochs[g.id] = 0 }
+        val e = opened()
+        pass(2)
+        host.diskFull = true
+        drive.rotate(g.node)
+        drive.share(ana, g.node, id = g.id)
+        e.pull()
+        e.openSection(Section.SHARED)
+        pass(5)
+        e.people.leave(g.node, "de Ana")
+        pass(5)
+        assertTrue(drive.shares.isEmpty())
+        assertTrue(g.id in s.prefs.grantEpochs)
+    }
+
+    // --- Límite de revocaciones -------------------------------------------------------------
+
+    private fun fill(keep: Int) = s.editKeyring { repeat(KeyringPrefs.GONE_MAX - keep) { addGone(Id.random()) } }
+
+    @Test fun `con la lista de revocados llena no se olvida ninguno que proteja`() = runTest {
+        val e = shared()
+        assertNull(act(e) { createLink("", null, null) })
+        val r = request(e)
+        fill(0)
+        val before = s.prefs.gone.toSet()
+        assertEquals("gone_full", act(e) { revokeLink(e.sheet().links.single()) })
+        assertEquals("gone_full", act(e) { deleteRequest(e.sheet().requests.single().request) })
+        assertEquals(before, s.prefs.gone.toSet())
+        // Nada a medias: ni quitado, ni cerrado, ni por rotar.
+        assertEquals(1, s.links.size)
+        assertTrue(s.requests.getValue(r).isNull("closedAt"))
+        assertTrue(s.prefs.rotations.isEmpty())
+        assertEquals(0, s.rotations)
+    }
+
+    @Test fun `con la lista llena se olvida primero lo que ya no abre nada`() = runTest {
+        val e = shared()
+        assertNull(act(e) { createLink("", null, null) })
+        val first = e.sheet().links.single().id
+        assertNull(act(e) { revokeLink(e.sheet().links.single()) })
+        // Al volver a abrir la app también se sabe.
+        val saved = FloorMarks.parse(Ids.user.toString(), host.floors!!)
+        assertEquals(a to 0L, saved.gone[first])
+        fill(1)
+        assertNull(act(e) { createLink("", null, null) })
+        val second = e.sheet().links.single().id
+        val others = s.prefs.gone.toSet() - first.toString()
+        assertNull(act(e) { revokeLink(e.sheet().links.single()) })
+        assertEquals(others + second.toString(), s.prefs.gone.toSet())
+        assertTrue(s.links.isEmpty())
+    }
+
     @Test fun `el fragmento decodifica solo su forma canonica`() {
         assertThrows(CryptoError::class.java) { decodeFragment(encodeFragment(ByteArray(32)) + "=") }
     }

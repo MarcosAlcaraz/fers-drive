@@ -493,6 +493,7 @@ private fun Banners(actions: Actions, ui: ExplorerUi) {
     }
     keyring?.let { Banner(stringResource(it)) }
     if (ui.state == FolderState.READY && ui.rows.any { it.name == NodeName.Rollback }) Banner(stringResource(R.string.explorer_rollback))
+    if (ui.floorsUnsaved) Banner(stringResource(R.string.explorer_floors_unsaved))
     if (!ui.synced && ui.state != FolderState.LOADING) {
         Notice(stringResource(if (ui.error != null) R.string.explorer_offline else R.string.explorer_syncing_copy))
     }

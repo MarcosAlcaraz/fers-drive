@@ -5,8 +5,10 @@ import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.login.LoginError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -66,8 +68,8 @@ data class ShareUi(
     /** Recibidos en esta carpeta y sin aceptar. */
     val received: Int = 0,
     val rotationPending: Boolean = false,
-    /** Lo ilegible que impide cambiar las claves mientras no se aparte. */
-    val blocked: Set<Id> = emptySet(),
+    /** Lo ilegible que impide cambiar las claves mientras no se acepte lo que le pasaría. */
+    val blocked: Set<Unreadable> = emptySet(),
     val dropped: List<DroppedGrant> = emptyList(),
 ) {
     override fun toString() = "ShareUi($id)"
@@ -129,12 +131,12 @@ internal class Sharing(
         running++
         scope.launch {
             var error: String? = null
-            var blocked: Set<Id>? = null
+            var blocked: Set<Unreadable>? = null
             var done: ShareDone? = null
             try {
                 changes.exclusive { done = block(s) }
             } catch (e: Exception) {
-                blocked = (e as? RotationBlocked)?.ids
+                blocked = (e as? RotationBlocked)?.items
                 val failed = link.errorOf(e)
                 if (failed.status == 401) return@launch link.lost()
                 error = failed.code
@@ -227,9 +229,9 @@ internal class Sharing(
         null
     }
 
-    /** [quarantine]: lo ilegible que se enseñó y el usuario aceptó apartar; otra cosa vuelve a preguntar. */
-    fun rotate(quarantine: Set<Id> = emptySet()) = act(ShareTask.ROTATE) { s ->
-        val r = rotations.rotate(s.id, quarantine)
+    /** [accepted]: lo ilegible que se enseñó y el usuario aceptó; otra cosa vuelve a preguntar. */
+    fun rotate(accepted: Set<Unreadable> = emptySet()) = act(ShareTask.ROTATE) { s ->
+        val r = rotations.rotate(s.id, accepted)
         rotated(s, r)
         ShareDone(ShareTask.ROTATE, quarantined = r.quarantined)
     }
@@ -327,8 +329,17 @@ internal class Sharing(
     private val _pending = MutableStateFlow(PendingUi())
     val pending = _pending.asStateFlow()
 
-    /** Las que ya se miraron en esta sesión: las que fallan no se repiten en cada sincronización. */
+    /**
+     * Las que fallaron: no se repiten en cada sincronización. Lo pasajero se reintenta solo, cada vez más
+     * espaciado; lo demás espera a [retry].
+     */
     private val tried = HashSet<Id>()
+    private val fails = HashMap<Id, Int>()
+    private val passing = HashSet<Id>()
+    private var again: Job? = null
+
+    /** Veces seguidas que ni se pudo empezar. */
+    private var cuts = 0
     private var asked = false
     private var resuming: Job? = null
 
@@ -341,27 +352,67 @@ internal class Sharing(
         resuming = scope.launch {
             try {
                 resume()
+                cuts = 0
                 receive()
             } catch (e: Exception) {
-                // Sin red, en la próxima.
                 if (link.errorOf(e).status == 401) link.lost()
+                else if (work { floors.intents.any { it !in tried } }) again(++cuts)
             }
         }
     }
 
     private suspend fun resume() {
         val mine = work { if (floors.fresh) floors.intents.toSet() else null } ?: return
-        if (asked && tried.containsAll(mine)) return
+        if (asked && tried.containsAll(mine)) {
+            // Lo que se completó por otro camino ya no falla.
+            _pending.update { p -> p.copy(failed = p.failed.filter { it.first.id in mine }) }
+            return
+        }
         if (!asked) {
             val marked = io { link.api.pendingRotations() }
             work { pendingRotations = marked }
             asked = true
             if (mine.isEmpty() && marked.isEmpty()) return
         }
-        val r = changes.exclusive { rotations.resume() }
-        val cut = r.failed.filter { it.second == "network" }.map { it.first }
-        tried += mine - cut.toSet()
-        _pending.value = PendingUi(r.done, r.dropped, r.unconfirmed.map { named(it) }, r.missing, r.failed.map { (id, code) -> named(id) to code })
+        val skip = tried.toSet()
+        val r = changes.exclusive { rotations.resume(skip) }
+        val left = work { floors.intents.toSet() }
+        val failed = r.failed.map { it.id }.toSet()
+        fails.keys.retainAll(left)
+        tried.retainAll(left)
+        // Lo que ya no está no falla: se avisa una vez.
+        tried += failed + r.missing
+        for (id in failed) fails[id] = (fails[id] ?: 0) + 1
+        passing.retainAll(tried)
+        passing -= failed
+        r.failed.filter { it.passing }.mapTo(passing) { it.id }
+        if (passing.isNotEmpty()) again(passing.minOf { fails[it] ?: 1 })
+        val unconfirmed = r.unconfirmed.map { named(it) }
+        val now = r.failed.map { named(it.id) to it.code }
+        // Lo que ya se hizo se sigue enseñando hasta que se cierre: un reintento no puede taparlo.
+        _pending.update { p ->
+            PendingUi(p.done + r.done, p.dropped + r.dropped, unconfirmed, r.missing, p.failed.filter { it.first.id in skip && it.first.id in left } + now)
+        }
+    }
+
+    private fun again(times: Int) {
+        again?.cancel()
+        again = scope.launch {
+            delay(minOf(RETRY_MS shl (times - 1).coerceAtMost(10), RETRY_MAX_MS))
+            resuming?.join()
+            tried -= passing
+            synced()
+        }
+    }
+
+    /** «Reintentar» lo que falló al retomarlo. */
+    fun retry() {
+        again?.cancel()
+        tried.clear()
+        fails.clear()
+        passing.clear()
+        _pending.update { it.copy(failed = emptyList()) }
+        synced()
     }
 
     private suspend fun named(id: Id) = work {
@@ -415,6 +466,9 @@ internal class Sharing(
     private companion object {
         /** `usernameSchema` de la web. */
         val USERNAME = Regex("^[a-z0-9][a-z0-9._-]{2,31}$")
+
+        const val RETRY_MS = 15_000L
+        const val RETRY_MAX_MS = 15 * 60_000L
 
         /** Se arreglan solos, sin que cambie el archivo. */
         val AGAIN = setOf("rotation_pending", "rotation_pending_owner", "stale_key", "keyring_stale", "too_many_requests", "rate_limited")

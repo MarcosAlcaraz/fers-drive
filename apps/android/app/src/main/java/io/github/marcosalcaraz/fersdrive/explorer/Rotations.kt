@@ -2,6 +2,7 @@ package io.github.marcosalcaraz.fersdrive.explorer
 
 import io.github.marcosalcaraz.fersdrive.crypto.CryptoError
 import io.github.marcosalcaraz.fersdrive.crypto.DropReason
+import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.Id
 import io.github.marcosalcaraz.fersdrive.crypto.RotationInput
 import io.github.marcosalcaraz.fersdrive.crypto.RotationOutput
@@ -16,8 +17,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 
-/** Elementos que no se pueden descifrar y que impiden rotar mientras el dueño no los aparte. */
-class RotationBlocked(val ids: Set<Id>) : TreeError("rotation_blocked")
+/**
+ * Algo que no se puede descifrar y qué le pasaría al rotar: se aparta a la papelera, con lo que lleva dentro, o
+ * ([apart] = false) se queda en su sitio con un nombre provisional. Dos son iguales si le pasa lo mismo a lo mismo:
+ * lo demás solo es para enseñarlo.
+ */
+class Unreadable(
+    val id: Id,
+    val apart: Boolean,
+    val inside: Set<Id>,
+    /** El último nombre que se pudo leer aquí. */
+    val name: String?,
+    /** Dónde está, desde «Mi unidad»; null en lo que tampoco se lea. */
+    val path: List<String?>,
+    val folder: Boolean,
+) {
+    override fun equals(other: Any?) = other is Unreadable && id == other.id && apart == other.apart && inside == other.inside
+    override fun hashCode() = id.hashCode()
+    override fun toString() = "Unreadable($id)"
+}
+
+/** Lo ilegible que impide rotar mientras el dueño no acepte lo que le pasaría. */
+class RotationBlocked(val items: Set<Unreadable>) : TreeError("rotation_blocked")
 
 /** Un acceso que no se mantuvo al rotar. */
 class DroppedGrant(val username: String, val reason: DropReason)
@@ -35,15 +56,56 @@ internal class PreparedRotation(
     val result: Rotated,
     private val grants: Map<Id, KeyringPrefs.GrantRecord>,
     private val forget: Set<Id>,
+    private val sent: Sent,
     /** Las intenciones que cubre, tal como estaban: una posterior sigue en pie. */
     private val covered: Map<Id, KeyringPrefs.Intent>,
 ) {
-    class Expected(val id: Id, val parent: Id, val epoch: Long, val wrappedKey: ByteArray)
+    class Expected(val id: Id, val parent: Id, val epoch: Long, val wrappedKey: ByteArray, val encMeta: ByteArray, val trashed: Boolean = false)
 
-    /** ¿Guardó el servidor exactamente esto? */
+    /** Lo que se mandó y no viaja al sincronizar. */
+    class Sent(
+        val versions: Map<Id, ByteArray>,
+        val shares: Map<Id, SentShare>,
+        val links: Map<Id, ByteArray>,
+        val requests: Map<Id, ByteArray>,
+        /** Permisos, enlaces y solicitudes que ya no deben estar, aunque el plan no los trajera. */
+        val dropped: Set<Id>,
+    )
+
+    class SentShare(val role: GrantRole, val epoch: Long, val sealed: ByteArray, val signature: ByteArray, val who: Owner)
+
+    /** Los nodos, también los apartados: ¿están exactamente como se mandaron? */
     fun landed(tree: DriveTree) = expected.all { e ->
         val n = tree.node(e.id)
-        n != null && !n.foreign && n.epoch == e.epoch && n.parent == e.parent && n.wrappedKey.contentEquals(e.wrappedKey)
+        n != null && !n.foreign && n.epoch == e.epoch && n.parent == e.parent && n.wrappedKey.contentEquals(e.wrappedKey) &&
+            n.encMeta.contentEquals(e.encMeta) && (!e.trashed || n.trashed)
+    }
+
+    /**
+     * Lo demás, con el plan que da el servidor después: los sobres de las versiones, los permisos, y las copias del
+     * dueño de enlaces y solicitudes. Una versión que falte o cualquier diferencia vale como que no: se rota de más.
+     * El sobre de un enlace para quien lo abre no lo enseña ninguna petición del dueño.
+     */
+    fun confirmed(plan: RotationPlan): Boolean {
+        val epochs = plan.nodes.associate { it.id to it.keyEpoch }
+        val versions = plan.versions.associate { it.id to it.wrappedCvk }
+        val shares = plan.shares.associateBy { it.id }
+        val links = plan.links.associateBy { it.id }
+        val requests = plan.requests.associateBy { it.id }
+        return sent.versions.all { (id, key) -> versions[id]?.contentEquals(key) == true } &&
+            sent.shares.all { (id, s) ->
+                shares[id]?.run { role == s.role && grant.epoch == s.epoch && grant.sealed.contentEquals(s.sealed) && signature.contentEquals(s.signature) } == true
+            } &&
+            sent.links.all { (id, copy) -> links[id]?.let { it.ownerCopy.contentEquals(copy) && it.keyEpoch == epochs[it.nodeId] } == true } &&
+            sent.requests.all { (id, key) -> requests[id]?.let { it.ownerKey.contentEquals(key) && it.keyEpoch == epochs[it.folderId] } == true } &&
+            sent.dropped.none { it in shares || it in links || it in requests }
+    }
+
+    /** Alguien incluido aquí ya no debería estarlo, según el llavero de ahora: lo quitó otro dispositivo, o cambió de claves. */
+    fun late(floors: EpochFloors): Boolean {
+        val excluded = floors.prefs.excluded()
+        return sent.shares.any { (id, s) -> id in excluded || floors.check(s.who).trust != Trust.PINNED } ||
+            sent.links.keys.any { it in excluded } || sent.requests.keys.any { it in excluded }
     }
 
     /** Todo en una escritura: el suelo nuevo, los permisos que quedan y las intenciones cumplidas. */
@@ -59,9 +121,9 @@ internal class PreparedRotation(
 /**
  * Comprueba el plan del servidor y rota con él. Nada del plan es de fiar: la raíz debe ser la que se acaba de
  * sincronizar, tiene que venir todo lo que hay debajo, nada puede estar por debajo de su suelo y cada persona
- * debe estar en el llavero. [quarantine]: lo ilegible que el dueño aceptó apartar.
+ * debe estar en el llavero. [accepted]: lo ilegible, tal como se le enseñó al dueño; vale solo para eso mismo.
  */
-internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, quarantine: Set<Id>): PreparedRotation {
+internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, accepted: Set<Unreadable>): PreparedRotation {
     val local = node(id)
     if (local == null || local.foreign || local.parent == null) throw TreeError("forbidden")
     val root = plan.nodes.firstOrNull { it.id == id }
@@ -74,12 +136,17 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, quarantine: S
     if (!floors.fresh || !synced) throw TreeError("keyring_stale")
     if (plan.nodes.any { it.keyEpoch < floors.floor(it.id) }) throw TreeError("key_rollback")
     val prefs = floors.prefs
-    val excluded = (prefs.rotations.values.flatMap { it.revoked } + prefs.gone).mapNotNullTo(HashSet(), ::parseId)
+    val excluded = prefs.excluded()
+    // Con cualquiera de las dos claves distinta de la fijada no se le renueva nada, aunque la firma cuadre.
+    val changed = HashSet<Id>()
     for (s in plan.shares) {
         if (s.id in excluded) continue
-        val who = floors.check(s.grantee)
-        // Con otras claves que las fijadas no pasa de su firma; a quien no está en el llavero no se le sella nada.
-        if (!who.valid || who.trust == Trust.NEW) throw TreeError("contact_unknown")
+        when (floors.check(s.grantee).trust) {
+            Trust.PINNED -> Unit
+            // A quien no está en el llavero no se le sella nada, ni se le quita sin que el dueño lo vea.
+            Trust.NEW -> throw TreeError("contact_unknown")
+            Trust.CHANGED -> changed += s.id
+        }
         if (s.signature == null) throw LoginError("bad_response")
     }
     val out = try {
@@ -89,7 +156,7 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, quarantine: S
                     RotationInput(
                         id, local.parent, parentNk, plan.nodes, plan.versions,
                         plan.shares.map { RotationShare(it.grant, it.grantee.pkEnc, it.signature ?: ByteArray(0)) },
-                        plan.links, plan.requests, excluded, seed, mk,
+                        plan.links, plan.requests, excluded + changed, seed, mk,
                     ),
                 )
             }
@@ -116,8 +183,16 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, quarantine: S
     val top = candidates.filterTo(HashSet()) { !under(it, candidates) }
     // Un archivo suelto con una versión ilegible: apartarlo no dejaría nada que rotar.
     if (id in top) throw TreeError("damaged")
-    if (!quarantine.containsAll(top)) throw RotationBlocked(top)
     val apart = parents.keys.filterTo(HashSet()) { it in top || top.isNotEmpty() && under(it, top) }
+    val inside = HashMap<Id, MutableSet<Id>>()
+    for (n in apart) if (n !in top) {
+        var at = parents.getValue(n)
+        while (at !in top) at = parents.getValue(at)
+        inside.getOrPut(at) { HashSet() } += n
+    }
+    val unreadable = top.map { unreadable(it, true, inside[it].orEmpty(), parents) } +
+        out.lostNames.filter { it !in apart }.map { unreadable(it, false, emptySet(), parents) }
+    if (unreadable.isNotEmpty() && unreadable.toSet() != accepted) throw RotationBlocked(unreadable.toSet())
     val rescued = top.associateWith { if (it in out.lostNodes) null else forRoot(it) }
 
     val shares = plan.shares.associateBy { it.id }
@@ -127,22 +202,50 @@ internal fun DriveTree.prepareRotation(plan: RotationPlan, id: Id, quarantine: S
     val keptShares = out.shares.filter { shares.getValue(it.id).node !in apart }
     val keptLinks = out.links.filter { links.getValue(it.id) !in apart }
     val dropped = out.dropped.filter { shares.getValue(it.id).node !in apart }
+    val keptRequests = out.requests.filter { requests.getValue(it.id) !in apart }
+    val before = plan.nodes.associateBy { it.id }
     val body = body(out, kept.map { it.id }.toSet(), versionNode, shares.mapValues { it.value.node }, links, requests, rescued)
     return PreparedRotation(
         body,
-        kept.map { PreparedRotation.Expected(it.id, it.parentId, it.keyEpoch + 1, it.wrappedKey) },
+        kept.map { PreparedRotation.Expected(it.id, it.parentId, it.keyEpoch + 1, it.wrappedKey, it.encMeta) } +
+            // Lo apartado, a la papelera, bajo mi raíz y con su clave de antes.
+            top.map { before.getValue(it).run { PreparedRotation.Expected(it, rootId, keyEpoch, rescued[it] ?: wrappedKey, encMeta, trashed = true) } },
         id,
         local.epoch + 1,
         parents.keys,
         Rotated(
-            dropped.map { DroppedGrant(shares.getValue(it.id).grantee.username, it.reason) } +
+            dropped.map { DroppedGrant(shares.getValue(it.id).grantee.username, if (it.id in changed) DropReason.IDENTITY else it.reason) } +
                 plan.shares.filter { it.node in apart }.map { DroppedGrant(it.grantee.username, DropReason.QUARANTINED) },
             top.size,
         ),
         keptShares.associate { s -> s.id to shares.getValue(s.id).let { KeyringPrefs.GrantRecord(it.node, it.grantee.id.toString()) } },
         shares.keys - keptShares.map { it.id }.toSet() + (links.keys - keptLinks.map { it.id }.toSet()),
+        PreparedRotation.Sent(
+            out.versions.filter { versionNode.getValue(it.id) !in apart }.associate { it.id to it.wrappedCvk },
+            keptShares.associate { s ->
+                s.id to shares.getValue(s.id).run { PreparedRotation.SentShare(role, grant.epoch + 1, s.sealedKey, s.signature, grantee) }
+            },
+            keptLinks.associate { it.id to it.ownerCopy },
+            keptRequests.associate { it.id to it.ownerKey },
+            excluded + shares.keys + links.keys + requests.keys - keptShares.map { it.id }.toSet() - keptLinks.map { it.id }.toSet() - keptRequests.map { it.id }.toSet(),
+        ),
         prefs.rotations.filterKeys { it in parents },
     )
+}
+
+private fun DriveTree.unreadable(id: Id, apart: Boolean, inside: Set<Id>, parents: Map<Id, Id>): Unreadable {
+    fun name(n: DriveNode?) = n?.let {
+        decryptNames(listOf(it))
+        (peekName(it) as? NodeName.Known)?.name
+    }
+    // Lo que el servidor no trajo al sincronizar solo se sabe de quién cuelga.
+    val path = ArrayList<String?>()
+    var at = parents[id]
+    while (at != null && at != rootId && path.size < DriveTree.MAX_DEPTH) {
+        path += name(node(at))
+        at = parents[at] ?: node(at)?.parent
+    }
+    return Unreadable(id, apart, inside, name(node(id)), path.asReversed(), node(id)?.folder ?: inside.isNotEmpty())
 }
 
 /** La NK antigua de un archivo con una versión ilegible, envuelta para mi raíz; null si ya no se puede. */
@@ -204,16 +307,32 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
     private suspend fun <T> work(block: DriveTree.() -> T): T = withContext(link.work) { link.tree.block() }
     private suspend fun <T> io(block: () -> T): T = withContext(link.io) { block() }
 
-    /** Rota el subárbol de [id]. Lanza [RotationBlocked] si hay algo ilegible que no esté en [quarantine]. */
-    suspend fun rotate(id: Id, quarantine: Set<Id> = emptySet()): Rotated {
+    /**
+     * Rota el subárbol de [id]. Lanza [RotationBlocked] si hay algo ilegible que no sea justo lo [accepted].
+     *
+     * El llavero se relee dos veces. Justo antes de mandar: si otro dispositivo quitó a alguien mientras se
+     * preparaba, se prepara de nuevo. Y después: si lo anotó con la petición en camino, se rota otra vez. Una
+     * revocación anotada más tarde aún no tiene su rotación hecha, y esa partirá de esta o el servidor la
+     * rechazará por atrasada: guarda cada rotación en una transacción, y solo si cubre exactamente los nodos,
+     * versiones, permisos, enlaces y solicitudes que hay, con sus epochs.
+     */
+    suspend fun rotate(id: Id, accepted: Set<Unreadable> = emptySet()): Rotated {
         work { if (node(id)?.let { !it.foreign && it.parent != null } != true) throw TreeError("forbidden") }
         keyring.update { intend(id, "manual") }
+        val dropped = ArrayList<DroppedGrant>()
+        var quarantined = 0
         var attempt = 0
+        var late = 0
         while (true) {
             try {
                 link.freshen(force = true)
                 val plan = io { link.api.rotationPlan(id) }
-                val next = work { prepareRotation(plan, id, quarantine) }
+                val next = work { prepareRotation(plan, id, accepted) }
+                keyring.reread()
+                if (work { next.late(floors) }) {
+                    if (++late > MAX_LATE) throw TreeError("rotation_stale")
+                    continue
+                }
                 try {
                     io { link.api.rotate(id, next.body) }
                 } catch (e: Exception) {
@@ -222,19 +341,33 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
                     if (!work { next.landed(this) }) throw e
                 }
                 link.resync()
-                // Un 200 no basta: si no quedó lo que se mandó, la intención sigue y no se escribe ahí.
-                if (!work { next.landed(this) }) throw TreeError("rotation_unverified")
+                if (!work { next.landed(this) } || !next.confirmed(io { link.api.rotationPlan(id) })) {
+                    keyring.reread()
+                    // Un 200 no basta: si no quedó lo que se mandó, la intención sigue y no se escribe ahí. Si es
+                    // que otro dispositivo quitó a alguien justo después, se rota sin esa persona.
+                    if (!work { next.late(floors) } || ++late > MAX_LATE) throw TreeError("rotation_unverified")
+                    continue
+                }
                 work {
                     floors.opened(id, next.rootEpoch)
                     pendingRotations = pendingRotations - next.nodes
                 }
                 link.saveFloors()
+                dropped += next.result.dropped
+                quarantined += next.result.quarantined
+                keyring.reread()
+                if (work { next.late(floors) }) {
+                    if (++late > MAX_LATE) throw TreeError("rotation_stale")
+                    // La de quien lo quitó puede estar anotada más arriba o más abajo; esta no se da por hecha.
+                    keyring.update { intend(id, "revoke") }
+                    continue
+                }
                 keyring.update(next::note)
                 link.changed()
-                return next.result
+                return Rotated(dropped, quarantined)
             } catch (e: Exception) {
                 val stale = (e as? TreeError)?.code == "rotation_stale" || (e as? LoginError)?.code == "rotation_stale"
-                if (++attempt >= MAX_ATTEMPTS || !stale && !uncertain(e)) throw e
+                if (late > MAX_LATE || ++attempt >= MAX_ATTEMPTS || !stale && !uncertain(e)) throw e
                 delay(500L shl attempt)
             }
         }
@@ -306,27 +439,30 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
         val unconfirmed: List<Id>,
         /** Anotadas aquí sobre algo que el servidor ya no enseña. */
         val missing: List<Id>,
-        val failed: List<Pair<Id, String>>,
+        val failed: List<Failed>,
     )
 
-    /** `runPendingRotations`: retoma las anotadas; un fallo no para las demás. */
-    suspend fun resume(): Resumed {
+    /** [passing]: puede arreglarse solo, así que se reintenta. */
+    class Failed(val id: Id, val code: String, val passing: Boolean)
+
+    /** `runPendingRotations`: retoma las anotadas, menos [skip]; un fallo no para las demás. */
+    suspend fun resume(skip: Set<Id> = emptySet()): Resumed {
         link.freshen(force = true)
         val (intents, marked) = work { floors.intents.toList() to pendingRotations.filter { it !in floors.intents && node(it)?.foreign == false } }
         val (there, missing) = work { intents.partition { node(it)?.foreign == false } }
         val dropped = ArrayList<DroppedGrant>()
-        val failed = ArrayList<Pair<Id, String>>()
+        val failed = ArrayList<Failed>()
         var done = 0
         for (id in there) {
             // La cubrió una anterior.
-            if (!work { id in floors.intents }) continue
+            if (id in skip || !work { id in floors.intents }) continue
             try {
                 dropped += rotate(id).dropped
                 done++
             } catch (e: Exception) {
                 val error = link.errorOf(e)
                 if (error.status == 401) throw e
-                failed += id to error.code
+                failed += Failed(id, error.code, uncertain(e) || error.status == 429 || error.code in PASSING)
             }
         }
         return Resumed(done, dropped, marked, missing, failed)
@@ -337,5 +473,11 @@ internal class Rotations(private val link: DriveLink, private val keyring: Keyri
 
     private companion object {
         const val MAX_ATTEMPTS = 3
+
+        /** Red aparte, lo que se arregla solo: otro dispositivo a la vez, o un estado que cambia al sincronizar. */
+        val PASSING = setOf("network", "conflict", "rotation_stale", "rotation_unverified", "rotation_pending", "stale_key", "keyring_stale")
+
+        /** Revocaciones de otros dispositivos seguidas; si llegan más, la nota sigue y se retoma. */
+        const val MAX_LATE = 5
     }
 }

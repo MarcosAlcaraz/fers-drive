@@ -24,12 +24,27 @@ class FloorMarks(
     var hash: String? = null,
     /** Aparte de los nodos: el id de un grant lo elige quien comparte. */
     val grants: MutableMap<Id, Long> = HashMap(),
+    /**
+     * De qué carpeta y epoch eran los enlaces y solicitudes que se quitaron desde aquí: su copia va atada a esa
+     * epoch, así que con una mayor ya no abren. El llavero solo guarda sus ids.
+     */
+    val gone: MutableMap<Id, Pair<Id, Long>> = LinkedHashMap(),
 ) {
     /** Sube con cada cambio; [dirty] hasta que se confirma esa escritura con [saved]. */
     var revision = 0L
         private set
     private var savedRevision = 0L
     val dirty get() = revision > savedRevision
+
+    /** Nodos y grants que aún no están en disco, con la revisión de cada uno; aparte, el llavero visto. */
+    private val unsaved = HashMap<Id, Long>()
+    private var unsavedCounter = 0L
+
+    /** El último guardado falló: hasta que salga bien, si la app se cierra se pierde [unsaved]. */
+    var failing = false
+
+    /** ¿Se perdería la protección de alguno de [ids]? Sin la del llavero, la de todos. */
+    fun exposed(ids: Collection<Id>) = failing && (unsavedCounter > 0 || ids.any(unsaved::containsKey))
 
     fun raise(id: Id, epoch: Long) = raise(epochs, id, epoch)
     fun raiseGrant(id: Id, epoch: Long) = raise(grants, id, epoch)
@@ -38,23 +53,27 @@ class FloorMarks(
         if (epoch <= 0 || epoch <= (map[id] ?: 0)) return
         if (id !in map && map.size >= MAX) return
         map[id] = epoch
-        revision++
+        unsaved[id] = ++revision
     }
 
-    fun forgetGrant(id: Id) {
-        if (grants.remove(id) != null) revision++
+    fun rememberGone(id: Id, node: Id, epoch: Long) {
+        gone[id] = node to epoch
+        while (gone.size > KeyringPrefs.GONE_MAX) gone.remove(gone.keys.first())
+        revision++
     }
 
     fun rememberCounter(value: Long, sha: String) {
         if (value < counter || value == counter && hash != null) return
         counter = value
         hash = sha
-        revision++
+        unsavedCounter = ++revision
     }
 
     /** Ya está en disco lo que había en esa revisión. */
     fun saved(at: Long) {
         savedRevision = maxOf(savedRevision, at)
+        unsaved.values.removeAll { it <= at }
+        if (unsavedCounter <= at) unsavedCounter = 0
     }
 
     internal fun serialize(): String = Json.stringify(
@@ -64,6 +83,7 @@ class FloorMarks(
             "hash" to hash,
             "epochs" to epochs.entries.associate { it.key.toString() to it.value },
             "grants" to grants.entries.associate { it.key.toString() to it.value },
+            "gone" to gone.entries.associate { (id, at) -> id.toString() to linkedMapOf("node" to at.first.toString(), "epoch" to at.second) },
         ),
     )
 
@@ -85,6 +105,11 @@ class FloorMarks(
                 (o["counter"] as? Long)?.coerceAtLeast(0) ?: 0,
                 o["hash"] as? String,
                 readEpochs(o["grants"]),
+                (o["gone"] as? Map<*, *>).orEmpty().entries.mapNotNull { (id, at) ->
+                    val m = at as? Map<*, *>
+                    val epoch = (m?.get("epoch") as? Long)?.takeIf { it >= 0 } ?: return@mapNotNull null
+                    (parseId(id) ?: return@mapNotNull null) to ((parseId(m["node"]) ?: return@mapNotNull null) to epoch)
+                }.toMap(LinkedHashMap()),
             )
         }
 
@@ -215,8 +240,19 @@ class EpochFloors(private val marks: FloorMarks) {
     /** Grant firmado por su dueño y abierto de verdad. */
     fun openedGrant(id: Id, epoch: Long) = marks.raiseGrant(id, epoch)
 
-    /** Salí de él: su suelo ya no hace falta. */
-    fun forgetGrant(id: Id) = marks.forgetGrant(id)
+    /** Salí de él: el llavero lo olvida, como en la web, pero este teléfono no; el mismo con una epoch menor es una reversión. */
+    fun keepGrant(id: Id) = marks.raiseGrant(id, grantFloor(id))
+
+    /** Se quitó desde aquí un enlace o una solicitud de [node], de la epoch [epoch]. */
+    fun removed(id: Id, node: Id, epoch: Long) = marks.rememberGone(id, node, epoch)
+
+    /** Lo quitado ya no abre: su carpeta tiene claves posteriores, o no existe ([exists]). Sin saber de cuál era, sí protege. */
+    fun spent(id: String, exists: (Id) -> Boolean): Boolean {
+        val (node, epoch) = parseId(id)?.let(marks.gone::get) ?: return false
+        return floor(node) > epoch || !exists(node)
+    }
+
+    fun exposed(ids: Collection<Id>) = marks.exposed(ids)
 
     /** El servidor anuncia otra versión del llavero. */
     fun outdated() {
@@ -242,7 +278,14 @@ class EpochFloors(private val marks: FloorMarks) {
     /** Lo que falta por guardar, o null. Sigue pendiente hasta [saved]. */
     fun pendingSave(): Pending? = if (marks.dirty) Pending(marks.revision, marks.serialize()) else null
 
-    fun saved(p: Pending) = marks.saved(p.revision)
+    fun saved(p: Pending) {
+        marks.saved(p.revision)
+        marks.failing = false
+    }
+
+    fun notSaved() {
+        marks.failing = true
+    }
 
     /** Lee el llavero; lanza [KeyringError] si es más antiguo que el visto o no coincide con él. */
     fun load(mk: ByteArray, userId: Id, encPrefs: ByteArray?, version: Long = 0) {

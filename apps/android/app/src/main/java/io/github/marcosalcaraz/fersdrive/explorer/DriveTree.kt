@@ -624,6 +624,8 @@ class DriveTree(val userId: Id, val rootId: Id, mk: ByteArray?, val floors: Epoc
         if (open.any { it.wrapKind != WrapKind.PARENT && it.wrapKind != WrapKind.MASTER && grantOf(it) == null }) throw TreeError("request_pending")
         if (!floors.fresh || !synced || hinted(chain[0])) throw TreeError("keyring_stale")
         if (chain.any(::belowFloor)) throw TreeError("key_rollback")
+        // Si se cerrara la app se olvidaría hasta dónde llegó esto, y una reversión pasaría por buena.
+        if (floors.exposed(chain.flatMap { listOfNotNull(it.id, grantOf(it)?.id) })) throw TreeError("floors_unsaved")
         if (chain[0].foreign) {
             if (!access(chain[0]).write) throw TreeError("forbidden")
             return

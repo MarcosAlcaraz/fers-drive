@@ -183,6 +183,8 @@ data class ExplorerUi(
     val sharedError: String? = null,
     /** Grants que cambiaron y aún no se han vuelto a bajar, y los que no caben en el teléfono. */
     val sharesDown: Int = 0,
+    /** Las marcas contra reversiones no caben en disco: no se escribe en lo que protegen. */
+    val floorsUnsaved: Boolean = false,
     val sharesLeft: Int = 0,
 ) {
     val folder get() = (place as? Place.Folder)?.id
@@ -395,6 +397,8 @@ class Explorer(
         _ui.value.keyringError?.let { throw LoginError(it) }
         // Sin llavero no se conocen los suelos.
         if (keyringStale) throw IOException("keyring")
+        // Antes de escribir, lo que se haya visto hasta ahora queda en disco.
+        saveFloors(t)
         if (!old) return
         val pending = withContext(io) { api.pendingRotations() }
         withContext(work) { t.pendingRotations = pending }
@@ -757,6 +761,7 @@ class Explorer(
             }
             keyringVersion = got.version
             keyringStale = false
+            keyringReads++
             _ui.value = _ui.value.copy(keyringError = null)
             return true
         } catch (e: KeyringError) {
@@ -773,11 +778,14 @@ class Explorer(
         return false
     }
 
+    private var keyringReads = 0
+
     private suspend fun readKeyring() {
         val t = checkNotNull(tree)
+        val before = keyringReads
         if (loadKeyring(t)) changedTree()
         _ui.value.keyringError?.let { throw LoginError(it) }
-        if (!withContext(work) { t.floors.fresh }) throw IOException("keyring")
+        if (keyringReads == before || !withContext(work) { t.floors.fresh }) throw IOException("keyring")
     }
 
     // --- Compartido conmigo ----------------------------------------------------------------
@@ -1031,8 +1039,21 @@ class Explorer(
     /** Las marcas siguen pendientes, para el próximo guardado, hasta que se confirma su escritura. */
     private suspend fun saveFloors(t: DriveTree) {
         val pending = withContext(work) { t.floors.pendingSave() } ?: return
-        if (host.saveFloors(pending.text)) withContext(work) { t.floors.saved(pending) }
+        val ok = host.saveFloors(pending.text)
+        withContext(work) { if (ok) t.floors.saved(pending) else t.floors.notSaved() }
+        if (_ui.value.floorsUnsaved == ok) _ui.value = _ui.value.copy(floorsUnsaved = !ok)
+        if (ok || savingFloors?.isActive == true) return
+        savingFloors = scope.launch {
+            var wait = FLOORS_MS
+            while (_ui.value.floorsUnsaved) {
+                delay(wait)
+                wait = minOf(wait * 2, FLOORS_MAX_MS)
+                saveFloors(t)
+            }
+        }
     }
+
+    private var savingFloors: Job? = null
 
     private fun nodesOf(t: DriveTree, place: Place): List<DriveNode> = when (place) {
         is Place.Folder -> t.childrenOf(place.id)
@@ -1516,6 +1537,8 @@ class Explorer(
 
         /** Las menores acaban enseguida: no arrancan el servicio. */
         const val BIG_DOWNLOAD = 8L shl 20
+        private const val FLOORS_MS = 5_000L
+        private const val FLOORS_MAX_MS = 5 * 60_000L
         private const val FRESH_NANOS = 10_000_000_000L
         private const val MAX_METAS = 2000
 

@@ -3,12 +3,14 @@ package io.github.marcosalcaraz.fersdrive.explorer
 import io.github.marcosalcaraz.fersdrive.crypto.DropReason
 import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
 import io.github.marcosalcaraz.fersdrive.crypto.Id
+import io.github.marcosalcaraz.fersdrive.crypto.Identity
 import io.github.marcosalcaraz.fersdrive.crypto.Ids
 import io.github.marcosalcaraz.fersdrive.login.FakeServer
 import io.github.marcosalcaraz.fersdrive.login.encodeB64Url
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -17,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 /** Rotación, con el servidor de `FakeSharing`, que rechaza lo que el de verdad y abre lo que queda. */
 class RotationsTest : WriteTestBase() {
@@ -187,6 +190,180 @@ class RotationsTest : WriteTestBase() {
         assertTrue(s.prefs.rotations.isEmpty())
     }
 
+    /** Otro dispositivo quita a Leo en cualquier momento: solo lo anota, o además lo borra del servidor. */
+    @Test fun `quitar a alguien desde otro dispositivo en cualquier paso lo deja fuera`() {
+        for (deleted in listOf(false, true)) for (arrived in listOf(false, true)) {
+            var nth = 0
+            while (RotationsTest().meanwhile(nth, arrived, deleted)) nth++
+            assertTrue("$nth", nth > 8)
+        }
+    }
+
+    private fun meanwhile(nth: Int, arrived: Boolean, deleted: Boolean): Boolean {
+        var hit = false
+        runTest {
+            val e = opened()
+            revoke()
+            var seen = 0
+            fun other() {
+                if (seen++ != nth) return
+                hit = true
+                s.editKeyring { intend(a, "revoke", toLeo.id) }
+                if (deleted) {
+                    s.out.remove(toLeo.id)
+                    drive.pending = setOf(a)
+                }
+            }
+            drive.before = { null.also { if (!arrived) other() } }
+            drive.lose = { false.also { if (arrived) other() } }
+            assertNull("$nth", run(e) { rotate(a) })
+            drive.before = { null }
+            drive.lose = { false }
+            val what = "$nth $arrived $deleted"
+            // Nunca con acceso y sin nada anotado.
+            if (hit && s.canRead(leo, a)) assertTrue(what, a in s.prefs.rotations)
+            e.pull()
+            pass(30)
+            assertTrue(what, s.prefs.rotations.isEmpty())
+            assertFalse(what, s.canRead(eva, a))
+            assertEquals(what, !hit, s.canRead(leo, a))
+            assertArrayEquals(ByteArray(5) { 7 }, drive.contentOf(file))
+        }
+        return hit
+    }
+
+    /** Lo anotado con la petición en camino no espera a la próxima sincronización. */
+    @Test fun `una revocacion con la rotacion en camino se cumple antes de terminar`() = runTest {
+        val e = opened()
+        revoke()
+        drive.before = {
+            if (it == "POST /api/nodes/$a/rotation" && s.rotations == 0) s.editKeyring { addGone(toLeo.id) }
+            null
+        }
+        assertNull(run(e) { rotate(a) })
+        assertEquals(2, s.rotations)
+        assertFalse(s.canRead(leo, a) || toLeo.id in s.out)
+    }
+
+    @Test fun `una revocacion anotada mientras se prepara no llega a sellarse`() = runTest {
+        val e = opened()
+        revoke()
+        drive.before = {
+            if (it == "GET /api/nodes/$a/rotation" && s.rotations == 0) s.editKeyring { addGone(toLeo.id) }
+            null
+        }
+        assertNull(run(e) { rotate(a) })
+        assertEquals(1, s.rotations)
+        assertFalse(s.canRead(leo, a))
+    }
+
+    /** Dos aplicaciones de verdad a la vez, con la segunda empezando cada vez un poco más tarde. */
+    @Test fun `dos telefonos que quitan a personas distintas a la vez`() {
+        for (late in 0..90 step 3) RotationsTest().both(late)
+    }
+
+    private fun both(late: Int) = runTest {
+        val one = opened()
+        val two = opened()
+        pass(1)
+        val r = listOf(one to toEva, two to toLeo).map { (e, share) ->
+            backgroundScope.async {
+                if (e === two) repeat(late) { yield() }
+                try {
+                    e.changes.exclusive {
+                        e.rotations.run {
+                            s.editKeyring { intend(a, "revoke", share.id) }
+                            s.out.remove(share.id)
+                            drive.pending = setOf(a)
+                            rotate(a)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Pierde la carrera: queda anotado.
+                }
+            }
+        }
+        pass(120)
+        assertTrue(r.all { it.isCompleted })
+        for (e in listOf(one, two)) {
+            e.pull()
+            pass(30)
+        }
+        assertTrue("$late", s.prefs.rotations.isEmpty())
+        assertFalse("$late", s.canRead(eva, file) || s.canRead(leo, file))
+        assertArrayEquals(ByteArray(5) { 7 }, drive.contentOf(file))
+        one.changes.createFolder(sub, "x")
+        pass(5)
+        assertNull(one.changeError())
+    }
+
+    // --- Reintentos ----------------------------------------------------------------------------
+
+    private var tries = 0
+
+    /** El servidor contesta esto a cada rotación, y se cuentan. */
+    private fun refuse(status: Int, code: String) {
+        drive.before = {
+            if (it.endsWith("/rotation")) FakeServer.error(status, code).also { tries++ } else null
+        }
+    }
+
+    @Test fun `un fallo pasajero al retomar se reintenta solo, cada vez mas espaciado`() = runTest {
+        revoke()
+        refuse(503, "server_busy")
+        val e = opened()
+        pass(30)
+        assertEquals("server_busy", e.people.pending.value.failed.single().second)
+        val soon = tries
+        pass(3600)
+        assertTrue("$tries", tries > soon + 3)
+        val hour = tries
+        pass(3600)
+        assertTrue("$hour $tries", tries - hour < hour)
+        assertEquals(a, e.people.pending.value.failed.single().first.id)
+        drive.before = { null }
+        pass(1000)
+        assertRotated()
+        assertTrue(e.people.pending.value.failed.isEmpty())
+        assertEquals(1, e.people.pending.value.done)
+    }
+
+    @Test fun `lo que no se arregla solo espera a reintentar`() = runTest {
+        revoke()
+        refuse(403, "forbidden")
+        val e = opened()
+        pass(30)
+        assertEquals("forbidden", e.people.pending.value.failed.single().second)
+        val before = tries
+        assertTrue(before > 0)
+        pass(7200)
+        e.pull()
+        pass(30)
+        assertEquals(before, tries)
+        drive.before = { null }
+        assertEquals(1, e.people.pending.value.failed.size)
+        e.people.retry()
+        pass(10)
+        assertRotated()
+        assertTrue(e.people.pending.value.failed.isEmpty())
+    }
+
+    @Test fun `un segundo fallo pasajero no olvida el primero`() = runTest {
+        val b = drive.folder(Ids.root, "B")
+        s.editKeyring { intend(a, "manual"); intend(b, "manual") }
+        drive.before = { if (it.endsWith("/rotation")) FakeServer.error(503, "server_busy") else null }
+        val e = opened()
+        pass(30)
+        assertEquals(setOf(a, b), e.people.pending.value.failed.map { it.first.id }.toSet())
+        drive.before = { if (it == "GET /api/nodes/$b/rotation") FakeServer.error(503, "server_busy") else null }
+        pass(1000)
+        assertEquals(setOf(b), s.prefs.rotations.keys)
+        assertEquals(listOf(b), e.people.pending.value.failed.map { it.first.id })
+        drive.before = { null }
+        pass(1000)
+        assertTrue(s.prefs.rotations.isEmpty() && e.people.pending.value.failed.isEmpty())
+    }
+
     // --- Un servidor que miente ----------------------------------------------------------------
 
     private fun JSONObject.list(key: String) = getJSONArray(key).let { l -> List(l.length()) { l.getJSONObject(it) } }
@@ -218,13 +395,22 @@ class RotationsTest : WriteTestBase() {
         assertTrue(a in s.prefs.rotations)
     }
 
-    @Test fun `unas claves de contacto cambiadas pierden su permiso`() = runTest {
+    @Test fun `con cualquiera de sus claves cambiada no se renueva el permiso`() {
+        for (onlySign in listOf(false, true)) RotationsTest().changedKeys(onlySign)
+    }
+
+    private fun changedKeys(onlySign: Boolean) = runTest {
         val e = opened()
-        eva.identity = io.github.marcosalcaraz.fersdrive.crypto.Identity.generate()
+        val old = eva.identity
+        val new = Identity.generate()
+        // Con la misma clave de cifrado, la firma del permiso sigue cuadrando.
+        eva.identity = if (onlySign) Identity(old.enc, new.signPublicKey, new.signSeed) else new
         var dropped = emptyList<DroppedGrant>()
         assertNull(run(e) { dropped = rotate(a).dropped })
-        assertEquals(DropReason.SIGNATURE, dropped.single().reason)
+        assertEquals(listOf("eva" to DropReason.IDENTITY), dropped.map { it.username to it.reason })
         assertFalse(toEva.id in s.out)
+        assertFalse(s.canRead(eva, file))
+        assertTrue(s.canRead(leo, file))
     }
 
     @Test fun `una epoch revertida dentro del plan bloquea la rotacion`() = runTest {
@@ -268,6 +454,57 @@ class RotationsTest : WriteTestBase() {
         assertEquals(listOf("f.txt"), drive.childNames(sub))
     }
 
+    /** Dice que sí y guarda casi todo: cada parte que se puede comprobar, cambiada o perdida. */
+    @Test fun `una rotacion guardada a medias no se da por hecha`() {
+        val junk = encodeB64Url(ByteArray(80))
+        val lies: List<Pair<String, RotationsTest.() -> Unit>> = listOf(
+            "nombre" to { drive.nodes.getValue(sub).put("encMeta", junk) },
+            "sobre" to { drive.nodes.getValue(sub).put("wrappedKey", junk) },
+            "version" to { drive.versions.getValue(file).put("wrappedCvk", junk) },
+            "sin permiso" to { s.out.remove(toLeo.id) },
+            "rol" to { toLeo.role = "reader" },
+            "firma" to { toLeo.signature = junk },
+            "sello" to { toLeo.sealed = junk },
+            "epoch del permiso" to { toLeo.epoch-- },
+            "permiso retirado" to { s.out[toEva.id] = toEva },
+            "enlace" to { s.links.values.single().put("ownerCopy", junk) },
+            "solicitud" to { s.requests.values.single().put("ownerKey", junk) },
+        )
+        for ((what, lie) in lies) RotationsTest().half(what, lie)
+    }
+
+    private fun half(what: String, lie: RotationsTest.() -> Unit) = runTest {
+        val e = opened()
+        e.people.open(a, "A", true)
+        pass(1)
+        e.people.createLink("", null, null)
+        pass(5)
+        e.people.createRequest(RequestOptions("Facturas", true, Instant.now().plusSeconds(99999), 5, 1_000_000))
+        pass(5)
+        revoke()
+        // Solo la primera: la app la repetiría al sincronizar.
+        drive.before = { if (it == "POST /api/nodes/$a/rotation" && s.rotations > 0) FakeServer.error(503, "server_busy") else null }
+        drive.lose = {
+            if (it == "POST /api/nodes/$a/rotation") lie()
+            false
+        }
+        assertEquals(what, "rotation_unverified", run(e) { rotate(a) })
+        assertTrue(what, a in s.prefs.rotations)
+    }
+
+    @Test fun `lo apartado que no quedo en la papelera tampoco`() = runTest {
+        val e = opened()
+        drive.versions.getValue(file).put("wrappedCvk", encodeB64Url(ByteArray(74)))
+        val items = blocked(e)
+        drive.before = { if (it == "POST /api/nodes/$a/rotation" && s.rotations > 0) FakeServer.error(503, "server_busy") else null }
+        drive.lose = {
+            if (it == "POST /api/nodes/$a/rotation") drive.nodes.getValue(file).put("trashedAt", JSONObject.NULL)
+            false
+        }
+        assertEquals("rotation_unverified", run(e) { rotate(a, items) })
+        assertTrue(a in s.prefs.rotations)
+    }
+
     @Test fun `con el llavero revertido no se rota`() = runTest {
         s.editKeyring { }
         val old = drive.encPrefs
@@ -281,27 +518,38 @@ class RotationsTest : WriteTestBase() {
         assertEquals(0, s.rotations)
     }
 
+    /** Lo que se enseña al dueño. */
+    private fun TestScope.blocked(e: Explorer, accepted: Set<Unreadable> = emptySet()): Set<Unreadable> {
+        var items = emptySet<Unreadable>()
+        assertEquals("rotation_blocked", run(e) {
+            try {
+                rotate(a, accepted)
+            } catch (x: RotationBlocked) {
+                items = x.items
+                throw x
+            }
+        })
+        return items
+    }
+
     @Test fun `lo ilegible bloquea hasta que el dueño lo aparta, y solo eso`() = runTest {
         val e = opened()
         val bad = drive.folder(a, "mala")
         val inside = drive.file(bad, "dentro.txt")
         drive.nodes.getValue(bad).put("wrappedKey", encodeB64Url(ByteArray(74)))
-        var ids = emptySet<Id>()
-        val block: suspend Rotations.() -> Unit = {
-            try {
-                rotate(a)
-            } catch (x: RotationBlocked) {
-                ids = x.ids
-                throw x
-            }
+        val first = blocked(e)
+        first.single().run {
+            assertEquals(listOf(bad, true, setOf(inside), null, listOf("A"), true), listOf(id, apart, this.inside, name, path, folder))
         }
-        assertEquals("rotation_blocked", run(e, block = block))
-        assertEquals(setOf(bad), ids)
-        // Aceptar una cosa no acepta otra.
-        assertEquals("rotation_blocked", run(e) { rotate(a, setOf(file)) })
+        // Aceptar una lista no acepta otra: ni otro elemento, ni el mismo con más cosas dentro, ni uno de más.
+        blocked(e, setOf(Unreadable(file, true, emptySet(), null, emptyList(), false)))
+        val more = drive.file(bad, "otro.txt")
+        val second = blocked(e, first)
+        assertEquals(setOf(inside, more), second.single().inside)
+        blocked(e, second + first)
         assertEquals(0, s.rotations)
         var out: Rotated? = null
-        assertNull(run(e) { out = rotate(a, ids) })
+        assertNull(run(e) { out = rotate(a, second) })
         assertEquals(1, out!!.quarantined)
         assertEquals(Ids.root.toString(), drive.nodes.getValue(bad).getString("parentId"))
         assertFalse(drive.nodes.getValue(bad).isNull("trashedAt"))
@@ -309,11 +557,38 @@ class RotationsTest : WriteTestBase() {
         assertArrayEquals(ByteArray(5) { 7 }, drive.contentOf(file))
     }
 
+    @Test fun `lo que se va a apartar lleva el nombre que se pudo leer`() = runTest {
+        val e = opened()
+        e.openFolder(sub)
+        settle()
+        s.tamper = { p -> p.list("nodes").first { it.getString("id") == file.toString() }.put("wrappedKey", encodeB64Url(ByteArray(74))) }
+        blocked(e).single().run { assertEquals(listOf(file, "f.txt", listOf("A", "sub")), listOf(id, name, path)) }
+    }
+
+    @Test fun `un nombre ilegible no se sustituye sin aceptarlo`() = runTest {
+        val e = opened()
+        revoke()
+        drive.nodes.getValue(sub).put("encMeta", encodeB64Url(ByteArray(80)))
+        drive.touch(sub)
+        val items = blocked(e)
+        items.single().run { assertEquals(listOf(sub, false, emptySet<Id>(), null, listOf("A")), listOf(id, apart, inside, name, path)) }
+        assertEquals(0, s.rotations)
+        assertTrue(a in s.prefs.rotations)
+        // Aceptar que se aparte no es aceptar que se renombre.
+        blocked(e, setOf(Unreadable(sub, true, emptySet(), null, emptyList(), true)))
+        assertNull(run(e) { rotate(a, items) })
+        assertRotated()
+        assertEquals("recuperado-${sub.toString().take(8)}", drive.nameOf(sub))
+        assertEquals(a.toString(), drive.nodes.getValue(sub).getString("parentId"))
+        assertTrue(drive.nodes.getValue(sub).isNull("trashedAt"))
+    }
+
     @Test fun `un archivo con una version ilegible se aparta con su clave de antes`() = runTest {
         val e = opened()
         drive.versions.getValue(file).put("wrappedCvk", encodeB64Url(ByteArray(74)))
         val before = drive.nk.getValue(file)
-        assertNull(run(e) { rotate(a, setOf(file)) })
+        val items = blocked(e)
+        assertNull(run(e) { rotate(a, items) })
         val n = drive.nodes.getValue(file)
         assertEquals(Ids.root.toString(), n.getString("parentId"))
         assertArrayEquals(

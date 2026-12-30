@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.marcosalcaraz.fersdrive.R
 import io.github.marcosalcaraz.fersdrive.crypto.DropReason
 import io.github.marcosalcaraz.fersdrive.crypto.GrantRole
+import io.github.marcosalcaraz.fersdrive.crypto.provisionalName
 import io.github.marcosalcaraz.fersdrive.explorer.Candidate
 import io.github.marcosalcaraz.fersdrive.explorer.DroppedGrant
 import io.github.marcosalcaraz.fersdrive.explorer.Identified
@@ -87,6 +90,7 @@ import io.github.marcosalcaraz.fersdrive.explorer.ShareUi
 import io.github.marcosalcaraz.fersdrive.explorer.Stranger
 import io.github.marcosalcaraz.fersdrive.explorer.To
 import io.github.marcosalcaraz.fersdrive.explorer.Trust
+import io.github.marcosalcaraz.fersdrive.explorer.Unreadable
 import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
@@ -97,6 +101,9 @@ private const val MAX_PASSWORD = 256
 private const val MAX_TITLE = 200
 private const val NOTE_MS = 10_000L
 private const val STRANGERS = 5
+
+/** Fallos de una rotación que se resuelven en el diálogo. */
+private val IN_DIALOG = setOf("rotation_blocked", "contact_unknown")
 
 /** El diálogo «Compartir» de la web, a pantalla completa. Hereda FLAG_SECURE de la ventana. */
 @Composable
@@ -201,13 +208,35 @@ private fun Alerts(actions: Actions, ui: ShareUi) {
     val blocked = ui.blocked
     if (blocked.isNotEmpty()) Alert {
         Text(pluralStringResource(R.plurals.sharing_blocked, blocked.size, blocked.size), style = MaterialTheme.typography.bodyMedium)
+        // Todos, aunque sean muchos: lo que se acepta es esta lista.
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(blocked.toList(), key = { it.id.toString() }) { UnreadableRow(it) }
+        }
         TextButton(onClick = { people.rotate(blocked) }, enabled = ui.busy == null) {
-            Text(pluralStringResource(R.plurals.sharing_quarantine, blocked.size, blocked.size), color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.sharing_accept_unreadable), color = MaterialTheme.colorScheme.error)
         }
     } else if (ui.rotationPending && ui.busy == null) Alert {
         Text(stringResource(R.string.sharing_rotation_pending), style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = { people.rotate() }) { Text(stringResource(R.string.sharing_rotate_now)) }
     }
+}
+
+@Composable
+private fun UnreadableRow(u: Unreadable) = Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+    val short = u.id.toString().take(8)
+    Text(
+        u.name ?: stringResource(if (u.folder) R.string.sharing_unreadable_folder else R.string.sharing_unreadable_item, short),
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    val root = stringResource(R.string.root_name)
+    Hint(stringResource(R.string.sharing_unreadable_in, (listOf(root) + u.path.map { it ?: "?" }).joinToString(" / ")))
+    Hint(
+        when {
+            !u.apart -> stringResource(R.string.sharing_unreadable_rename, provisionalName(u.id))
+            u.inside.isEmpty() -> stringResource(R.string.sharing_unreadable_apart)
+            else -> pluralStringResource(R.plurals.sharing_unreadable_apart_with, u.inside.size, u.inside.size)
+        },
+    )
 }
 
 @Composable
@@ -222,6 +251,7 @@ private fun droppedText(d: DroppedGrant) = stringResource(
     d.username,
     stringResource(
         when (d.reason) {
+            DropReason.IDENTITY -> R.string.sharing_drop_identity
             DropReason.SIGNATURE -> R.string.sharing_drop_signature
             DropReason.EPOCH -> R.string.sharing_drop_epoch
             DropReason.REVOKED -> R.string.sharing_drop_revoked
@@ -715,7 +745,10 @@ internal fun SharingBar(actions: Actions) {
         )
     }
     if (lines.isNotEmpty()) Bar(lines.joinToString("\n"), pending.failed.isNotEmpty(), false, people::dismissPending) {
-        (pending.unconfirmed + pending.failed.map { it.first }).firstOrNull()?.let { at ->
+        // Lo que tiene que decidir el dueño se abre; lo demás se puede repetir desde aquí.
+        val decide = pending.unconfirmed + pending.failed.filter { it.second in IN_DIALOG }.map { it.first }
+        if (pending.failed.any { it.second !in IN_DIALOG }) TextButton(onClick = people::retry) { Text(stringResource(R.string.retry)) }
+        else decide.firstOrNull()?.let { at ->
             TextButton(onClick = { people.openPending(at.id) }) { Text(stringResource(R.string.sharing_action)) }
         }
     }
