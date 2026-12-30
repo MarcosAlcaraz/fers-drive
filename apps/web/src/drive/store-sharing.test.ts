@@ -226,7 +226,23 @@ describe('DriveStore y un servidor malicioso', () => {
     await expect(store.changeRole({ ...share, keyEpoch: 1 }, 'editor')).rejects.toMatchObject({
       code: 'rotation_stale',
     });
+    // Otra pestaña rotó la carpeta: el diálogo trae ya la epoch nueva y se sincroniza al vuelo.
+    routes.set('/api/sync', {
+      nodes: [{ ...node('mia', 'r'), keyEpoch: 1 }],
+      tombstones: [],
+      nextSince: 2,
+      hasMore: false,
+    });
+    await store.changeRole({ ...share, keyEpoch: 1 }, 'editor');
+    expect(calls).toContain('PATCH /api/shares/s1');
+    // Quitado por esta cuenta y servido otra vez por el servidor: no se firma.
+    calls.length = 0;
+    await store.keyring.recordIntent('mia', 'revoke', 's1');
+    await expect(store.changeRole({ ...share, keyEpoch: 1 }, 'editor')).rejects.toMatchObject({
+      code: 'not_found',
+    });
     expect(calls).not.toContain('PATCH /api/shares/s1');
+    expect(calls.some((c) => c.includes('/rotation'))).toBe(false);
   });
 
   it('A1: una rotación pendiente que no pidió esta cuenta no se hace sola', async () => {

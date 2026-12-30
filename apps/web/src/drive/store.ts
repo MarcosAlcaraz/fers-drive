@@ -1608,7 +1608,13 @@ export class DriveStore {
     if (trust.status !== 'pinned' && trust.status !== 'verified') {
       throw coded('contact_key_changed');
     }
-    await this.assertEpochFloors(share.nodeId);
+    // Otra pestaña pudo rotar la carpeta: el árbol, al día antes de comparar.
+    await this.sync();
+    // Un acceso quitado no se vuelve a firmar aunque el servidor lo traiga: consta en el llavero hasta
+    // rotar, y después lo delata su epoch.
+    await this.keyring.refresh();
+    if ((await this.keyring.revokedShareIds()).includes(share.id)) throw coded('not_found');
+    await this.ensureWritable(share.nodeId);
     if (share.keyEpoch !== this.nodes.get(share.nodeId)?.keyEpoch) throw coded('rotation_stale');
     const { signature } = await getCrypto().call('resignGrant', {
       grantId: share.id,
