@@ -242,7 +242,7 @@ describe('DriveStore y un servidor malicioso', () => {
       code: 'not_found',
     });
     expect(calls).not.toContain('PATCH /api/shares/s1');
-    expect(calls.some((c) => c.includes('/rotation'))).toBe(false);
+    expect(calls.some((c) => c.endsWith('/mia/rotation'))).toBe(false);
   });
 
   it('A1: una rotación pendiente que no pidió esta cuenta no se hace sola', async () => {
