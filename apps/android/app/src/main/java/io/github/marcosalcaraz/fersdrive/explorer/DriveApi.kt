@@ -51,15 +51,19 @@ class DriveNode(
     val foreign: Boolean = false,
     /** Solicitud o importación a la que va sellada su NK. */
     val wrapRef: Id? = null,
+    /** Cuándo se tiró, según el servidor; 0 si no está en la papelera o no se sabe. */
+    val trashedAt: Long = 0,
+    val createdAt: Long = 0,
 ) {
     /** El mismo nodo dentro de lo recibido, colgado de [parent] (null: una raíz). */
     fun received(parent: Id?) = DriveNode(
         id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, starred,
-        shared = false, trashed, updatedAt, changeSeq, foreign = true, wrapRef,
+        shared = false, trashed, updatedAt, changeSeq, foreign = true, wrapRef, trashedAt, createdAt,
     )
 
     fun starred(on: Boolean) = DriveNode(
-        id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, on, shared, trashed, updatedAt, changeSeq, foreign, wrapRef,
+        id, parent, folder, encMeta, wrappedKey, wrapKind, epoch, version, cipherBytes, on, shared, trashed, updatedAt, changeSeq, foreign,
+        wrapRef, trashedAt, createdAt,
     )
 
     /** Mismo tramo del camino de claves: lo abierto con uno vale para el otro. */
@@ -120,6 +124,9 @@ class DriveVersion(
     val chunkLog2: Int,
     val cipherSize: Long,
     val derivatives: Set<DerivativeKind> = emptySet(),
+    /** Esto y quién la subió lo dice el servidor: no va firmado. */
+    val createdAt: Long = 0,
+    val createdBy: Id? = null,
 )
 
 /** Contenido cifrado de una versión, desde el byte pedido. */
@@ -334,7 +341,18 @@ internal fun readAtMost(input: InputStream, max: Int): ByteArray {
 
 /** Peticiones del explorador. Valida forma y tamaños; la confianza la da el cifrado. */
 /** Espacio de la cuenta. [quota] null: sin cuota. [left] null: no se sabe. */
-data class Storage(val used: Long, val quota: Long?, val left: Long?) {
+data class Storage(
+    val used: Long,
+    val quota: Long?,
+    val left: Long?,
+    /** Lo que se puede liberar. */
+    val trash: Long = 0,
+    val oldVersions: Long = 0,
+    /** Días en la papelera antes de la purga; null si no se sabe. */
+    val trashDays: Int? = null,
+    /** Versiones que se conservan siempre, y días que se conserva cualquiera. */
+    val keep: Pair<Int, Int>? = null,
+) {
     enum class Level { OK, LOW, FULL }
 
     val fraction get() = if (quota == null) null else if (used >= quota) 1f else (used.toDouble() / quota).toFloat()
@@ -424,7 +442,17 @@ class DriveApi(internal val transport: DriveTransport) {
     fun storage(): Storage = account.call("GET", "/api/me/usage") { o ->
         val used = o.count("usedBytes")
         val quota = if (o.isNull("quotaBytes")) null else o.count("quotaBytes")
-        Storage(used, quota, quota?.let { maxOf(0, it - used) })
+        val parts = o.optJSONObject("breakdown")
+        fun days(key: String) = o.optInt(key).takeIf { it in 1..MAX_POLICY }
+        Storage(
+            used,
+            quota,
+            quota?.let { maxOf(0, it - used) },
+            trash = parts?.count("trash") ?: 0,
+            oldVersions = parts?.count("oldVersions") ?: 0,
+            trashDays = days("trashRetentionDays"),
+            keep = days("versionKeepCount")?.let { n -> days("versionKeepDays")?.let { n to it } },
+        )
     }
 
     /** Lo que aún cabe en el servidor: hasta su tope y lo útil de sus discos, que calcula él. Solo administradores. */
@@ -444,7 +472,10 @@ class DriveApi(internal val transport: DriveTransport) {
         return read { version(current) }
     }
 
-    fun versions(node: Id): List<DriveVersion> = list("/api/nodes/$node/versions").map { read { version(it) } }
+    /** De la más reciente a la más antigua. */
+    fun versions(node: Id): List<DriveVersion> = list("/api/nodes/$node/versions").map { read { version(it) } }.also { all ->
+        if (all.distinctBy { it.id }.size != all.size) throw LoginError("bad_response")
+    }
 
     /** Versiones completas de un archivo. */
     fun versionIds(node: Id): List<Id> = list("/api/nodes/$node/versions").map { read { Id.parse(it.getString("id")) } }
@@ -507,6 +538,14 @@ class DriveApi(internal val transport: DriveTransport) {
     fun restore(id: Id, epoch: Long): DriveNode = change("POST", "/api/nodes/$id/restore", JSONObject().put("keyEpoch", epoch))
 
     fun restore(id: Id, r: Rewrapped): DriveNode = change("POST", "/api/nodes/$id/restore", JSONObject().put(r))
+
+    /** Borra para siempre algo de la papelera, con todo lo que contiene. */
+    fun purge(id: Id) = account.read(transport.send("DELETE", "/api/nodes/$id", null)) { }
+
+    fun restoreVersion(id: Id, version: Id): DriveNode = change("POST", "/api/nodes/$id/versions/$version/restore")
+
+    fun deleteVersion(id: Id, version: Id): DriveNode =
+        account.read(transport.send("DELETE", "/api/nodes/$id/versions/$version", null)) { node(JSONObject(it)) }
 
     // --- Subidas ---------------------------------------------------------------------------
 
@@ -576,6 +615,8 @@ class DriveApi(internal val transport: DriveTransport) {
             derivatives = o.optJSONArray("derivatives")?.let { a ->
                 DerivativeKind.entries.filterTo(HashSet()) { k -> (0 until a.length()).any { a.opt(it) == k.path } }
             } ?: emptySet(),
+            createdAt = o.instant("createdAt"),
+            createdBy = o.optStringOrNull("createdBy")?.let(Id::parse),
         )
     }
 
@@ -596,15 +637,11 @@ class DriveApi(internal val transport: DriveTransport) {
         starred = o.optBoolean("starred"),
         shared = o.optBoolean("shared"),
         trashed = o.optStringOrNull("trashedAt") != null,
-        updatedAt = try {
-            Instant.parse(o.getString("updatedAt")).toEpochMilli()
-        } catch (_: DateTimeException) {
-            0
-        } catch (_: ArithmeticException) {
-            0
-        },
+        updatedAt = o.instant("updatedAt"),
         changeSeq = o.count("changeSeq"),
         wrapRef = o.optStringOrNull("wrapRef")?.let(Id::parse),
+        trashedAt = o.instant("trashedAt"),
+        createdAt = o.instant("createdAt"),
     )
 
     companion object {
@@ -612,6 +649,12 @@ class DriveApi(internal val transport: DriveTransport) {
         internal const val MAX_META = 8192
         internal const val MAX_KEY = 256
         internal const val MAX_USERNAME = 64
+
+        /** De sobra para cualquier política: el servidor admite 3650 días. */
+        private const val MAX_POLICY = 100_000
+
+        /** El mayor instante de JavaScript. */
+        internal const val MAX_INSTANT = 8_640_000_000_000_000L
 
         /** Tamaño aproximado mientras no se ha descifrado `enc_vmeta` (`estimatePlainSize` de la web). */
         fun estimatePlainSize(cipherBytes: Long): Long {
@@ -643,4 +686,13 @@ internal fun role(o: JSONObject): GrantRole = when (o.getString("role")) {
     "reader" -> GrantRole.READER
     "editor" -> GrantRole.EDITOR
     else -> throw LoginError("bad_response")
+}
+
+/** Milisegundos, o 0 si no hay o no es una fecha que se pueda enseñar. */
+private fun JSONObject.instant(key: String): Long = try {
+    optStringOrNull(key)?.let { Instant.parse(it).toEpochMilli() }?.takeIf { it in 0..DriveApi.MAX_INSTANT } ?: 0
+} catch (_: DateTimeException) {
+    0
+} catch (_: ArithmeticException) {
+    0
 }

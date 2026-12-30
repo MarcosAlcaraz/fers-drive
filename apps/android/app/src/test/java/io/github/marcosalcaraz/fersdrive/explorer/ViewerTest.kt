@@ -331,6 +331,38 @@ class ViewerTest : WriteTestBase() {
         e.close()
     }
 
+    @Test fun `tras un corte sigue la version con la que empezo, o se cierra`() = runTest {
+        val old = ByteArray(10_000) { 1 }
+        val new = ByteArray(12_000) { 2 }
+        val f = drive.file(Ids.root, "a.mp4", old)
+        val e = opened()
+        val v = view(e, f)
+        val p = host.playbacks.single()
+        fun first(r: ContentReader) = ByteArray(1).also { r.read(0, it, 0, 1) }[0].toInt()
+        // Otro dispositivo sube otra versión durante el corte: sigue la de antes.
+        drive.edit(f, new)
+        p.listener.interrupted(IOException())
+        pass(5)
+        assertEquals(1, p.resumed)
+        assertEquals(1, first(p.reader))
+        assertEquals(10_000L, p.reader.size)
+        // Y si la de antes ya no existe, no se da por buena mirando la nueva.
+        drive.older.clear()
+        p.position = 5000
+        p.listener.interrupted(IOException())
+        pass(5)
+        assertEquals(1, p.resumed)
+        assertEquals("version_gone", v.code)
+        assertTrue(p.released && closed(p.reader))
+        v.retry()
+        pass(5)
+        val q = host.playbacks.last()
+        assertTrue(q !== p)
+        assertEquals(12_000L, q.reader.size)
+        assertEquals(2, first(q.reader))
+        e.close()
+    }
+
     @Test fun `al seguir se comprueba que el archivo se puede abrir`() = runTest {
         val f = drive.file(Ids.root, "a.mp4", ByteArray(10_000))
         val e = opened()

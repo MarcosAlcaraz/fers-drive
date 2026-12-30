@@ -82,7 +82,18 @@ class Row(
     val canShare: Boolean = false,
     /** Llegó por una solicitud y aún no se ha aceptado. */
     val received: Boolean = false,
+    /** Cuándo se tiró, si se sabe. */
+    val trashedAt: Long? = null,
 ) {
+    /** La fecha que se enseña y por la que se ordena: en la papelera, la de borrado. */
+    val date get() = trashedAt ?: updatedAt
+
+    /** La misma fila para otra versión del archivo. */
+    internal fun of(v: DriveVersion) = Row(
+        id, folder, name, kind, DriveApi.estimatePlainSize(v.cipherSize), updatedAt, starred, shared, parent, foreign, owner, canWrite,
+        canStructure, trashed, where, bucket, v.id, sortKey, path, canShare, received, trashedAt,
+    )
+
     /** De qué son sus metadatos exactos: nodo, camino de claves y versión. */
     val metaKey: MetaKey? = if (path != null && version != null) MetaKey(path, version) else null
 
@@ -112,7 +123,7 @@ data class Sort(val key: SortKey = SortKey.NAME, val ascending: Boolean = true) 
         }
         val main = when (key) {
             SortKey.NAME -> byName
-            SortKey.MODIFIED -> compareBy<Row> { it.updatedAt }.then(byName)
+            SortKey.MODIFIED -> compareBy<Row> { it.date }.then(byName)
             SortKey.SIZE -> compareBy<Row> { it.size ?: 0 }.then(byName)
         }.thenBy { it.key }
         return compareByDescending<Row> { it.folder }.then(if (ascending) main else main.reversed())
@@ -126,3 +137,8 @@ data class Sort(val key: SortKey = SortKey.NAME, val ascending: Boolean = true) 
         }
     }
 }
+
+private const val DAY_MS = 86_400_000.0
+
+/** Días que le quedan en la papelera a lo que se tiró en [at], como la web. */
+internal fun trashDaysLeft(at: Long, days: Int, now: Long): Int = kotlin.math.ceil((at - now) / DAY_MS + days).coerceIn(0.0, days.toDouble()).toInt()

@@ -132,6 +132,7 @@ internal class Actions(val controller: AppController, val accountId: String, val
     private fun folderPath(folder: Id? = explorer.ui.value.folder): String = when {
         folder != null -> if (folder == explorer.rootId) "/" else "/folders/$folder"
         explorer.ui.value.place == Section.SHARED -> "/shared"
+        explorer.ui.value.place == Section.TRASH -> "/trash"
         else -> "/"
     }
 
@@ -147,14 +148,17 @@ internal class Actions(val controller: AppController, val accountId: String, val
     /** La web abre el archivo ([select] = false) o solo lo selecciona, con sus acciones. */
     fun webItem(row: FileRow, select: Boolean) = web("${pathOf(row)}#${if (select) "select" else "item"}=${row.id}")
 
-    /** Un cambio que hay que terminar allí. */
-    fun webChange(item: Id?) = if (item == null) webFolder() else web("${folderPath()}#select=$item")
+    /** Un cambio que hay que terminar allí; con [trash], lo que sigue en la papelera. */
+    fun webChange(item: Id?, trash: Boolean = false) = if (item == null) webFolder() else web("${if (trash) "/trash" else folderPath()}#select=$item")
+
+    fun details(ids: List<Id>) = explorer.openDetails(ids)
 
     fun open(row: FileRow) = when {
+        // Como la web: también las carpetas.
+        row.trashed -> controller.toast(controller.app.getString(R.string.explorer_in_trash))
         row.received -> explorer.people.accept(row.id)
         // Importado sin aceptar: solo la web tiene cómo abrirlo.
         row.name == NodeName.Sealed -> webItem(row, select = true)
-        row.trashed -> webItem(row, select = true)
         row.folder -> explorer.openFolder(row.id)
         else -> explorer.view(row)
     }
@@ -172,8 +176,9 @@ internal class Actions(val controller: AppController, val accountId: String, val
 
     fun pick(folder: Boolean, multiple: Boolean, add: ((Watch) -> Gathered) -> Unit) = controller.pickUploads(accountId, explorer, folder, multiple, add)
 
-    fun save(row: FileRow, mode: SaveMode) {
-        (row.name as? NodeName.Known)?.let { explorer.save(row.id, it.name, mode) }
+    /** [version]: una concreta, en vez de la vigente. */
+    fun save(row: FileRow, mode: SaveMode, version: Id? = null) {
+        (row.name as? NodeName.Known)?.let { explorer.save(row.id, it.name, mode, version) }
     }
 }
 
@@ -276,16 +281,18 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
     val selected = remember(ui.rows, selection) { ui.rows.filter { it.id in selection } }
     val edit = remember(actions) { EditState() }
     val viewer by actions.explorer.viewer.collectAsState()
+    val details by actions.explorer.details.collectAsState()
+    val covered = viewer != null || details != null
     fun go(section: Section) {
         close()
         actions.explorer.openSection(section)
     }
     LaunchedEffect(drawer.isOpen) { if (drawer.isOpen) actions.explorer.measure() }
-    BackHandler(selection.isNotEmpty()) { actions.explorer.select(emptySet()) }
+    BackHandler(selection.isNotEmpty() && !covered) { actions.explorer.select(emptySet()) }
     BackHandler(drawer.isOpen) { close() }
-    // Debajo del visor sigue la lista, en su sitio, pero para el lector de pantalla no está.
+    // Debajo del visor o de los detalles sigue la lista, en su sitio, pero para el lector de pantalla no está.
     ModalNavigationDrawer(
-        modifier = if (viewer != null) Modifier.clearAndSetSemantics {} else Modifier,
+        modifier = if (covered) Modifier.clearAndSetSemantics {} else Modifier,
         drawerState = drawer,
         gesturesEnabled = drawer.isOpen,
         drawerContent = {
@@ -298,16 +305,12 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     DrawerItem(R.drawable.ic_users, R.string.explorer_shared_with_me, ui.place == Section.SHARED || ui.foreign) { go(Section.SHARED) }
                     DrawerItem(R.drawable.ic_clock, R.string.explorer_recent, ui.place == Section.RECENT) { go(Section.RECENT) }
                     DrawerItem(R.drawable.ic_star, R.string.explorer_starred, ui.place == Section.STARRED) { go(Section.STARRED) }
-                    listOf(
-                        Triple(R.drawable.ic_trash_2, R.string.explorer_trash, "/trash"),
-                        Triple(R.drawable.ic_settings, R.string.explorer_account_settings, "/settings"),
-                    ).forEach { (icon, label, path) ->
-                        DrawerItem(icon, label, web = true) {
-                            close()
-                            actions.web(path)
-                        }
+                    DrawerItem(R.drawable.ic_trash_2, R.string.explorer_trash, ui.place == Section.TRASH) { go(Section.TRASH) }
+                    DrawerItem(R.drawable.ic_settings, R.string.explorer_account_settings, web = true) {
+                        close()
+                        actions.web("/settings")
                     }
-                    StorageMeter(actions)
+                    StorageMeter(actions) { go(Section.TRASH) }
                 }
             }
         },
@@ -320,6 +323,7 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
                     else -> Header(actions, ui) { scope.launch { drawer.open() } }
                 }
                 Banners(actions, ui)
+                TrashNotice(actions, ui, edit)
                 Box(Modifier.weight(1f)) {
                     Folder(actions, ui, selection, edit)
                     if (selected.isEmpty() && ui.synced && ui.canAdd && ui.state == FolderState.READY) New(actions, ui, edit, Modifier.align(Alignment.BottomEnd).padding(16.dp))
@@ -331,13 +335,20 @@ private fun Drive(actions: Actions, ui: ExplorerUi) {
             }
         }
     }
-    viewer?.let { key(it) { ViewerScreen(actions, it, edit) } }
+    viewer?.let {
+        Box(if (details != null) Modifier.clearAndSetSemantics {} else Modifier) { key(it) { ViewerScreen(actions, it, edit) } }
+    }
+    details?.let {
+        // Sobre el visor, oscuro como él.
+        if (viewer != null) FersDriveTheme(dark = true) { DetailsScreen(actions, it, edit) } else DetailsScreen(actions, it, edit)
+    }
     EditDialogs(actions, ui, edit)
+    TrashDialogs(actions, edit)
 }
 
 /** Lo usado y lo que queda, como al pie del menú de la web. */
 @Composable
-private fun StorageMeter(actions: Actions) {
+private fun StorageMeter(actions: Actions, onTrash: () -> Unit) {
     val storage = actions.explorer.storage.collectAsState().value ?: return
     val dates = rememberDates()
     val color = if (storage.level == Storage.Level.OK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
@@ -360,8 +371,15 @@ private fun StorageMeter(actions: Actions) {
             Storage.Level.OK -> null
             Storage.Level.LOW -> R.string.explorer_storage_low
             Storage.Level.FULL -> R.string.explorer_storage_full
-        }?.let { Text(stringResource(it), color = color, style = MaterialTheme.typography.bodyMedium) }
+        }?.let {
+            Text(stringResource(it), color = color, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                stringResource(R.string.explorer_storage_free, dates.bytes(storage.trash), dates.bytes(storage.oldVersions)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
+    if (storage.level != Storage.Level.OK) TextButton(onTrash, Modifier.padding(horizontal = 4.dp)) { Text(stringResource(R.string.explorer_open_trash)) }
 }
 
 @Composable
@@ -389,7 +407,7 @@ private fun Header(actions: Actions, ui: ExplorerUi, onMenu: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         var open by remember { mutableStateOf(false) }
         val direction = stringResource(if (ui.sort.ascending) R.string.explorer_asc else R.string.explorer_desc)
-        val label = stringResource(sortLabel(ui.sort.key))
+        val label = stringResource(sortLabel(ui.sort.key, ui.place))
         val description = "${stringResource(R.string.explorer_sort)}: $label, $direction"
         // Los recientes van siempre por fecha.
         if (ui.place != Section.RECENT) Box {
@@ -400,7 +418,7 @@ private fun Header(actions: Actions, ui: ExplorerUi, onMenu: () -> Unit) {
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 SortKey.entries.forEach { k ->
                     DropdownMenuItem(
-                        text = { Text(stringResource(sortLabel(k))) },
+                        text = { Text(stringResource(sortLabel(k, ui.place))) },
                         trailingIcon = {
                             if (k == ui.sort.key) {
                                 Icon(painterResource(if (ui.sort.ascending) R.drawable.ic_arrow_up else R.drawable.ic_arrow_down), direction, Modifier.size(16.dp))
@@ -417,6 +435,9 @@ private fun Header(actions: Actions, ui: ExplorerUi, onMenu: () -> Unit) {
             }
         }
         Spacer(Modifier.weight(1f))
+        ui.folder?.let { folder ->
+            if (ui.state == FolderState.READY) IconAction(R.drawable.ic_info, R.string.explorer_folder_details) { actions.details(listOf(folder)) }
+        }
         val grid = settings.explorerGrid
         IconAction(
             if (grid) R.drawable.ic_list else R.drawable.ic_layout_grid,
@@ -425,9 +446,9 @@ private fun Header(actions: Actions, ui: ExplorerUi, onMenu: () -> Unit) {
     }
 }
 
-private fun sortLabel(k: SortKey) = when (k) {
+private fun sortLabel(k: SortKey, place: Any?) = when (k) {
     SortKey.NAME -> R.string.explorer_sort_name
-    SortKey.MODIFIED -> R.string.explorer_sort_modified
+    SortKey.MODIFIED -> if (place == Section.TRASH) R.string.explorer_sort_trashed else R.string.explorer_sort_modified
     SortKey.SIZE -> R.string.explorer_sort_size
 }
 
@@ -444,6 +465,7 @@ private fun Crumbs(actions: Actions, ui: ExplorerUi, modifier: Modifier) {
         Section.SHARED -> stringResource(R.string.explorer_shared_with_me)
         Section.RECENT -> stringResource(R.string.explorer_recent)
         Section.STARRED -> stringResource(R.string.explorer_starred)
+        Section.TRASH -> stringResource(R.string.explorer_trash)
         else -> if (actions.explorer.isRoot) root else ""
     }
     val top = { if (ui.foreign) actions.explorer.openSection(Section.SHARED) else actions.explorer.openRoot() }
@@ -507,7 +529,7 @@ private fun Banners(actions: Actions, ui: ExplorerUi) {
 }
 
 @Composable
-private fun Notice(text: String, action: Int? = null, run: () -> Unit = {}) = Row(
+internal fun Notice(text: String, action: Int? = null, run: () -> Unit = {}) = Row(
     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -572,6 +594,7 @@ private fun Empty(ui: ExplorerUi) = when (ui.place) {
     Section.SHARED -> Message(R.string.explorer_empty_shared_title, R.string.explorer_empty_shared_text, null)
     Section.RECENT -> Message(R.string.explorer_empty_recent_title, R.string.explorer_empty_recent_text, null)
     Section.STARRED -> Message(R.string.explorer_empty_starred_title, R.string.explorer_empty_starred_text, null)
+    Section.TRASH -> Message(R.string.explorer_empty_trash_state, R.string.explorer_empty_trash_text, null)
     Section.SEARCH -> if (ui.query.empty) Message(null, null, null) else Message(R.string.explorer_empty_search_title, R.string.explorer_empty_search_text, null)
     else -> Message(R.string.explorer_empty_title, if (ui.canAdd) R.string.explorer_empty_text else R.string.explorer_empty_shared_folder_text, null)
 }
@@ -680,14 +703,15 @@ private fun SectionTitle(text: Int, start: Int) =
 
 /** Todo lo que un lector de pantalla necesita de una fila. */
 @Composable
-private fun describe(row: FileRow, kind: FileKind, meta: FileMeta?, dates: FileDates): String = listOfNotNull(
+private fun describe(actions: Actions, row: FileRow, kind: FileKind, meta: FileMeta?, dates: FileDates): String = listOfNotNull(
     nameText(row.name),
     stringResource(kindLabel(kind)),
     if (row.starred) stringResource(R.string.explorer_is_starred) else null,
     if (row.shared) stringResource(R.string.explorer_is_shared) else null,
     row.owner?.let { stringResource(R.string.explorer_owned_by, it) },
     whereText(row),
-    dates.format(row.updatedAt),
+    dates.format(row.date),
+    daysText(actions, row),
     (meta?.size ?: row.size)?.let(dates::bytes),
 ).joinToString(", ")
 
@@ -706,7 +730,7 @@ private fun whereText(row: FileRow): String? = row.where?.let { path ->
 private fun ListRow(actions: Actions, row: FileRow, meta: FileMeta?, dates: FileDates, selection: Set<Id>, edit: EditState, tokens: List<String>) {
     var menu by remember { mutableStateOf(false) }
     val kind = kindOf(row, meta)
-    val description = describe(row, kind, meta, dates)
+    val description = describe(actions, row, kind, meta, dates)
     Row(
         Modifier.fillMaxWidth().height(56.dp).background(if (row.id in selection) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
             .pickable(actions, row, selection)
@@ -720,9 +744,9 @@ private fun ListRow(actions: Actions, row: FileRow, meta: FileMeta?, dates: File
                     Name(row, Modifier.weight(1f, fill = false), tokens)
                     Marks(row)
                 }
-                (whereText(row) ?: row.owner)?.let { Small(it) }
+                listOfNotNull(whereText(row) ?: row.owner, daysText(actions, row)).takeIf { it.isNotEmpty() }?.let { Small(it.joinToString(" · ")) }
             }
-            Small(dates.format(row.updatedAt), Modifier.padding(start = 8.dp))
+            Small(dates.format(row.date), Modifier.padding(start = 8.dp))
         }
         if (selection.isEmpty()) More(actions, row, edit, menu) { menu = it }
     }
@@ -752,7 +776,7 @@ private fun Picture(thumb: Thumb?, kind: FileKind) {
 private fun Card(actions: Actions, row: FileRow, meta: FileMeta?, thumb: Thumb?, dates: FileDates, selection: Set<Id>, edit: EditState, tokens: List<String>) {
     var menu by remember { mutableStateOf(false) }
     val kind = kindOf(row, meta)
-    val description = describe(row, kind, meta, dates)
+    val description = describe(actions, row, kind, meta, dates)
     Column(
         Modifier.fillMaxWidth().height(if (row.folder) 56.dp else 196.dp).clip(RoundedCornerShape(12.dp))
             
@@ -763,7 +787,10 @@ private fun Card(actions: Actions, row: FileRow, meta: FileMeta?, thumb: Thumb?,
         Row(Modifier.fillMaxWidth().height(if (row.folder) 56.dp else 48.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
                 KindIcon(kind)
-                Name(row, Modifier.weight(1f, fill = false).padding(start = 12.dp), tokens)
+                Column(Modifier.weight(1f, fill = false).padding(start = 12.dp)) {
+                    Name(row, Modifier, tokens)
+                    if (row.folder) daysText(actions, row)?.let { Small(it) }
+                }
                 if (row.folder) Marks(row)
             }
             if (selection.isEmpty()) More(actions, row, edit, menu) { menu = it }
@@ -775,7 +802,7 @@ private fun Card(actions: Actions, row: FileRow, meta: FileMeta?, thumb: Thumb?,
             ) { Picture(thumb, kind) }
             Row(Modifier.height(32.dp).padding(horizontal = 12.dp).clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
                 Small(
-                    whereText(row) ?: listOfNotNull(row.owner, dates.format(row.updatedAt), (meta?.size ?: row.size)?.let(dates::bytes)).joinToString(" · "),
+                    whereText(row) ?: listOfNotNull(row.owner, daysText(actions, row) ?: dates.format(row.date), (meta?.size ?: row.size)?.let(dates::bytes)).joinToString(" · "),
                     Modifier.weight(1f, fill = false),
                 )
                 Marks(row)
@@ -825,7 +852,7 @@ internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean
                 },
             )
             val readable = row.name is NodeName.Known
-            // En la papelera, o sin conexión, solo se mira.
+            // Sin conexión solo se mira. En la papelera, además, solo se restaura o se elimina.
             val state by actions.explorer.ui.collectAsState()
             val synced = state.synced && !row.trashed
             if (readable && !synced && row.folder && !row.trashed) item(R.drawable.ic_folder, R.string.explorer_action_open) { actions.open(row) }
@@ -853,7 +880,12 @@ internal fun More(actions: Actions, row: FileRow, edit: EditState, open: Boolean
             else item(R.drawable.ic_star, R.string.explorer_star) { actions.explorer.changes.star(listOf(row.id), true) }
             if (synced && row.canStructure) item(R.drawable.ic_trash_2, R.string.explorer_to_trash) { actions.trash(listOf(row)) }
             if (synced && row.foreign && row.parent == null) item(R.drawable.ic_x, R.string.sharing_leave) { edit.leaving = row }
-            item(R.drawable.ic_external_link, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
+            if (row.trashed && !row.foreign && state.synced) {
+                item(R.drawable.ic_rotate_ccw, R.string.explorer_restore) { actions.explorer.changes.restore(listOf(row.id)) }
+                item(R.drawable.ic_trash_2, R.string.explorer_purge) { edit.purging = Purge(listOf(row)) }
+            }
+            item(R.drawable.ic_info, R.string.details_title) { actions.details(listOf(row.id)) }
+            if (!row.trashed) item(R.drawable.ic_external_link, R.string.explorer_action_web, web = true) { actions.webItem(row, select = true) }
         }
     }
 }
@@ -911,6 +943,7 @@ internal fun transferError(code: String) = stringResource(
         "key_rollback" -> R.string.explorer_rollback
         "not_found" -> R.string.explorer_transfer_missing
         "version_mismatch" -> R.string.explorer_transfer_changed
+        "version_gone" -> R.string.explorer_error_version_gone
         "insufficient_storage" -> R.string.explorer_transfer_space
         "write_failed" -> R.string.explorer_transfer_write
         "stopped" -> R.string.explorer_error_stopped

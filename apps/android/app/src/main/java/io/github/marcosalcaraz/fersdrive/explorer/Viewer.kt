@@ -149,9 +149,15 @@ class Viewer internal constructor(
     private val onEmpty: () -> Unit,
     items: List<Row>,
     at: Int,
+    /** Solo esta versión del único archivo, aunque no sea la vigente. */
+    val version: VersionItem? = null,
 ) {
     private val _ui = MutableStateFlow(ViewerUi(items, at))
     val ui = _ui.asStateFlow()
+    private val _current = MutableStateFlow(version?.current == true)
+
+    /** [version] es ahora la vigente; puede cambiar mientras se ve. */
+    val current = _current.asStateFlow()
     internal val ids get() = _ui.value.items.map { it.id }
 
     /** Lo abierto para el archivo que se ve. */
@@ -209,6 +215,8 @@ class Viewer internal constructor(
 
     private var session = open(0)
 
+    fun close() = onEmpty()
+
     /** Se queda quieto en otra página. */
     fun show(index: Int) {
         val ui = _ui.value
@@ -241,7 +249,8 @@ class Viewer internal constructor(
     /** El orden es el de cuando se abrió; [fresh] trae cómo están ahora los que quedan. */
     internal fun refresh(fresh: List<Row>) {
         val ui = _ui.value
-        val now = fresh.associateBy { it.id }
+        if (version != null) fresh.firstOrNull()?.let { _current.value = it.version == version.id }
+        val now = fresh.map { if (version != null) it.of(version.version) else it }.associateBy { it.id }
         val items = ui.items.mapNotNull { old -> now[old.id]?.takeIf(::shows) }
         if (items.isEmpty()) return onEmpty()
         val at = items.indexOfFirst { it.id == ui.row.id }
@@ -309,7 +318,7 @@ class Viewer internal constructor(
         // La copia del teléfono no dice cuál es la versión vigente.
         if (!synced()) throw LoginError("network")
         onOpened(s.row.id)
-        val o = link.openContent(s.row.id)
+        val o = link.openContent(s.row.id, version?.id)
         var kept = false
         try {
             s.version = o.version.id
@@ -382,7 +391,7 @@ class Viewer internal constructor(
         return try {
             val sealed = link.api.derivative(v.id, DerivativeKind.PREVIEW).let { cuttable(link.io, it::cancel, it::read) }
             val image = withContext(link.work) {
-                link.tree.openVersion(o.node, v) { cvk, _ -> Derivatives.open(cvk, v.blobId, DerivativeKind.PREVIEW, sealed) }
+                link.tree.openVersion(o.node, v, version?.id) { cvk, _ -> Derivatives.open(cvk, v.blobId, DerivativeKind.PREVIEW, sealed) }
             } ?: return null
             val p = s.decoder().image(image.size, derivative = true) { sink ->
                 withContext(link.io) {
@@ -444,8 +453,9 @@ class Viewer internal constructor(
             if (p == null || !passing || !s.recovery.again(p.position)) return fail(s, e)
             s.renewing = scope.launch {
                 try {
-                    // Que se siga pudiendo abrir. La versión no cambia: sigue la que se estaba viendo.
-                    link.openContent(s.row.id).close()
+                    // Que se siga pudiendo abrir justo la que se estaba viendo, aunque ya no sea la vigente. Si
+                    // no está, se cierra y «Reintentar» abre la de ahora.
+                    link.openContent(s.row.id, s.version).close()
                     if (!s.stopped) p.resume()
                 } catch (e: Exception) {
                     fail(s, e)

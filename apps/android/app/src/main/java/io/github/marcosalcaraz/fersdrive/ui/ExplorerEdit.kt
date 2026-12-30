@@ -89,6 +89,8 @@ internal class EditState {
     var renaming by mutableStateOf<FileRow?>(null)
     var moving by mutableStateOf<List<FileRow>?>(null)
     var leaving by mutableStateOf<FileRow?>(null)
+    var purging by mutableStateOf<Purge?>(null)
+    var version by mutableStateOf<VersionQuestion?>(null)
 }
 
 // --- Selección -----------------------------------------------------------------------------
@@ -97,9 +99,9 @@ internal class EditState {
 @OptIn(ExperimentalFoundationApi::class)
 internal fun Modifier.pickable(actions: Actions, row: FileRow, selection: Set<Id>): Modifier {
     val toggle = { actions.explorer.select(if (row.id in selection) selection - row.id else selection + row.id) }
-    // Sin conexión, o en la papelera, no hay nada que hacer con lo marcado.
+    // Sin conexión no hay nada que hacer con lo marcado.
     val mark = { if (actions.explorer.ui.value.synced) toggle() }
-    return combinedClickable(onLongClick = mark.takeIf { !row.trashed }) { if (selection.isEmpty()) actions.open(row) else toggle() }
+    return combinedClickable(onLongClick = mark.takeIf { !row.trashed || !row.foreign }) { if (selection.isEmpty()) actions.open(row) else toggle() }
         .semantics { if (selection.isNotEmpty()) selected = row.id in selection }
 }
 
@@ -118,6 +120,17 @@ internal fun SelectionBar(actions: Actions, rows: List<FileRow>, edit: EditState
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium,
         )
+        if (rows.any { it.trashed }) {
+            if (rows.all { it.trashed && !it.foreign }) {
+                IconAction(R.drawable.ic_rotate_ccw, R.string.explorer_restore) {
+                    clear()
+                    changes.restore(ids)
+                }
+                IconAction(R.drawable.ic_trash_2, R.string.explorer_purge) { edit.purging = Purge(rows) }
+            }
+            IconAction(R.drawable.ic_info, R.string.details_title) { actions.details(ids) }
+            return@Row
+        }
         val structural = rows.all { it.canStructure }
         // Lo mío y lo de otro no van juntos a ninguna carpeta.
         if (readable && structural && rows.none { it.foreign != rows[0].foreign }) {
@@ -134,14 +147,31 @@ internal fun SelectionBar(actions: Actions, rows: List<FileRow>, edit: EditState
                 changes.copy(ids)
             }
         }
-        val star = rows.any { !it.starred }
-        IconAction(if (star) R.drawable.ic_star else R.drawable.ic_star_off, if (star) R.string.explorer_star else R.string.explorer_unstar) {
-            clear()
-            changes.star(ids, star)
-        }
         if (structural) IconAction(R.drawable.ic_trash_2, R.string.explorer_to_trash) {
             clear()
             actions.trash(rows)
+        }
+        // En un teléfono estrecho no caben más botones.
+        var more by remember { mutableStateOf(false) }
+        Box {
+            IconAction(R.drawable.ic_ellipsis_vertical, R.string.explorer_more_actions) { more = true }
+            DropdownMenu(more, onDismissRequest = { more = false }) {
+                @Composable
+                fun item(icon: Int, text: Int, run: () -> Unit) = DropdownMenuItem(
+                    text = { Text(stringResource(text)) },
+                    leadingIcon = { Icon(painterResource(icon), null) },
+                    onClick = {
+                        more = false
+                        run()
+                    },
+                )
+                val star = rows.any { !it.starred }
+                item(if (star) R.drawable.ic_star else R.drawable.ic_star_off, if (star) R.string.explorer_star else R.string.explorer_unstar) {
+                    clear()
+                    changes.star(ids, star)
+                }
+                item(R.drawable.ic_info, R.string.details_title) { actions.details(ids) }
+            }
         }
     }
 }
@@ -407,7 +437,7 @@ internal fun ChangeBar(actions: Actions) {
                     c.running -> if (c.total > 1 || c.kind == ChangeKind.COPY) button(R.string.explorer_change_stop) { changes.stop(c.id) }
                     else -> {
                         val at = item.takeIf { c.kind != ChangeKind.CREATE }
-                        if (c.error in IN_WEB) button(R.string.explorer_open_web) { actions.webChange(at) }
+                        if (c.error in IN_WEB) button(R.string.explorer_open_web) { actions.webChange(at, c.inTrash) }
                         else if (c.rotation == Rotation.YES || c.error in IN_SHARE) button(R.string.sharing_action) { actions.fixKeys(at) }
                         if (c.error != null && c.error !in IN_WEB) button(R.string.retry) { changes.retry(c.id) }
                     }
@@ -430,7 +460,7 @@ private fun changeText(c: ChangeUi): String {
         Rotation.UNKNOWN -> stringResource(R.string.explorer_change_rotation_unknown)
     }
     if (c.error != null) {
-        val why = workError(c.error)
+        val why = if (c.inTrash && c.error == "access_lost") stringResource(R.string.explorer_error_restore_access) else workError(c.error)
         val text = if (c.total > 1) stringResource(R.string.explorer_change_partial, c.done, c.total, why) else why
         return listOfNotNull(text, rotation).joinToString(" ")
     }
@@ -454,6 +484,27 @@ private fun changeText(c: ChangeUi): String {
         }
         ChangeKind.STAR -> pluralStringResource(R.plurals.explorer_starred_many, c.total, c.total)
         ChangeKind.UNSTAR -> stringResource(R.string.explorer_unstarred_done)
+        ChangeKind.RESTORE -> {
+            val left = c.total - c.gone
+            listOfNotNull(
+                when {
+                    left == 0 -> null
+                    c.toRoot && c.total == 1 -> stringResource(R.string.explorer_restored_root)
+                    c.toRoot -> pluralStringResource(R.plurals.explorer_restored_some_root, left, left)
+                    else -> pluralStringResource(R.plurals.explorer_restored_many, left, left)
+                },
+                if (c.gone > 0) pluralStringResource(R.plurals.explorer_trash_gone, c.gone, c.gone) else null,
+            ).joinToString(". ")
+        }
+        ChangeKind.PURGE -> {
+            val left = c.total - c.kept
+            listOfNotNull(
+                if (left > 0) pluralStringResource(R.plurals.explorer_purged_many, left, left) else null,
+                if (c.kept > 0) pluralStringResource(R.plurals.explorer_purge_kept, c.kept, c.kept) else null,
+            ).joinToString(". ")
+        }
+        ChangeKind.RESTORE_VERSION -> stringResource(R.string.explorer_version_restored)
+        ChangeKind.DELETE_VERSION -> stringResource(R.string.explorer_version_deleted)
         ChangeKind.UNDO -> stringResource(if (c.toRoot) R.string.explorer_restored_root else R.string.explorer_undone)
     }
 }
@@ -469,6 +520,8 @@ internal fun workError(code: String): String = stringResource(
         "queue_unsaved" -> R.string.explorer_error_queue_unsaved
         "server_outdated" -> R.string.explorer_error_server_outdated
         "version_changed", "version_mismatch" -> R.string.explorer_error_version_changed
+        "version_current" -> R.string.explorer_error_version_current
+        "version_gone" -> R.string.explorer_error_version_gone
         "copy_mismatch" -> R.string.explorer_error_copy_mismatch
         "other_share" -> R.string.explorer_error_other_share
         "too_many_shared" -> R.string.explorer_error_too_many_shared
